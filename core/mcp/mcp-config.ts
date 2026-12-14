@@ -166,19 +166,9 @@ export function getMCPConfigPath(agentDir?: string, configPathOverride?: string)
  */
 export function loadMCPConfig(agentDir?: string, configPathOverride?: string): MCPConfig {
   const configPath = getMCPConfigPath(agentDir, configPathOverride);
-  const baseAgentDir = agentDir ?? getAgentDir();
-
   if (!existsSync(configPath)) {
-    // Create default config
-    const configDir = baseAgentDir;
-    if (!existsSync(configDir)) {
-      mkdirSync(configDir, { recursive: true });
-    }
-    writeFileSync(
-      configPath,
-      JSON.stringify(DEFAULT_MCP_CONFIG, null, 2),
-      "utf-8",
-    );
+    mkdirSync(agentDir ?? getAgentDir(), { recursive: true });
+    writeConfig(configPath, DEFAULT_MCP_CONFIG);
     return DEFAULT_MCP_CONFIG;
   }
 
@@ -198,7 +188,7 @@ export function loadMCPConfig(agentDir?: string, configPathOverride?: string): M
     const mergedConfig: MCPConfig = {
       mcpServers: [...existingServers, ...missingDefaults],
     };
-    saveMCPConfig(mergedConfig, agentDir);
+    writeConfig(configPath, mergedConfig);
     return mergedConfig;
   } catch (error) {
     console.error(`Failed to load MCP config: ${error}`);
@@ -212,13 +202,11 @@ export function loadMCPConfig(agentDir?: string, configPathOverride?: string): M
  * @param agentDir Optional agent directory. If omitted, uses getAgentDir().
  */
 export function saveMCPConfig(config: MCPConfig, agentDir?: string): void {
-  const configPath = getMCPConfigPath(agentDir);
-  const baseAgentDir = agentDir ?? getAgentDir();
+  mkdirSync(agentDir ?? getAgentDir(), { recursive: true });
+  writeConfig(getMCPConfigPath(agentDir), config);
+}
 
-  if (!existsSync(baseAgentDir)) {
-    mkdirSync(baseAgentDir, { recursive: true });
-  }
-
+function writeConfig(configPath: string, config: MCPConfig): void {
   writeFileSync(configPath, JSON.stringify(config, null, 2), "utf-8");
 }
 

@@ -759,8 +759,13 @@ export async function createAgentSession(
   const initialMcpTools: ToolDefinition[] = [];
   const staticCustomTools = options.customTools ?? [];
   let mcpToolsFactory: (() => Promise<ToolDefinition[]>) | undefined;
+  const disposeMcp = () => {
+    process.off("exit", disposeMcp);
+    currentMcpManager?.dispose();
+    currentMcpManager = undefined;
+  };
   if (options.enableMCP) {
-    process.once("exit", () => currentMcpManager?.dispose());
+    process.once("exit", disposeMcp);
 
     mcpToolsFactory = async () => {
       try {
@@ -769,9 +774,16 @@ export async function createAgentSession(
       } catch {
         // ignore
       }
-      currentMcpManager = new MCPManager({ mcpConfigPath: options.mcpConfigPath });
-      currentMcpManager.setWorkingDir(cwd);
-      await currentMcpManager.initialize();
+      // Login and logout commands can update the same backend through another instance.
+      authStorage.reload();
+      currentMcpManager = new MCPManager({ mcpConfigPath: options.mcpConfigPath, agentDir, authStorage });
+      const manager = currentMcpManager;
+      manager.setWorkingDir(cwd);
+      await manager.initialize();
+      if (manager !== currentMcpManager) {
+        manager.dispose();
+        throw new Error("MCP initialization cancelled");
+      }
       time("mcp.initialize");
 
       const mcpStatus = currentMcpManager.getStatus();
@@ -821,6 +833,7 @@ export async function createAgentSession(
     customTools: staticCustomTools,
     initialMcpTools,
     mcpToolsFactory,
+    disposeMcp: options.enableMCP ? disposeMcp : undefined,
     modelRegistry,
     initialActiveToolNames,
     extensionRunnerRef,

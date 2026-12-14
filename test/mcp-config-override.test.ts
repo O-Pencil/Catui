@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -17,6 +17,19 @@ function writeJson(filePath: string, data: unknown): void {
 }
 
 // ── getMCPConfigPath ─────────────────────────────────────────────────────────
+
+test("merging missing presets updates only the alternate configuration", t => {
+	const dir = makeTmpDir();
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const original = join(dir, "mcp.json");
+	const alternate = join(dir, "other", "config.json");
+	writeJson(original, { mcpServers: [{ id: "original" }] });
+	writeJson(alternate, { mcpServers: [{ id: "other" }] });
+	const merged = loadMCPConfig(dir, alternate);
+	assert.ok(merged.mcpServers.length > 1);
+	assert.deepEqual(JSON.parse(readFileSync(alternate, "utf8")), merged);
+	assert.deepEqual(JSON.parse(readFileSync(original, "utf8")), { mcpServers: [{ id: "original" }] });
+});
 
 test("getMCPConfigPath: returns agentDir/mcp.json when no override", () => {
 	const agentDir = "/tmp/test-agent";
@@ -177,10 +190,12 @@ test("listEnabledMCPServers: filters disabled servers from override path", () =>
 	}
 });
 
-test("listEnabledMCPServers: throws for non-existent override path with no parent dir", () => {
+test("listEnabledMCPServers: throws for non-existent override path with no parent dir", t => {
+	const dir = makeTmpDir();
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	// loadMCPConfig tries to writeFileSync to the path when file doesn't exist,
 	// which throws if the parent directory doesn't exist
 	assert.throws(() => {
-		listEnabledMCPServers(undefined, "/non/existent/path.json");
+		listEnabledMCPServers(dir, join(dir, "missing", "path.json"));
 	});
 });

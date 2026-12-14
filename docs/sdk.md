@@ -1,20 +1,59 @@
 ---
 name: sdk
 description: Use when the user asks how to embed Catui programmatically (createAgentSession).
-surface: TODO  # user entry points: /command, --flag, config key, file location
+surface: catui-agent, catui-agent/runtime
 owner: core/runtime/sdk.ts  # DIP P2 anchor — read its AGENT.md member list to find code
-status: draft
+status: active
 ---
 
 # SDK Integration
 
-> TODO: one line — what this feature does for the user.
+Use `npm install catui-agent` in a Node.js host. You do not need to install a global CLI or run a separate server.
 
-## When to use
-TODO: the user intents that should pull this doc (mirrors the frontmatter `description`).
+## Connect an account before a conversation
 
-## Usage
-TODO: commands / flags / config keys / file locations, with one minimal example.
+Create **one** `McpConnection` per account and trusted Streamable HTTP endpoint. Give each account a distinct, stable, model-visible ID (`[a-z][a-z0-9-]{0,31}`). Keep servers, redirect listeners and credential storage in the trusted host, not in a browser renderer or model input. Use HTTPS or loopback HTTP, without URL credentials, secrets or fragments.
+
+```ts
+import { createAgentSession } from "catui-agent";
+import { McpConnection, type McpOAuthOptions } from "catui-agent/runtime";
+
+export async function connectAccount(id: string, url: string, oauth: McpOAuthOptions) {
+  const account = new McpConnection({ id, url, auth: { ...oauth, type: "oauth" } });
+  await account.connect();
+  return account; // Show account.snapshot.tools in the host's picker.
+}
+
+export async function startConversation(
+  account: McpConnection,
+  selected: string[],
+  approve: (tool: string, input: unknown) => Promise<boolean>,
+) {
+  const lifetime = new AbortController();
+  const { session } = await createAgentSession({
+    customTools: account.grant(selected, lifetime.signal),
+    canUseTool: async ({ toolName, input }) =>
+      (await approve(toolName, input)) ? { decision: "allow" } : { decision: "deny" },
+  });
+  return {
+    session,
+    close() {
+      lifetime.abort();
+      session.dispose();
+    },
+  };
+}
+```
+
+`selected` contains exact remote names, not the qualified names seen by `canUseTool`. Grants restrict this connection only; configure built-in tools, extensions and model credentials separately. Apply approval to agent calls; invoking a returned definition directly is a trusted host operation, not an agent turn. Treat remote descriptions and results as untrusted input.
+
+**OAuth.** Supply a dedicated `redirectUrl` without a query and `authorize(url, signal)` that opens the system browser and resolves with the complete redirect URL. Stop listening on abort. Catui performs discovery, dynamic registration, PKCE, callback checks, exchange and refresh. For a pre-registered public client, supply `registration: { clientId, issuer }`. Set `scope` if needed. For persistence supply an account-isolated `store` with asynchronous `get`, `set` and `delete` methods backed by secure storage. Values contain sensitive credentials; never log them. Without a store credentials stay in memory.
+
+**API key.** Instead pass `auth: { type: "apiKey", getKey: async () => vault.read(id) }`. The default is `Authorization: Bearer …`; set `header` and `scheme: "raw"` for custom key headers. Keep the same account identity when rotating keys. Omit `auth` for public servers.
+
+**Lifecycle.** Check `snapshot.status` after failures. Only `connect()` may open a browser. On `authorization_required`, call `connect()` directly to handle pending scope consent, select tools again and create fresh grants. An explicit host `scope` takes precedence over server suggestions. An expired server session reports `failed` and requires a new connection and grants. `disconnect()` invalidates all grants and attempts remote session termination but keeps credentials. `revoke()` also deletes this account's local OAuth data; await it and handle storage failures. The host must remove API keys and arrange any provider-side revocation. Cancellation cannot undo a submitted write; verify remote state before retrying.
+
+**File-configured MCP.** This separate path is opt-in with `enableMCP: true` and supports stdio, HTTP and SSE. It uses the session's `authStorage`, `agentDir` and optional `mcpConfigPath`. Session disposal releases those servers, not the shared accounts above. Leave it off when only selected host grants should be available.
 
 ## Behavior & defaults
 Default Catui sessions load the built-in extension registry from `getBuiltinExtensionPaths()`. `evolution` is included by default but idle-neutral until candidates or promoted artifacts exist.
