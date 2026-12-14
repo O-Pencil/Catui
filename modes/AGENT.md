@@ -35,7 +35,7 @@ The `modes/` module contains the distinct execution modes for Catui. Each mode p
 
 ### Interactive Mode (`modes/interactive/`)
 
-Primary TUI mode for terminal-based interaction.
+Primary TUI mode for terminal-based interaction. Provider setup persists declared or explicitly adjusted limits, not live cache allocations.
 
 **Directory Structure:**
 ```

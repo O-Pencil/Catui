@@ -12,6 +12,7 @@ import { Agent, type StreamFn } from "@catui/agent-core";
 import type { Context, Model } from "@catui/ai/types";
 import { createAssistantMessageEventStream } from "@catui/ai/events";
 import { inspectOpenAIModels } from "../core/model/discovery.js";
+import { collectOpenAIProviderSetup } from "../modes/interactive/controllers/openai-provider-setup.js";
 import { createLocalModelStream } from "../core/runtime/local-model-budget.js";
 import { resolveCompactionBudget } from "../core/session/compaction/budget.js";
 import { DEFAULT_COMPACTION_SETTINGS, generateSummary } from "../core/session/compaction/compaction.js";
@@ -19,6 +20,7 @@ import { DEFAULT_COMPACTION_SETTINGS, generateSummary } from "../core/session/co
 async function fixture(t: TestContext) {
   const state = {
     owner: "FreeToken", model: "local", context: 131072, fixedTokens: 23691,
+    onModels: undefined as (() => void) | undefined,
     cacheStatus: 200, countStatus: 200, cache: { state: "serving", geometry: { num_pages: 8606, page_size: 1 } },
     requests: [] as Array<{ path: string; auth?: string; body?: any }>,
   };
@@ -27,6 +29,7 @@ async function fixture(t: TestContext) {
     state.requests.push(record);
     res.setHeader("Content-Type", "application/json");
     if (req.url === "/custom/v1/models") {
+      state.onModels?.();
       res.end(JSON.stringify({ data: [{ id: state.model, owned_by: state.owner, context_length: state.context }] }));
     } else if (req.url === "/custom/v1/cache/status") {
       res.statusCode = state.cacheStatus;
@@ -45,6 +48,7 @@ async function fixture(t: TestContext) {
       req.on("end", () => {
         record.body = JSON.parse(body);
         res.statusCode = state.countStatus;
+        if (state.countStatus === 307) res.setHeader("Location", "/other");
         res.end(JSON.stringify({ input_tokens: state.fixedTokens }));
       });
     } else { res.statusCode = 404; res.end("{}"); }
@@ -82,6 +86,51 @@ test("discovery clamps advertised context to allocated KV tokens and retains API
   assert.ok(f.state.requests.every((r) => r.auth === "Bearer test-key"));
   f.state.cache.geometry = { num_pages: 100000, page_size: 2 };
   assert.equal((await inspectOpenAIModels(f.baseUrl)).models[0].contextWindow, 131072);
+});
+
+test("saving setup does not freeze a temporary allocation after expansion", async (t) => {
+  const f = await fixture(t);
+  const draft = await collectOpenAIProviderSetup({
+    promptInput: async () => f.baseUrl, pickOption: async () => "Save configuration",
+    showStatus() {}, showError: assert.fail,
+  }, { baseUrl: f.baseUrl, limits: {} });
+  assert.equal(draft?.overrides.contextWindow, 131072);
+  Object.assign(f.model, draft!.overrides);
+  let now = 0;
+  const wrapped = createLocalModelStream(f.raw, () => now);
+  await assert.rejects(async () => wrapped(f.model, context), /deployment context is 8606/);
+  now += 30001;
+  f.state.cache.geometry.num_pages = 65536;
+  await wrapped(f.model, context);
+  assert.equal(f.model.contextWindow, 65536);
+});
+
+test("cancelling discovery does not suppress the next prompt's preflight", async (t) => {
+  const f = await fixture(t);
+  const controller = new AbortController();
+  f.state.onModels = () => controller.abort();
+  const wrapped = createLocalModelStream(f.raw);
+  await wrapped(f.model, context, { signal: controller.signal });
+  f.state.onModels = undefined;
+  await assert.rejects(async () => wrapped(f.model, context), /deployment context is 8606/);
+});
+
+test("output reserve matches provider default without limiting explicit requests", async (t) => {
+  const f = await fixture(t);
+  f.model.maxTokens = 40000;
+  f.state.cache.geometry.num_pages = 56000;
+  const wrapped = createLocalModelStream(f.raw);
+  await wrapped(f.model, context);
+  assert.equal(f.captured[0][2]?.maxTokens, 32000);
+  await assert.rejects(async () => wrapped(f.model, context, { maxTokens: 39000 }), /output reserve is 39000/);
+});
+
+test("tokenizer redirects are treated as an unavailable tokenizer", async (t) => {
+  const f = await fixture(t);
+  f.state.countStatus = 307;
+  await createLocalModelStream(f.raw)(f.model, context);
+  assert.equal(f.calls(), 1);
+  assert.equal(f.state.requests.at(-1)?.path, "/custom/v1/messages/count_tokens");
 });
 
 test("optional capacity failures, loading and invalid geometry preserve advertised context", async (t) => {

@@ -55,7 +55,7 @@ export async function collectOpenAIProviderSetup(
 
   while (!model) {
     surface.showStatus(`Finding models at ${baseUrl}...`);
-    let result = await inspectOpenAIModels(baseUrl, apiKey);
+    let result = await inspectOpenAIModels(baseUrl, apiKey, { declaredOnly: true });
     if (result.status === 401 || result.status === 403) {
       surface.showStatus("The server requires authentication. Enter its API key.");
       const key = await surface.promptInput("Server API key", "API key", { initialValue: apiKey });
@@ -66,7 +66,7 @@ export async function collectOpenAIProviderSetup(
       }
       apiKey = key.trim();
       // A failed key should offer a retry/manual choice instead of an endless key prompt.
-      result = await inspectOpenAIModels(baseUrl, apiKey);
+      result = await inspectOpenAIModels(baseUrl, apiKey, { declaredOnly: true });
     }
 
     const unique = [...new Map(result.models.map((item) => [item.id, item])).values()];

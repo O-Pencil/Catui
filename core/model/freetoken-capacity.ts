@@ -43,6 +43,7 @@ export async function countFreeTokenFixedTokens(
   try {
     const response = await fetch(`${baseUrl.replace(/\/+$/, "")}/messages/count_tokens`, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json", ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000),
       body: JSON.stringify({

@@ -166,7 +166,7 @@ async function probeOpenAICompatibleModels(
 ): Promise<{ contextWindow?: number; maxTokens?: number } | null> {
 	try {
 		const result = await inspectOpenAIModels(normalizeOpenAIBaseUrl(baseUrl),
-			apiKey === NO_AUTH_API_KEY ? undefined : apiKey);
+			apiKey === NO_AUTH_API_KEY ? undefined : apiKey, { declaredOnly: true });
 		const match = result.models.find((m) => m.id === modelName);
 		if (!match) return null;
 		return { contextWindow: match.contextWindow, maxTokens: match.maxTokens };

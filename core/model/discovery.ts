@@ -129,7 +129,7 @@ export async function discoverOpenAIModels(
 export async function inspectOpenAIModels(
 	baseUrl: string,
 	apiKey?: string,
-	options?: { timeoutMs?: number; signal?: AbortSignal },
+	options?: { timeoutMs?: number; signal?: AbortSignal; declaredOnly?: boolean },
 ): Promise<OpenAIModelInspection> {
 	const timeout = options?.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
 	const url = `${baseUrl.replace(/\/+$/, "")}/models`;
@@ -176,7 +176,7 @@ export async function inspectOpenAIModels(
 			});
 		// FreeToken's model-position limit can exceed its allocated GPU cache.
 		// Only identified single-model deployments can bind cache geometry to a model.
-		if (models.length === 1 && models[0].ownedBy?.toLowerCase() === "freetoken") {
+		if (!options?.declaredOnly && models.length === 1 && models[0].ownedBy?.toLowerCase() === "freetoken") {
 			const capacity = await readFreeTokenCapacity(baseUrl, headers, signal);
 			if (capacity !== undefined) {
 				models[0].contextWindow = Math.min(models[0].contextWindow ?? capacity, capacity);

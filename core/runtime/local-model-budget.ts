@@ -31,6 +31,7 @@ export function createLocalModelStream(stream: StreamFn, now = Date.now): Stream
     let deployment = deployments.get(key);
     if (!deployment || deployment.expires <= now()) {
       const result = await inspectOpenAIModels(model.baseUrl, apiKey, { timeoutMs: 3000, signal: options?.signal });
+      if (options?.signal?.aborted) return stream(model, context, options);
       const found = result.models.find((item) => item.id === model.id);
       deployment = {
         expires: now() + 30000,
@@ -55,7 +56,8 @@ export function createLocalModelStream(stream: StreamFn, now = Date.now): Stream
       if (fixedTokens !== undefined) deployment.fixed = { key: fixedKey, tokens: fixedTokens };
     }
     if (options?.signal?.aborted) return stream(model, context, options);
-    const output = Math.min(options?.maxTokens ?? model.maxTokens, model.maxTokens);
+    // Match the default in @catui/ai's buildBaseOptions, not the model's output ceiling.
+    const output = Math.min(options?.maxTokens || 32000, model.maxTokens);
     if (fixedTokens !== undefined && fixedTokens + output > model.contextWindow) {
       throw new Error(
         `Local model request cannot fit: fixed system instructions and tool definitions ` +
