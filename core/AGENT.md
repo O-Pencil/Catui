@@ -70,6 +70,10 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 ### MCP Integration (`core/mcp/`)
 
+`mcp-connection.ts`: SDK remote account lifecycle and revocable grants
+
+`connection-oauth.ts`: Host-mediated OAuth and account storage
+
 `mcp-client.ts`: MCP protocol client implementation, handles JSON-RPC communication
 
 `mcp-types.ts`: Shared MCP contracts for client/config/adapter boundaries

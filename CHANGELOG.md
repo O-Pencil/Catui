@@ -55,6 +55,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.35] - 2026-12-14
+
+### Added
+- Connect remote MCP accounts via `McpConnection` from `catui-agent/runtime`, with host-mediated OAuth or API keys and revocable per-session tool grants.
+
+### Fixed
+- Honor SDK storage and agent directory for configured MCP; negotiate SSE, discover tools without descriptions and release servers on session disposal.
+- Align the terminal composer frame with message backgrounds (#31).
+
 ## [1.2.34] - 2026-10-06
 
 ### Added

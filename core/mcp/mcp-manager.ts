@@ -9,9 +9,12 @@ import type { MCPServerConfig } from "./mcp-types.js";
 import { loadMCPTools } from "./mcp-adapter.js";
 import { listEnabledMCPServers } from "./mcp-config.js";
 import type { ToolDefinition } from "../extensions-host/index.js";
+import type { AuthStorage } from "../platform/config/auth-storage.js";
 
 export interface MCPManagerOptions {
   mcpConfigPath?: string;
+  agentDir?: string;
+  authStorage?: AuthStorage;
 }
 
 export class MCPManager {
@@ -21,11 +24,12 @@ export class MCPManager {
   private startedServerIds: string[] = [];
   private failedServerIds: string[] = [];
   private workingDir: string;
-  private mcpConfigPath?: string;
+  private readonly options: MCPManagerOptions;
+  private disposed = false;
 
-  constructor(options?: MCPManagerOptions) {
-    this.mcpConfigPath = options?.mcpConfigPath;
-    this.client = new MCPClient(undefined, undefined, this.mcpConfigPath);
+  constructor(options: MCPManagerOptions = {}) {
+    this.options = options;
+    this.client = new MCPClient(options.authStorage, options.agentDir, options.mcpConfigPath);
     this.workingDir = process.cwd();
   }
 
@@ -41,7 +45,7 @@ export class MCPManager {
    */
   async initialize(): Promise<void> {
     // Load enabled servers
-    let enabledServers = listEnabledMCPServers(undefined, this.mcpConfigPath);
+    let enabledServers = listEnabledMCPServers(this.options.agentDir, this.options.mcpConfigPath);
     this.enabledServerIds = enabledServers.map((s) => s.id);
     this.startedServerIds = [];
     this.failedServerIds = [];
@@ -50,19 +54,16 @@ export class MCPManager {
     enabledServers = enabledServers.map((server) => this.resolveServerConfig(server));
 
     for (const serverConfig of enabledServers) {
+      if (this.disposed) return;
       this.client.addServer(serverConfig);
 
-      // Start stdio-based servers
-      if (serverConfig.transport !== "sse") {
-        const ok = await this.client.startServer(serverConfig.id);
-        if (ok) {
-          this.startedServerIds.push(serverConfig.id);
-        } else {
-          this.failedServerIds.push(serverConfig.id);
-        }
-      } else {
-        this.startedServerIds.push(serverConfig.id);
+      const ok = await this.client.startServer(serverConfig.id);
+      if (this.disposed) {
+        this.client.stopAllServers();
+        return;
       }
+      (ok ? this.startedServerIds : this.failedServerIds).push(serverConfig.id);
+      if (!ok) this.client.removeServer(serverConfig.id);
     }
 
     // Load tools from all servers
@@ -122,6 +123,9 @@ export class MCPManager {
    * Cleanup: stop all servers
    */
   dispose(): void {
+    this.disposed = true;
     this.client.stopAllServers();
+    for (const server of this.client.getServers()) this.client.removeServer(server.id);
+    this.tools = [];
   }
 }

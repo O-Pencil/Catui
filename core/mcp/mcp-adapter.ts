@@ -1,5 +1,5 @@
 /**
- * [WHO]: createMCPTool(), loadMCPTools(), getMCPToolDisplayName()
+ * [WHO]: createMCPTool(), loadMCPTools(), getMCPToolDisplayName(), toSafeToolName()
  * [FROM]: Depends on extensions, mcp-client, mcp-guidance
  * [TO]: Consumed by core/mcp/index.ts, core/mcp/mcp-manager.ts
  * [HERE]: core/mcp/mcp-adapter.ts - adapts MCP tools to Catui tool system
@@ -14,7 +14,8 @@ import {
   renderSchemaInferences,
 } from "./mcp-schema-inference.js";
 
-function toSafeToolName(fullName: string): string {
+/** Normalize a qualified MCP name to a provider-safe tool identifier. */
+export function toSafeToolName(fullName: string): string {
   const normalized = `mcp_${fullName.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   if (normalized.length <= 60) return normalized;
 

@@ -132,6 +132,8 @@ export interface AgentSessionConfig {
   customTools?: ToolDefinition[];
   /** Optional dynamic tool factory (e.g. MCP) refreshed on reload */
   mcpToolsFactory?: () => Promise<ToolDefinition[]>;
+  /** Release file-configured servers only; custom tool lifetimes belong to the host. */
+  disposeMcp?: () => void;
   /** Initial dynamic tools for first session build */
   initialMcpTools?: ToolDefinition[];
   /** @deprecated NanoSoul is suspended; ignored. */
@@ -250,6 +252,7 @@ class AgentSessionBase {
   private _customTools: ToolDefinition[];
   private _staticCustomTools: ToolDefinition[];
   private _mcpToolsFactory?: () => Promise<ToolDefinition[]>;
+  private _disposeMcp?: () => void;
   private _baseToolRegistry: Map<string, AgentTool> = new Map();
   /** CC-style Agent tool — recreated on each _buildRuntime() */
   private _agentTool?: any;
@@ -312,6 +315,7 @@ class AgentSessionBase {
     });
     this._staticCustomTools = config.customTools ?? [];
     this._mcpToolsFactory = config.mcpToolsFactory;
+    this._disposeMcp = config.disposeMcp;
     this._customTools = [...this._staticCustomTools, ...(config.initialMcpTools ?? [])];
     this._initialActiveToolNames = config.initialActiveToolNames;
     this._toolOrchestrator = new ToolOrchestrator({
@@ -660,6 +664,9 @@ class AgentSessionBase {
    * Call this when completely done with the session.
    */
   dispose(): void {
+    this._mcpToolsFactory = undefined;
+    this._disposeMcp?.();
+    this._disposeMcp = undefined;
     this._disconnectFromAgent();
     this._extensionRunner?.dispose();
     this._listeners.clear();
@@ -1656,12 +1663,7 @@ class AgentSessionBase {
     } catch (error) {
       this._emit({ type: "sdk:error", source: "mcp", error });
       // Keep previously-loaded MCP tools on failure.
-      const previousMcpTools = this._customTools.filter((t) =>
-        // Heuristic: MCP tools are prefixed with mcp_ in current codebase.
-        t.name.startsWith("mcp_"),
-      );
-      this._customTools = [...this._staticCustomTools, ...previousMcpTools];
-      return previousMcpTools.length;
+      return this._customTools.length - this._staticCustomTools.length;
     }
   }
 
