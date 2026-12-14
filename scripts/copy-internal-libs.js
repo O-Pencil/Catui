@@ -1,36 +1,30 @@
+/**
+ * [WHO]: Embeds runtime dependencies and their SDK declarations
+ * [FROM]: Built workspace packages
+ * [TO]: Node and TypeScript consumers of the packed agent
+ * [HERE]: scripts/copy-internal-libs.js - post-compile packaging
+ */
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = process.cwd();
-const DIST_NODE_MODULES = join(ROOT, "dist", "node_modules", "@catui");
+const DIST_NODE_MODULES = join(ROOT, "dist", "node_modules");
 
-const INTERNAL_LIBS = [
-	{ name: "ai", source: join(ROOT, "core", "lib", "ai") },
-	{ name: "agent-core", source: join(ROOT, "core", "lib", "agent-core") },
-	{ name: "tui", source: join(ROOT, "core", "lib", "tui") },
+const EMBEDDED_PACKAGES = [
+	{ name: "@catui/ai", source: join(ROOT, "core", "lib", "ai") },
+	{ name: "@catui/agent-core", source: join(ROOT, "core", "lib", "agent-core") },
+	{ name: "@catui/tui", source: join(ROOT, "core", "lib", "tui") },
+	// The public 0.1.1 archive lacks dist. Keep SDK imports resolvable until the dependency floor moves.
+	{ name: "catui-protocol", source: join(ROOT, "packages", "protocol") },
 ];
 
 function ensureBuilt(lib) {
 	const distDir = join(lib.source, "dist");
-	const packageJsonPath = join(lib.source, "package.json");
-	if (!existsSync(distDir)) {
-		throw new Error(`Internal lib @catui/${lib.name} has no dist directory. Run build:deps first.`);
+	for (const entry of ["index.js", "index.d.ts"]) {
+		if (!existsSync(join(distDir, entry))) {
+			throw new Error(`${lib.name} is missing dist/${entry}. Run build:deps first.`);
+		}
 	}
-	if (!existsSync(packageJsonPath)) {
-		throw new Error(`Internal lib @catui/${lib.name} has no package.json.`);
-	}
-}
-
-// These internal libs are embedded purely for runtime resolution (require.resolve
-// → .js). The host's own type-check resolves them via the root node_modules
-// workspace symlink to core/lib/* (the source libs, which keep their .d.ts), and
-// consumers of @catui/agent resolve types from dist/index.d.ts — TS
-// never looks inside this nested dist/node_modules. So declaration files and
-// source maps add ~590K of dead weight to the published tarball. Strip them.
-const RUNTIME_DROP_SUFFIXES = [".d.ts", ".d.ts.map", ".d.mts", ".d.cts", ".js.map", ".mjs.map", ".cjs.map", ".map"];
-
-function isRuntimeNeeded(srcPath) {
-	return !RUNTIME_DROP_SUFFIXES.some((suffix) => srcPath.endsWith(suffix));
 }
 
 function copyPackage(lib) {
@@ -42,8 +36,8 @@ function copyPackage(lib) {
 
 	cpSync(join(lib.source, "dist"), join(target, "dist"), {
 		recursive: true,
-		// Keep directories; drop dev-only declaration/map files (runtime needs only .js + data assets).
-		filter: (src) => isRuntimeNeeded(src),
+		// Public .d.ts files import these packages through dist/node_modules.
+		filter: (src) => !src.endsWith(".map"),
 	});
 
 	const packageJson = JSON.parse(readFileSync(join(lib.source, "package.json"), "utf8"));
@@ -71,8 +65,8 @@ function normalizeExportsForRuntimeResolution(packageJson) {
 	}
 }
 
-for (const lib of INTERNAL_LIBS) {
+for (const lib of EMBEDDED_PACKAGES) {
 	copyPackage(lib);
 }
 
-console.log("Internal runtime libs copied to dist/node_modules/");
+console.log("Runtime packages and SDK declarations copied to dist/node_modules/");

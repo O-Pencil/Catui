@@ -227,9 +227,9 @@ test("direct test:release invocation still covers its original file set", () => 
 });
 
 test("only dist-dependent tests sit behind the build", () => {
-	// cli-output-disconnect imports dist/cli/output-disconnect.js and cannot run before a build.
+	// cli-output-disconnect and the SDK package test exercise compiled artifacts.
 	// The other three release files read source or package.json, so they must not be gated on it.
-	assert.deepEqual(testFilesIn("test:artifact"), ["test/cli-output-disconnect.test.ts"]);
+	assert.deepEqual(testFilesIn("test:artifact"), ["test/cli-output-disconnect.test.ts", "test/sdk-package.test.ts"]);
 	assert.deepEqual(testFilesIn("test:release-contracts"), [
 		"test/release-build.test.ts",
 		"test/sal-terrain-budget.test.ts",

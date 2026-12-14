@@ -2,7 +2,7 @@
  * [WHO]: AgentSession class, session lifecycle, composes SessionRunTrace and SessionEventHandler, compaction decisions (SessionCompactionCoordinator), in-loop recovery adapter, pruneRecoverableErrorTail() re-export; safe context handoffs; delegates queues, queries and resource discovery
  * [FROM]: Depends on agent-core, ai, core/tools/*, core/session/* (including per-model compaction budgets), core/platform/config/*
  * [TO]: Consumed by core/index.ts, core/runtime/sdk.ts, modes/interactive/interactive-mode.ts, modes/print-mode.ts, modes/rpc/rpc-mode.ts, modes/acp/acp-mode.ts, modes/rpc/rpc-types.ts, modes/rpc/rpc-client.ts, modes/interactive/components/footer.ts, modes/interactive/components/skill-invocation-message.ts
- * [HERE]: Central runtime hub; all modes delegate here; scoped cancellation keeps engine and UI queues consistent
+ * [HERE]: Central runtime hub; retains host instructions and delegation policy across rebuilds
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -99,7 +99,7 @@ import {
 } from "./slash-command-catalog.js";
 import { RetryCoordinator, type RetryCoordinatorHost, type RetrySessionEvent } from "./retry-coordinator.js";
 import { createLogger, type AgentLogger } from "../platform/utils/logger.js";
-import { createAgentTool, createTaskToolAlias, createSendMessageTool, AGENT_TOOL_NAME, TASK_TOOL_NAME, SEND_MESSAGE_TOOL_NAME, InProcessSubAgentBackend, type CreateSessionFn, type SubAgentEvent } from "../sub-agent/index.js";
+import { createAgentTool, createTaskToolAlias, createSendMessageTool, InProcessSubAgentBackend, type AgentToolConfig, type CreateSessionFn } from "../sub-agent/index.js";
 import { SessionMessageQueue } from "./session-message-queue.js";
 import { SessionRunTrace } from "./session-run-trace.js";
 import { discoverExtensionResources } from "./extension-resources.js";
@@ -129,6 +129,10 @@ export interface AgentSessionConfig {
   scopedModels?: Array<{ model: Model<any>; thinkingLevel: ThinkingLevel }>;
   /** Resource loader for skills, prompts, themes, context files, system prompt */
   resourceLoader: ResourceLoader;
+  /** Host instructions appended to every freshly assembled base prompt. */
+  appendSystemPrompt?: string;
+  /** Automatically register Agent, Task and SendMessage. Default: true. */
+  enableSubAgentTools?: boolean;
   /** SDK custom tools registered outside extensions */
   customTools?: ToolDefinition[];
   /** Optional dynamic tool factory (e.g. MCP) refreshed on reload */
@@ -255,8 +259,8 @@ class AgentSessionBase {
   private _mcpToolsFactory?: () => Promise<ToolDefinition[]>;
   private _disposeMcp?: () => void;
   private _baseToolRegistry: Map<string, AgentTool> = new Map();
-  /** CC-style Agent tool — recreated on each _buildRuntime() */
-  private _agentTool?: any;
+  private readonly _appendSystemPrompt?: string;
+  private readonly _enableSubAgentTools: boolean;
   /** Factory for creating child sessions (injected via config to avoid sdk.ts cycle) */
   private _createSessionFactory?: CreateSessionFn;
   /** Shared InProcessSubAgentBackend for session tracking (SendMessage routing, CC §XI) */
@@ -338,9 +342,11 @@ class AgentSessionBase {
     this._modelRegistry = config.modelRegistry;
     this._extensionRunnerRef = config.extensionRunnerRef;
     this._baseToolsOverride = config.baseToolsOverride;
+    this._appendSystemPrompt = config.appendSystemPrompt;
+    this._enableSubAgentTools = config.enableSubAgentTools ?? true;
     this._createSessionFactory = config.createSession;
     // Create shared backend for Agent/SendMessage tool session tracking (CC §XI)
-    if (config.createSession) {
+    if (this._enableSubAgentTools && config.createSession) {
       this._subAgentBackend = new InProcessSubAgentBackend(config.createSession);
     }
     this._eventHandler = new SessionEventHandler({
@@ -824,6 +830,7 @@ class AgentSessionBase {
     return buildRuntimeSystemPrompt({
       cwd: this._cwd,
       resourceLoader: this._resourceLoader,
+      appendSystemPrompt: this._appendSystemPrompt,
       toolNames,
       baseToolRegistry: this._baseToolRegistry,
     });
@@ -1598,48 +1605,29 @@ class AgentSessionBase {
       extensionRunner: this._extensionRunner,
     });
 
-    // --- CC-style Agent tool injection ---
-    // Recreate on each build so the tool always references current model & MCP tools.
-    const onSubAgentEvent = (event: SubAgentEvent) => {
-      const mapped = mapSubAgentEvent(event);
-      if (mapped) this._emit(mapped);
-    };
-    this._agentTool = createAgentTool({
-      parentSession: this as any,  // any to avoid circular type reference
-      parentPermissionMode: "default",
-      parentModel: this.model,
-      createSession: this._createSessionFactory!,
-      onSubAgentEvent,
-      backend: this._subAgentBackend,
-    });
-    toolRuntime.activeTools.push(this._agentTool as unknown as AgentTool);
-    this._toolOrchestrator.registerTool(AGENT_TOOL_NAME, this._agentTool as unknown as AgentTool);
-    // Register Task alias too
-    const taskTool = createTaskToolAlias({
-      parentSession: this as any,
-      parentPermissionMode: "default",
-      parentModel: this.model,
-      createSession: this._createSessionFactory!,
-      onSubAgentEvent,
-      backend: this._subAgentBackend,
-    });
-    toolRuntime.activeTools.push(taskTool as unknown as AgentTool);
-    this._toolOrchestrator.registerTool(TASK_TOOL_NAME, taskTool as unknown as AgentTool);
-
-    // --- SendMessage tool (CC §XI: inter-agent messaging) ---
-    const sendMessageTool = createSendMessageTool({
-      registry: undefined, // use default global registry
-      backend: this._subAgentBackend,
-    });
-    toolRuntime.activeTools.push(sendMessageTool as unknown as AgentTool);
-    this._toolOrchestrator.registerTool(SEND_MESSAGE_TOOL_NAME, sendMessageTool as unknown as AgentTool);
-
-    // Also register Task alias name for system prompt tool name list
-    if (!toolRuntime.systemPromptToolNames.includes(AGENT_TOOL_NAME)) {
-      toolRuntime.systemPromptToolNames.push(AGENT_TOOL_NAME);
-    }
-    if (!toolRuntime.systemPromptToolNames.includes(SEND_MESSAGE_TOOL_NAME)) {
-      toolRuntime.systemPromptToolNames.push(SEND_MESSAGE_TOOL_NAME);
+    if (this._enableSubAgentTools) {
+      // Recreate on each build so the tools reference the current model.
+      const config: AgentToolConfig = {
+        // The exported AgentSession adds settings accessors to this base via a mixin.
+        parentSession: this as unknown as AgentSession,
+        parentPermissionMode: "default",
+        parentModel: this.model,
+        createSession: this._createSessionFactory!,
+        onSubAgentEvent: (event) => {
+          const mapped = mapSubAgentEvent(event);
+          if (mapped) this._emit(mapped);
+        },
+        backend: this._subAgentBackend,
+      };
+      const tools: AgentTool<any>[] = [
+        createAgentTool(config),
+        createTaskToolAlias(config),
+        createSendMessageTool({ backend: this._subAgentBackend }),
+      ];
+      for (const tool of tools) {
+        toolRuntime.activeTools.push(tool);
+        this._toolOrchestrator.registerTool(tool.name, tool);
+      }
     }
     this.agent.setTools(toolRuntime.activeTools);
     this._baseSystemPrompt = this._rebuildSystemPrompt(

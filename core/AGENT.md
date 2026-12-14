@@ -18,6 +18,10 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 ## Member List
 
+### SDK runtime (`core/runtime/`)
+
+`sdk.ts` and `agent-session.ts` carry host prompt instructions and the delegation tool policy through runtime rebuilds. See [the runtime map](runtime/AGENT.md).
+
 ### Entry Coordination
 
 `index.ts`: Barrel exports for core API surface, re-exports runtime, tools, extensions

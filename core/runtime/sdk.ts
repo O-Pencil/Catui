@@ -2,7 +2,7 @@
  * [WHO]: createAgentSession(options) → AgentSession + load results, loop policy wiring, committed context preparation and local deployment request validation
  * [FROM]: Depends on agent-core, ai, core/platform/config/*, core/tools/*, core/session/*, core/mcp-*, i18n/*
  * [TO]: Consumed by index.ts, main.ts, test/presence-opening.test.ts, extensions/builtin/team/index.ts
- * [HERE]: SDK factory; creates all services with DI, wires up extensions
+ * [HERE]: SDK factory; wires up extensions, session instructions and delegation policy
  */
 import { join } from "node:path";
 import {
@@ -167,6 +167,8 @@ export interface CreateAgentSessionOptions extends SoulOptionsContract {
 
   /** Built-in tools to use. Default: codingTools [read, bash, edit, write] */
   tools?: Tool[];
+  /** Automatically register Agent, Task and SendMessage on each runtime build. Default: true. */
+  enableSubAgentTools?: boolean;
   /** Custom tools to register (in addition to built-in tools). */
   customTools?: ToolDefinition[];
   /** Enable MCP (Model Context Protocol) tools. Default: false */
@@ -833,6 +835,10 @@ export async function createAgentSession(
     agentCtx,
     scopedModels: options.scopedModels,
     resourceLoader,
+    appendSystemPrompt: typeof options.systemPrompt === "string"
+      ? options.systemPrompt
+      : options.systemPrompt?.append,
+    enableSubAgentTools: options.enableSubAgentTools,
     customTools: staticCustomTools,
     initialMcpTools,
     mcpToolsFactory,
@@ -858,17 +864,6 @@ export async function createAgentSession(
   }
 
   const extensionsResult = resourceLoader.getExtensions();
-
-  // Append custom system prompt if provided
-  if (options.systemPrompt) {
-    const appendText = typeof options.systemPrompt === "string"
-      ? options.systemPrompt
-      : options.systemPrompt.append ?? "";
-    if (appendText) {
-      const currentPrompt = session.systemPrompt ?? session.agent.state.systemPrompt ?? "";
-      session.agent.setSystemPrompt(currentPrompt + "\n\n" + appendText);
-    }
-  }
 
   return {
     session,

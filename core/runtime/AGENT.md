@@ -6,6 +6,8 @@ Queue contract: agent-session.ts and extension-core-bindings.ts forward optional
 
 MCP contract: sdk.ts injects AuthStorage and the agent directory into file-configured MCP, reloading credentials before discovery to observe external logout. AgentSession disposes those servers, never host-owned McpConnection objects passed through customTools.
 
+SDK embedding contract: sdk.ts normalizes string and preset append instructions. AgentSession retains them and the enableSubAgentTools flag through reload and tool changes. prompt-assembly.ts appends the instructions to fresh base prompts before extension hooks.
+
 Member List
 local-model-budget.ts: createLocalModelStream(), bounded session-local deployment refresh and server-tokenized fixed-prompt checks for custom OpenAI FreeToken endpoints; replaces setup fallbacks but respects explicit limits, preserves instructions and tools
 context-window-controller.ts: ContextWindowController, queued same-session handoffs, safe persisted checkpoints before model requests; retains tool batches and rejects unsafe or ineffective window changes
