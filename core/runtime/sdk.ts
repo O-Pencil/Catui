@@ -774,6 +774,8 @@ export async function createAgentSession(
       } catch {
         // ignore
       }
+      // Login and logout commands can update the same backend through another instance.
+      authStorage.reload();
       currentMcpManager = new MCPManager({ mcpConfigPath: options.mcpConfigPath, agentDir, authStorage });
       const manager = currentMcpManager;
       manager.setWorkingDir(cwd);

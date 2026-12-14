@@ -273,6 +273,26 @@ test("API key grants honor SDK approval and independent grant withdrawal", async
   assert.deepEqual(f.calls, ["team/read"]);
 });
 
+test("configured MCP reload observes logout through a separate auth storage", async t => {
+  const f = await fixture(t);
+  const dir = mkdtempSync(join(tmpdir(), "catui-logout-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const path = join(dir, "auth.json");
+  const authStorage = AuthStorage.create(path);
+  authStorage.set("fixture", { type: "api_key", key: "legacy" });
+  const mcpConfigPath = join(dir, "fixture.json");
+  writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: [
+    ...["filesystem", "memory", "sequential-thinking"].map(id => ({ id, enabled: false })),
+    { id: "legacy", enabled: true, transport: "http", url: `${f.url}/issues`, authProvider: "fixture" },
+  ] }));
+  const session = await sessionFor(t, { enableMCP: true, authStorage, mcpConfigPath });
+  assert.ok(session.getActiveToolNames().includes("mcp_legacy_read"));
+  AuthStorage.create(path).logout("fixture");
+  await session.reload();
+  assert.equal(authStorage.get("fixture"), undefined);
+  assert.ok(!session.getActiveToolNames().includes("mcp_legacy_read"));
+});
+
 test("file-configured HTTP, SSE and stdio use the SDK storage and server lifecycle", async t => {
   const f = await fixture(t);
   const dir = mkdtempSync(join(tmpdir(), "catui-config-"));
