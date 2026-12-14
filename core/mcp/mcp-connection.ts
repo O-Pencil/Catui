@@ -71,7 +71,6 @@ export class McpConnection {
       const combined = AbortSignal.any(signals);
       combined.throwIfAborted();
       if (String(url) !== this.#endpoint) throw new Error("Unexpected MCP endpoint");
-      if (oauthFetch) return oauthFetch(url, { ...init, signal: combined });
       const headers = new Headers(init?.headers);
       if (this.#apiKey) {
         const key = await this.#apiKey.getKey();
@@ -82,7 +81,11 @@ export class McpConnection {
         headers.set(this.#apiKey.header ?? "Authorization", this.#apiKey.scheme === "raw" ? key : `Bearer ${key}`);
       }
       combined.throwIfAborted();
-      const response = await fetch(url, { ...init, headers, redirect: "error", signal: combined });
+      const send = oauthFetch ?? fetch;
+      const response = await send(url, { ...init, headers, redirect: "error", signal: combined });
+      if (!signal.aborted && response.status === 404 && headers.has("mcp-session-id")) {
+        this.#status = "failed";
+      }
       if (response.status === 401) needsAuth();
       return response;
     };
@@ -125,7 +128,7 @@ export class McpConnection {
         if (cursor && (cursors.has(cursor) || cursors.size >= 100)) throw new Error("Invalid MCP pagination");
         if (cursor) cursors.add(cursor);
       } while (cursor);
-      if (this.snapshot.status === "authorization_required") throw new Error("MCP authorization required");
+      if (this.snapshot.status !== "connecting") throw new Error("MCP handshake failed");
       this.#status = "ready";
     } catch {
       if (signal.aborted) throw new Error("MCP connection cancelled");

@@ -69,6 +69,10 @@ async function fixture(t: TestContext) {
       : key;
     if (!account) return res.writeHead(401, { "WWW-Authenticate": 'Bearer scope="mcp:connect"' }).end();
     const { method, params, id } = JSON.parse(body);
+    if (req.url === "/stateful") {
+      if (method === "initialize") res.setHeader("Mcp-Session-Id", "fixture-session");
+      if (method === "tools/call" && req.headers["mcp-session-id"]) return res.writeHead(404).end();
+    }
     const reply = (result: unknown) => {
       const payload = { jsonrpc: "2.0", id, result };
       if (req.url !== "/post") return json(payload);
@@ -157,6 +161,21 @@ test("two OAuth accounts: scoped discovery, single-flight refresh, restore and r
   await assert.rejects(current.execute("r", {}, undefined, undefined, null!), /inactive/);
   await write();
   assert.deepEqual(f.calls, ["design/read", "design/read", "team/write"]);
+});
+
+test("a session 404 disables grants without replaying the request", async t => {
+  const f = await fixture(t);
+  const account = new McpConnection({ id: "issues", url: `${f.url}/stateful`,
+    auth: { type: "apiKey", getKey: async () => "team" } });
+  t.after(() => account.disconnect());
+  await account.connect();
+  const [write] = account.grant(["write"]);
+  await assert.rejects(write.execute("w", {}, undefined, undefined, null!));
+  assert.equal(account.snapshot.status, "failed");
+  assert.throws(() => account.grant(["read"]), /not ready/);
+  await account.connect();
+  await assert.rejects(write.execute("w", {}, undefined, undefined, null!), /inactive/);
+  assert.deepEqual(f.calls, []);
 });
 
 test("tool results preserve data not contained in the text summary", async t => {
