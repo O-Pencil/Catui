@@ -6,12 +6,18 @@
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { Type } from "@sinclair/typebox";
 import { Agent, type StreamFn } from "@catui/agent-core";
 import type { Context, Model } from "@catui/ai/types";
 import { createAssistantMessageEventStream } from "@catui/ai/events";
 import { inspectOpenAIModels } from "../core/model/discovery.js";
+import { ensureCustomProtocolProvidersInModels, getCustomProtocolProviderModelLimits, saveCustomProtocolProviderConfig } from "../core/model/custom-providers.js";
+import { ModelRegistry } from "../core/model-registry.js";
+import { AuthStorage } from "../core/platform/config/auth-storage.js";
 import { collectOpenAIProviderSetup } from "../modes/interactive/controllers/openai-provider-setup.js";
 import { createLocalModelStream } from "../core/runtime/local-model-budget.js";
 import { resolveCompactionBudget } from "../core/session/compaction/budget.js";
@@ -19,7 +25,7 @@ import { DEFAULT_COMPACTION_SETTINGS, generateSummary } from "../core/session/co
 
 async function fixture(t: TestContext) {
   const state = {
-    owner: "FreeToken", model: "local", context: 131072, fixedTokens: 23691,
+    owner: "FreeToken", model: "local", context: 131072 as number | undefined, fixedTokens: 23691,
     onModels: undefined as (() => void) | undefined,
     cacheStatus: 200, countStatus: 200, cache: { state: "serving", geometry: { num_pages: 8606, page_size: 1 } },
     requests: [] as Array<{ path: string; auth?: string; body?: any }>,
@@ -103,6 +109,37 @@ test("saving setup does not freeze a temporary allocation after expansion", asyn
   f.state.cache.geometry.num_pages = 65536;
   await wrapped(f.model, context);
   assert.equal(f.model.contextWindow, 65536);
+});
+
+test("live capacity replaces only the setup fallback after saving and reloading", async t => {
+  const f = await fixture(t);
+  f.state.context = undefined;
+  f.state.cache.geometry.num_pages = 65536;
+  const dir = mkdtempSync(join(tmpdir(), "catui-limit-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "models.json");
+  for (const manual of [false, true]) {
+    const inputs = [f.baseUrl, "8192", "2048"];
+    const choices = manual ? ["Adjust limits", "Save configuration"] : ["Save configuration"];
+    const draft = await collectOpenAIProviderSetup({
+      promptInput: async () => inputs.shift(), pickOption: async () => choices.shift(),
+      showStatus() {}, showError: assert.fail,
+    }, { baseUrl: f.baseUrl, limits: {} });
+    assert.ok(draft);
+    await saveCustomProtocolProviderConfig(path, "custom-openai", draft);
+    ensureCustomProtocolProvidersInModels(path);
+    assert.equal(getCustomProtocolProviderModelLimits(path, "custom-openai").contextWindow, manual ? 8192 : undefined);
+    const registry = new ModelRegistry(AuthStorage.inMemory(), path, {
+      useOnlyCustomModels: true, allowOptionalApiKeyForProvider: ["custom-openai", "custom-anthropic"],
+    });
+    const model = registry.find("custom-openai", "local");
+    assert.ok(model);
+    assert.equal(model.contextWindow, 8192);
+    const run = async () => createLocalModelStream(f.raw)(model, context);
+    if (manual) await assert.rejects(run, /deployment context is 8192/);
+    else await run();
+    assert.equal(model.contextWindow, manual ? 8192 : 65536);
+  }
 });
 
 test("cancelling discovery does not suppress the next prompt's preflight", async (t) => {

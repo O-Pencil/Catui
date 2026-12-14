@@ -251,6 +251,16 @@ export function getCustomProtocolProviderModelName(
 	return getStoredModelId(getStoredProviderConfig(modelsPath, provider));
 }
 
+/** Only the setup wizard's unmodified fallback may grow with live capacity. */
+export function getDeclaredContextWindow(model: object): number | undefined {
+	const context = "contextWindow" in model ? model.contextWindow : undefined;
+	if (typeof context !== "number" || context <= 0) return undefined;
+	const compat = "compat" in model ? model.compat : undefined;
+	if (compat && typeof compat === "object" && "fallbackContextWindow" in compat &&
+		compat.fallbackContextWindow === context) return undefined;
+	return context;
+}
+
 export function getCustomProtocolProviderModelLimits(
 	modelsPath: string,
 	provider: CustomProtocolProviderId,
@@ -264,10 +274,9 @@ export function getCustomProtocolProviderModelLimits(
 	if (typeof first !== "object" || first === null) {
 		return {};
 	}
-	const contextWindow = (first as { contextWindow?: unknown }).contextWindow;
 	const maxTokens = (first as { maxTokens?: unknown }).maxTokens;
 	return {
-		contextWindow: typeof contextWindow === "number" && contextWindow > 0 ? contextWindow : undefined,
+		contextWindow: getDeclaredContextWindow(first),
 		maxTokens: typeof maxTokens === "number" && maxTokens > 0 ? maxTokens : undefined,
 	};
 }

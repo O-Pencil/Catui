@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import type { StreamFn } from "@catui/agent-core";
 import type { Model } from "@catui/ai/types";
-import { CUSTOM_OPENAI_PROVIDER, NO_AUTH_API_KEY } from "../model/custom-providers.js";
+import { CUSTOM_OPENAI_PROVIDER, getDeclaredContextWindow, NO_AUTH_API_KEY } from "../model/custom-providers.js";
 import { inspectOpenAIModels } from "../model/discovery.js";
 import { countFreeTokenFixedTokens } from "../model/freetoken-capacity.js";
 
@@ -21,7 +21,7 @@ interface Deployment {
 /** Session-local metadata cache; no persisted config changes or generation calls. */
 export function createLocalModelStream(stream: StreamFn, now = Date.now): StreamFn {
   const deployments = new Map<string, Deployment>();
-  const declaredWindows = new WeakMap<Model<any>, number>();
+  const declaredWindows = new WeakMap<Model<any>, number | undefined>();
   return async (model, context, options) => {
     if (model.provider !== CUSTOM_OPENAI_PROVIDER || model.api !== "openai-completions" || options?.signal?.aborted) {
       return stream(model, context, options);
@@ -44,10 +44,10 @@ export function createLocalModelStream(stream: StreamFn, now = Date.now): Stream
       deployments.set(key, deployment);
     }
     if (!deployment.freeToken || options?.signal?.aborted) return stream(model, context, options);
-    if (!declaredWindows.has(model)) declaredWindows.set(model, model.contextWindow);
+    if (!declaredWindows.has(model)) declaredWindows.set(model, getDeclaredContextWindow(model));
     if (deployment.capacity !== undefined) {
       // The loop's model is also the session model: footer and compaction see this limit.
-      model.contextWindow = Math.min(declaredWindows.get(model)!, deployment.capacity);
+      model.contextWindow = Math.min(declaredWindows.get(model) ?? deployment.capacity, deployment.capacity);
     }
     const fixedKey = createHash("sha256").update(JSON.stringify([context.systemPrompt, context.tools])).digest("hex");
     let fixedTokens = deployment.fixed?.key === fixedKey ? deployment.fixed.tokens : undefined;

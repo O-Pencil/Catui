@@ -27,7 +27,9 @@ For a single-model endpoint identifying itself as FreeToken, Catui also reads
 `/cache/status` under the same API prefix and bounds context by allocated KV
 pages × page size. Only ready, valid cache geometry is used. Missing or unsupported
 optional APIs preserve standard model discovery and manual limits. Setup saves
-declared or manually adjusted limits, never a temporary KV allocation.
+declared or manually adjusted limits, never a temporary KV allocation. When the
+server omits context length, a valid allocation replaces the setup fallback.
+A manually entered limit of 8192 remains a ceiling even if capacity grows.
 
 During inference with the custom OpenAI provider, deployment metadata is refreshed
 at request boundaries with a 30-second session-local cache. The effective limit

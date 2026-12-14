@@ -16,7 +16,7 @@ export interface OpenAIProviderSetup {
   apiKey: string;
   modelName: string;
   overrides: { contextWindow: number; maxTokens: number };
-  compat: OpenAICompletionsCompat;
+  compat: OpenAICompletionsCompat & { fallbackContextWindow?: number };
 }
 
 interface PreviousSetup {
@@ -152,6 +152,7 @@ export async function collectOpenAIProviderSetup(
     modelName: model.id,
     overrides: { contextWindow, maxTokens },
     compat: {
+      ...(contextOrigin === "default" ? { fallbackContextWindow: contextWindow } : {}),
       maxTokensField: "max_tokens",
       supportsStore: false,
       supportsDeveloperRole: false,

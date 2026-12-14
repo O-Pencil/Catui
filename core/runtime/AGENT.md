@@ -5,7 +5,7 @@
 Queue contract: agent-session.ts and extension-core-bindings.ts forward optional text predicates for cancellation, preserving unrelated agent messages and the UI queue mirror.
 
 Member List
-local-model-budget.ts: createLocalModelStream(), bounded session-local deployment refresh and server-tokenized fixed-prompt checks for custom OpenAI FreeToken endpoints; updates only session-owned model limits, preserves instructions and tools
+local-model-budget.ts: createLocalModelStream(), bounded session-local deployment refresh and server-tokenized fixed-prompt checks for custom OpenAI FreeToken endpoints; replaces setup fallbacks but respects explicit limits, preserves instructions and tools
 context-window-controller.ts: ContextWindowController, queued same-session handoffs, safe persisted checkpoints before model requests; retains tool batches and rejects unsafe or ineffective window changes
 event-bus.ts: EventBus interface, EventBusController, createEventBus(), typed event emission system for extension hooks, key methods: emit(), on() returns unsubscribe function
 event-bridge.ts: ExtensionEventBridge, ExtensionEventBridgeDeps, owns AgentEvent-to-extension-event mapping and extension turn indexing; SessionEventHandler owns journaling and recovery ordering, and AgentSession keeps public subscribe.
