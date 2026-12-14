@@ -2,7 +2,7 @@
  * [WHO]: Provides buildRuntimeSystemPrompt(), getActiveBaseToolNames()
  * [FROM]: Depends on ResourceLoader for loaded prompts/context and prompt/system-prompt for rendering
  * [TO]: Consumed by core/runtime/agent-session.ts when refreshing the agent system prompt
- * [HERE]: core/runtime/prompt-assembly.ts - prompt input assembly extracted from AgentSession
+ * [HERE]: core/runtime/prompt-assembly.ts - resource and session prompt assembly
  *
  * Extracted from AgentSession (P4.5). This module owns prompt resource assembly only.
  * Prompt application remains in AgentSession; NanoSoul is suspended.
@@ -15,6 +15,8 @@ import { buildSystemPrompt } from "../prompt/system-prompt.js";
 export interface RuntimeSystemPromptOptions {
   cwd: string;
   resourceLoader: ResourceLoader;
+  /** Session-specific instructions, independent of the loader's shared resources. */
+  appendSystemPrompt?: string;
   toolNames: string[];
   baseToolRegistry: Map<string, AgentTool>;
   /**
@@ -40,7 +42,7 @@ export function buildRuntimeSystemPrompt(
       ? appendSystemPromptParts.join("\n\n")
       : undefined;
 
-  return buildSystemPrompt({
+  const prompt = buildSystemPrompt({
     cwd: options.cwd,
     skills: options.resourceLoader.getSkills().skills,
     contextFiles: options.resourceLoader.getAgentsFiles().agentsFiles,
@@ -49,6 +51,7 @@ export function buildRuntimeSystemPrompt(
     selectedTools: validToolNames,
     mcpToolNames,
   });
+  return options.appendSystemPrompt ? `${prompt}\n\n${options.appendSystemPrompt}` : prompt;
 }
 
 export function getActiveBaseToolNames(

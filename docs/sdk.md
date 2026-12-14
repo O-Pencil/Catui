@@ -10,6 +10,20 @@ status: active
 
 Use `npm install catui-agent` in a Node.js host. You do not need to install a global CLI or run a separate server.
 
+## Choose session instructions and delegation tools
+
+`systemPrompt` appends host instructions once to each freshly built base prompt, including when using a custom resource loader. The preset form uses its `append` field. Supply these options again when creating a session from saved history.
+
+```ts
+const { session } = await createAgentSession({
+  systemPrompt: "Review the conversation and summarize open questions.",
+  tools: [],
+  enableSubAgentTools: false,
+});
+```
+
+`tools` selects the active built-in tools. `enableSubAgentTools` defaults to true and controls automatic registration of Agent, Task and SendMessage across reloads. Extensions, custom tools and MCP have their own configuration.
+
 ## Connect an account before a conversation
 
 Create **one** `McpConnection` per account and trusted Streamable HTTP endpoint. Give each account a distinct, stable, model-visible ID (`[a-z][a-z0-9-]{0,31}`). Keep servers, redirect listeners and credential storage in the trusted host, not in a browser renderer or model input. Use HTTPS or loopback HTTP, without URL credentials, secrets or fragments.
