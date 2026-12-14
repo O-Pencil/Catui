@@ -174,7 +174,12 @@ export class McpConnection {
             const text = block.type === "text" ? block.text : JSON.stringify(block);
             return { type: "text" as const, text };
           });
-          if (!content.length) content.push({ type: "text", text: JSON.stringify(result.structuredContent ?? {}) });
+          if (result.structuredContent !== undefined || !content.length) {
+            const text = JSON.stringify(result.structuredContent ?? {});
+            if (!content.some(block => block.type === "text" && block.text === text)) {
+              content.push({ type: "text", text });
+            }
+          }
           return { content, details: undefined };
         },
       };

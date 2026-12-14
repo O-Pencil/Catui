@@ -81,6 +81,7 @@ async function fixture(t: TestContext) {
       inputSchema: { type: "object", properties: {} } }], nextCursor: params.cursor ? undefined : "next" });
     if (method === "tools/call") {
       calls.push(`${account}/${params.name}`);
+      if (req.url === "/mixed") return reply({ content: [{ type: "text", text: "Created" }], structuredContent: { id: 42 } });
       return reply({ content: [{ type: "text", text: account }] });
     }
     return res.writeHead(202).end();
@@ -156,6 +157,17 @@ test("two OAuth accounts: scoped discovery, single-flight refresh, restore and r
   await assert.rejects(current.execute("r", {}, undefined, undefined, null!), /inactive/);
   await write();
   assert.deepEqual(f.calls, ["design/read", "design/read", "team/write"]);
+});
+
+test("tool results preserve data not contained in the text summary", async t => {
+  const f = await fixture(t);
+  const account = new McpConnection({ id: "issues", url: `${f.url}/mixed`,
+    auth: { type: "apiKey", getKey: async () => "team" } });
+  t.after(() => account.disconnect());
+  await account.connect();
+  const [write] = account.grant(["write"]);
+  const result = await write.execute("w", {}, undefined, undefined, null!);
+  assert.deepEqual(result.content, [{ type: "text", text: "Created" }, { type: "text", text: '{"id":42}' }]);
 });
 
 test("a failed store deletion blocks restoration until revocation is retried", async t => {
