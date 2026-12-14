@@ -27,6 +27,7 @@ async function fixture(t: TestContext) {
   let refreshes = 0;
   let stream: ServerResponse | undefined;
   let issuerOverride: string | undefined;
+  let requireScope = false;
   const server = createServer(async (req, res) => {
     const json = (value: unknown) => {
       res.setHeader("content-type", "application/json");
@@ -89,6 +90,9 @@ async function fixture(t: TestContext) {
     if (method === "tools/list") return reply({ tools: [{ name: params.cursor ? "write" : "read",
       inputSchema: { type: "object", properties: {} } }], nextCursor: params.cursor ? undefined : "next" });
     if (method === "tools/call") {
+      if (requireScope) return res.writeHead(403, {
+        "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="mcp:write"',
+      }).end();
       calls.push(`${account}/${params.name}`);
       if (req.url === "/mixed") return reply({ content: [{ type: "text", text: "Created" }], structuredContent: { id: 42 } });
       return reply({ content: [{ type: "text", text: account }] });
@@ -111,7 +115,8 @@ async function fixture(t: TestContext) {
       type: "oauth", redirectUrl: `${url}/callback`, store,
       async authorize(target) {
         const params = target.searchParams;
-        assert.equal(params.get("scope"), "mcp:connect");
+        assert.equal(params.get("scope"), requireScope ? "mcp:write" : "mcp:connect");
+        requireScope = false;
         assert.equal(params.get("code_challenge_method"), "S256");
         challenges.set(id, params.get("code_challenge")!);
         return `${url}/callback?code=${id}&state=${invalid ? "wrong" : params.get("state")}`;
@@ -121,6 +126,7 @@ async function fixture(t: TestContext) {
     return connection;
   };
   return { url, calls, terminated, tokens, oauth, saved, store, refreshes: () => refreshes,
+    requireWriteScope() { requireScope = true; },
     changeIssuer() { issuerOverride = `${url}/different`; } };
 }
 
@@ -166,6 +172,21 @@ test("two OAuth accounts: scoped discovery, single-flight refresh, restore and r
   await assert.rejects(current.execute("r", {}, undefined, undefined, null!), /inactive/);
   await write();
   assert.deepEqual(f.calls, ["design/read", "design/read", "team/write"]);
+});
+
+test("scope challenges request fresh consent on reconnect, never replaying a write", async t => {
+  const f = await fixture(t);
+  const account = f.oauth("design");
+  await account.connect();
+  f.requireWriteScope();
+  const write = () => account.grant(["write"])[0].execute("w", {}, undefined, undefined, null!);
+  await assert.rejects(write());
+  assert.equal(account.snapshot.status, "authorization_required");
+  await account.connect();
+  assert.deepEqual(f.calls, []);
+  await write();
+  assert.deepEqual(f.calls, ["design/write"]);
+  assert.equal(f.refreshes(), 0);
 });
 
 test("reconnect and disconnect release the old server session once each", async t => {

@@ -31,6 +31,18 @@ interface Credentials {
   tokens?: OAuthTokens;
 }
 
+export interface ScopeChallenge {
+  scope?: string;
+  resourceMetadataUrl?: URL;
+}
+
+async function scopeChallenge(response: Response): Promise<ScopeChallenge | undefined> {
+  if (response.status !== 403) return;
+  const { extractWWWAuthenticateParams } = await import("@modelcontextprotocol/sdk/client/auth.js");
+  const { error, scope, resourceMetadataUrl } = extractWWWAuthenticateParams(response);
+  if (error === "insufficient_scope") return { scope, resourceMetadataUrl };
+}
+
 export function trustedUrl(value: string | URL): URL {
   const url = new URL(value);
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -61,13 +73,15 @@ export class ConnectionOAuth {
       registration?.issuer, registration?.clientId, options.scope]);
   }
 
-  async restore(signal: AbortSignal): Promise<void> {
+  async restore(signal: AbortSignal, challenge?: ScopeChallenge): Promise<void> {
     this.discovery = undefined;
     if (this.deletionPending) throw new Error("Retry local revocation before connecting");
-    if (!this.options.store) return;
-    const value = await this.options.store.get(this.key);
-    signal.throwIfAborted();
-    this.credentials = value ? JSON.parse(value) : {};
+    if (this.options.store) {
+      const value = await this.options.store.get(this.key);
+      signal.throwIfAborted();
+      this.credentials = value ? JSON.parse(value) : {};
+    }
+    if (challenge) await this.authorize(challenge, signal, true);
   }
 
   private async save(update: Credentials, signal: AbortSignal): Promise<void> {
@@ -94,10 +108,11 @@ export class ConnectionOAuth {
     }
   }
 
-  private async authorize(response: Response, signal: AbortSignal, interactive: boolean): Promise<void> {
+  private async authorize(request: Response | ScopeChallenge, signal: AbortSignal, interactive: boolean): Promise<void> {
     const { auth, extractWWWAuthenticateParams } = await import("@modelcontextprotocol/sdk/client/auth.js");
     signal.throwIfAborted();
-    const { scope, resourceMetadataUrl } = extractWWWAuthenticateParams(response);
+    const stepUp = !(request instanceof Response);
+    const { scope, resourceMetadataUrl } = stepUp ? request : extractWWWAuthenticateParams(request);
     const { registration, authorize } = this.options;
     const state = randomBytes(32).toString("base64url");
     let verifier: string | undefined;
@@ -117,7 +132,8 @@ export class ConnectionOAuth {
         ? { client_id: registration.clientId, issuer: registration.issuer }
         : this.credentials.client,
       saveClientInformation: registration ? undefined : (client) => this.save({ client }, signal),
-      tokens: () => this.credentials.tokens,
+      // A refresh cannot expand the original consent.
+      tokens: () => stepUp ? undefined : this.credentials.tokens,
       saveTokens: (tokens) => this.save({ tokens }, signal),
       saveCodeVerifier: (value) => { verifier = value; },
       codeVerifier: () => {
@@ -167,7 +183,7 @@ export class ConnectionOAuth {
     }
   }
 
-  transportFetch(signal: AbortSignal, interactive: () => boolean, onAuthRequired: () => void): FetchLike {
+  transportFetch(signal: AbortSignal, interactive: () => boolean, onAuthRequired: (challenge?: ScopeChallenge) => void): FetchLike {
     return async (url, init) => {
       const closing = init?.method === "DELETE";
       const send = () => {
@@ -180,21 +196,28 @@ export class ConnectionOAuth {
       };
       const previous = this.credentials.tokens;
       const response = await send();
-      if (closing || response.status !== 401) return response;
+      if (closing) return response;
+      const challenge = await scopeChallenge(response);
+      if (challenge && !interactive()) {
+        onAuthRequired(challenge);
+        return response;
+      }
+      if (!challenge && response.status !== 401) return response;
       await response.body?.cancel();
       signal.throwIfAborted();
       try {
         if (this.pending || previous === this.credentials.tokens) {
-          const pending = this.pending ??= this.authorize(response, signal, interactive());
+          const pending = this.pending ??= this.authorize(challenge ?? response, signal, interactive());
           try { await pending; }
           finally { if (this.pending === pending) this.pending = undefined; }
         }
       } catch {
-        onAuthRequired();
+        onAuthRequired(challenge);
         throw new Error("MCP authorization required");
       }
       const retry = await send();
-      if (retry.status === 401) onAuthRequired();
+      const denied = await scopeChallenge(retry);
+      if (retry.status === 401 || denied) onAuthRequired(denied);
       return retry;
     };
   }

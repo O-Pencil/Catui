@@ -10,7 +10,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { Type } from "@sinclair/typebox";
 import type { ToolDefinition } from "../extensions-host/types.js";
-import { ConnectionOAuth, trustedUrl, type McpOAuthOptions } from "./connection-oauth.js";
+import { ConnectionOAuth, trustedUrl, type McpOAuthOptions, type ScopeChallenge } from "./connection-oauth.js";
 import { toSafeToolName } from "./mcp-adapter.js";
 
 /** Use an opaque, model-visible id per account, not a username or secret. */
@@ -34,7 +34,7 @@ export class McpConnection {
   readonly #endpoint: string;
   readonly #oauth?: ConnectionOAuth;
   readonly #apiKey?: Extract<McpConnectionOptions["auth"], { type: "apiKey" }>;
-  #status: McpConnectionStatus = "disconnected";
+  #status: McpConnectionStatus | ScopeChallenge = "disconnected";
   #controller?: AbortController;
   #client?: Client;
   #tools = new Map<string, Tool>();
@@ -55,12 +55,13 @@ export class McpConnection {
 
   /** Current connection state and raw names for the host's tool picker. */
   get snapshot() {
-    return { id: this.#id, status: this.#status, tools: this.#status === "ready" ? [...this.#tools.keys()] : [] };
+    const status: McpConnectionStatus = typeof this.#status === "string" ? this.#status : "authorization_required";
+    return { id: this.#id, status, tools: status === "ready" ? [...this.#tools.keys()] : [] };
   }
 
   #transportFetch(signal: AbortSignal): FetchLike {
-    const needsAuth = () => {
-      if (!signal.aborted) this.#status = "authorization_required";
+    const needsAuth = (challenge?: ScopeChallenge) => {
+      if (!signal.aborted) this.#status = challenge ?? "authorization_required";
     };
     const oauthFetch = this.#oauth?.transportFetch(signal, () => this.#status === "connecting", needsAuth);
     return async (url, init) => {
@@ -96,6 +97,7 @@ export class McpConnection {
   /** Authenticate and discover tools. Reconnecting never restores old grants. */
   async connect(): Promise<void> {
     if (this.#status === "connecting") throw new Error("MCP connection in progress");
+    const challenge = typeof this.#status === "object" ? this.#status : undefined;
     const stopped = this.disconnect();
     this.#status = "connecting";
     const controller = this.#controller = new AbortController();
@@ -103,7 +105,10 @@ export class McpConnection {
     try {
       await stopped;
       signal.throwIfAborted();
-      await this.#oauth?.restore(signal);
+      await this.#oauth?.restore(signal, challenge).catch(error => {
+        if (challenge && !signal.aborted) this.#status = challenge;
+        throw error;
+      });
       const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
         import("@modelcontextprotocol/sdk/client/index.js"),
         import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
@@ -134,12 +139,17 @@ export class McpConnection {
       this.#status = "ready";
     } catch {
       if (signal.aborted) throw new Error("MCP connection cancelled");
-      const status = this.snapshot.status === "authorization_required" ? "authorization_required" : "failed";
+      const status = this.#failureStatus();
       const stopped = this.disconnect();
       this.#status = status;
       await stopped;
       throw new Error(status === "failed" ? "MCP connection failed" : "MCP authorization required");
     }
+  }
+
+  #failureStatus(): McpConnectionStatus | ScopeChallenge {
+    if (typeof this.#status === "object" || this.#status === "authorization_required") return this.#status;
+    return "failed";
   }
 
   #name(raw: string): string {

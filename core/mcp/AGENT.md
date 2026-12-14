@@ -4,7 +4,7 @@
 
 Member List
 mcp-connection.ts: McpConnection, host-owned Streamable HTTP accounts, discovery, mixed tool results, grant invalidation and best-effort remote session termination
-connection-oauth.ts: ConnectionOAuth, McpCredentialStore, McpOAuthOptions, scoped OAuth persistence, callback and refresh
+connection-oauth.ts: ConnectionOAuth, McpCredentialStore, McpOAuthOptions, scoped OAuth persistence, callbacks, refresh and interactive scope challenges
 mcp-config.ts: MCPConfig, loadMCPConfig(), saveMCPConfig(), listEnabledMCPServers(); preset reconciliation writes only to the resolved config path
 figma-auth.ts: registerFigmaMcpOAuthProvider(), Figma OAuth integration for MCP servers, handles OAuth flow and credential storage
 mcp-types.ts: MCPServerConfig, MCPTool, MCPToolResult shared contracts for MCP client/config/adapter boundaries
