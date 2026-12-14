@@ -64,8 +64,10 @@ export class McpConnection {
     };
     const oauthFetch = this.#oauth?.transportFetch(signal, () => this.#status === "connecting", needsAuth);
     return async (url, init) => {
-      const request = this.#request.getStore();
-      const signals = [signal];
+      // Cleanup runs after grants have already been invalidated.
+      const closing = init?.method === "DELETE";
+      const request = closing ? undefined : this.#request.getStore();
+      const signals = [closing ? AbortSignal.timeout(3000) : signal];
       if (request) signals.push(request);
       if (init?.signal) signals.push(init.signal);
       const combined = AbortSignal.any(signals);
@@ -207,6 +209,20 @@ export class McpConnection {
     this.#controller?.abort();
     this.#controller = undefined;
     const stopped = this.#stopping.then(async () => {
+      const transport = client?.transport;
+      if (transport?.sessionId && "terminateSession" in transport && typeof transport.terminateSession === "function") {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            transport.terminateSession(),
+            new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); }),
+          ]);
+        } catch {
+          // Remote cleanup is best-effort; local revocation must always proceed.
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       await Promise.all([client?.close(), this.#oauth?.stop(forget)]);
     });
     this.#stopping = stopped.catch(() => {});

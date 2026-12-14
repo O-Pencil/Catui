@@ -21,6 +21,7 @@ import { McpConnection, type McpCredentialStore } from "../runtime.js";
 
 async function fixture(t: TestContext) {
   const calls: string[] = [];
+  const terminated: string[] = [];
   const challenges = new Map<string, string>();
   const tokens = new Map<string, string>();
   let refreshes = 0;
@@ -61,6 +62,10 @@ async function fixture(t: TestContext) {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write("event: endpoint\ndata: /post\n\n");
       return;
+    }
+    if (req.method === "DELETE" && req.headers.authorization) {
+      terminated.push(String(req.headers["mcp-session-id"]));
+      return res.writeHead(204).end();
     }
     if (req.method !== "POST") return res.writeHead(405).end();
     const key = req.headers.authorization?.slice(7);
@@ -115,7 +120,7 @@ async function fixture(t: TestContext) {
     t.after(() => connection.revoke());
     return connection;
   };
-  return { url, calls, tokens, oauth, saved, store, refreshes: () => refreshes,
+  return { url, calls, terminated, tokens, oauth, saved, store, refreshes: () => refreshes,
     changeIssuer() { issuerOverride = `${url}/different`; } };
 }
 
@@ -161,6 +166,18 @@ test("two OAuth accounts: scoped discovery, single-flight refresh, restore and r
   await assert.rejects(current.execute("r", {}, undefined, undefined, null!), /inactive/);
   await write();
   assert.deepEqual(f.calls, ["design/read", "design/read", "team/write"]);
+});
+
+test("reconnect and disconnect release the old server session once each", async t => {
+  const f = await fixture(t);
+  const account = new McpConnection({ id: "issues", url: `${f.url}/stateful`,
+    auth: { type: "apiKey", getKey: async () => "team" } });
+  await account.connect();
+  await account.connect();
+  assert.deepEqual(f.terminated, ["fixture-session"]);
+  await account.disconnect();
+  await account.disconnect();
+  assert.deepEqual(f.terminated, ["fixture-session", "fixture-session"]);
 });
 
 test("a session 404 disables grants without replaying the request", async t => {

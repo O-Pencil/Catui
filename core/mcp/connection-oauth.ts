@@ -169,8 +169,9 @@ export class ConnectionOAuth {
 
   transportFetch(signal: AbortSignal, interactive: () => boolean, onAuthRequired: () => void): FetchLike {
     return async (url, init) => {
+      const closing = init?.method === "DELETE";
       const send = () => {
-        signal.throwIfAborted();
+        if (!closing) signal.throwIfAborted();
         init?.signal?.throwIfAborted();
         const headers = new Headers(init?.headers);
         const tokens = this.credentials.tokens;
@@ -179,7 +180,7 @@ export class ConnectionOAuth {
       };
       const previous = this.credentials.tokens;
       const response = await send();
-      if (response.status !== 401) return response;
+      if (closing || response.status !== 401) return response;
       await response.body?.cancel();
       signal.throwIfAborted();
       try {

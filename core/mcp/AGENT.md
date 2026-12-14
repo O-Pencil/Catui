@@ -3,7 +3,7 @@
 > P2 | Parent: ../AGENT.md
 
 Member List
-mcp-connection.ts: McpConnection, host-owned Streamable HTTP accounts, discovery and session tool grants
+mcp-connection.ts: McpConnection, host-owned Streamable HTTP accounts, discovery, mixed tool results, grant invalidation and best-effort remote session termination
 connection-oauth.ts: ConnectionOAuth, McpCredentialStore, McpOAuthOptions, scoped OAuth persistence, callback and refresh
 mcp-config.ts: MCPConfig, loadMCPConfig(), saveMCPConfig(), listEnabledMCPServers(); preset reconciliation writes only to the resolved config path
 figma-auth.ts: registerFigmaMcpOAuthProvider(), Figma OAuth integration for MCP servers, handles OAuth flow and credential storage
