@@ -196,7 +196,7 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 NanoSoul host integration is suspended. Persona owns identity; legacy SDK Soul options are inert.
 
-`model/custom-providers.ts`: Custom provider registration
+`model/custom-providers.ts`: Custom provider registration distinguishes configured limits from setup fallbacks and live deployment budgets
 
 `mcp/mcp-manager.ts`: MCP server lifecycle management, - [WHO]: McpManager
 - [FROM]: mcp/
