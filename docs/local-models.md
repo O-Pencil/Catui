@@ -30,6 +30,10 @@ optional APIs preserve standard model discovery and manual limits. Setup saves
 declared or manually adjusted limits, never a temporary KV allocation. When the
 server omits context length, a valid allocation replaces the setup fallback.
 A manually entered limit of 8192 remains a ceiling even if capacity grows.
+Older configurations did not distinguish a default from a manual limit, so
+Catui treats an existing unmarked value as a ceiling. If an older setup saved
+8192 and your deployment supports more, use **Adjust limits** to set the
+intended maximum. A smaller live allocation still takes priority at runtime.
 
 During inference with the custom OpenAI provider, deployment metadata is refreshed
 at request boundaries with a 30-second session-local cache. The effective limit
