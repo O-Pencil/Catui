@@ -190,10 +190,12 @@ test("listEnabledMCPServers: filters disabled servers from override path", () =>
 	}
 });
 
-test("listEnabledMCPServers: throws for non-existent override path with no parent dir", () => {
+test("listEnabledMCPServers: throws for non-existent override path with no parent dir", t => {
+	const dir = makeTmpDir();
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	// loadMCPConfig tries to writeFileSync to the path when file doesn't exist,
 	// which throws if the parent directory doesn't exist
 	assert.throws(() => {
-		listEnabledMCPServers(undefined, "/non/existent/path.json");
+		listEnabledMCPServers(dir, join(dir, "missing", "path.json"));
 	});
 });

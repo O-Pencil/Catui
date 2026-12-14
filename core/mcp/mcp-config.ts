@@ -5,7 +5,7 @@
  * [HERE]: core/mcp/mcp-config.ts - MCP server configuration management
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname, join, resolve } from "path";
+import { join, resolve } from "path";
 import { homedir } from "os";
 import { getAgentDir } from "../../config.js";
 import { defaultAgentDirContext, type AgentDirContext } from "../agent-dir/agent-dir-context.js";
@@ -167,6 +167,7 @@ export function getMCPConfigPath(agentDir?: string, configPathOverride?: string)
 export function loadMCPConfig(agentDir?: string, configPathOverride?: string): MCPConfig {
   const configPath = getMCPConfigPath(agentDir, configPathOverride);
   if (!existsSync(configPath)) {
+    mkdirSync(agentDir ?? getAgentDir(), { recursive: true });
     writeConfig(configPath, DEFAULT_MCP_CONFIG);
     return DEFAULT_MCP_CONFIG;
   }
@@ -201,11 +202,11 @@ export function loadMCPConfig(agentDir?: string, configPathOverride?: string): M
  * @param agentDir Optional agent directory. If omitted, uses getAgentDir().
  */
 export function saveMCPConfig(config: MCPConfig, agentDir?: string): void {
+  mkdirSync(agentDir ?? getAgentDir(), { recursive: true });
   writeConfig(getMCPConfigPath(agentDir), config);
 }
 
 function writeConfig(configPath: string, config: MCPConfig): void {
-  mkdirSync(dirname(configPath), { recursive: true });
   writeFileSync(configPath, JSON.stringify(config, null, 2), "utf-8");
 }
 
