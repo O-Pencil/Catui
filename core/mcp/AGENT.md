@@ -5,7 +5,7 @@
 Member List
 mcp-connection.ts: McpConnection, host-owned Streamable HTTP accounts, discovery and session tool grants
 connection-oauth.ts: ConnectionOAuth, McpCredentialStore, McpOAuthOptions, scoped OAuth persistence, callback and refresh
-mcp-config.ts: MCPConfig interface, loadMcpConfig(), saveMcpConfig(), listEnabledMCPServers(), MCP server configuration management, key invariant: configs stored in ~/.catui/agent/mcp.json
+mcp-config.ts: MCPConfig, loadMCPConfig(), saveMCPConfig(), listEnabledMCPServers(); preset reconciliation writes only to the resolved config path
 figma-auth.ts: registerFigmaMcpOAuthProvider(), Figma OAuth integration for MCP servers, handles OAuth flow and credential storage
 mcp-types.ts: MCPServerConfig, MCPTool, MCPToolResult shared contracts for MCP client/config/adapter boundaries
 mcp-client.ts: MCPClient class, file-configured stdio, HTTP and SDK-backed SSE using injected AuthStorage
