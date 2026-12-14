@@ -4,10 +4,9 @@
 
 Queue contract: agent-session.ts and extension-core-bindings.ts forward optional text predicates for cancellation, preserving unrelated agent messages and the UI queue mirror.
 
-MCP contract: sdk.ts injects AuthStorage and the agent directory into file-configured MCP. AgentSession disposes those servers, never host-owned McpConnection objects passed through customTools.
+MCP contract: sdk.ts injects AuthStorage and the agent directory into file-configured MCP, reloading credentials before discovery to observe external logout. AgentSession disposes those servers, never host-owned McpConnection objects passed through customTools.
 
 Member List
-Configured MCP: sdk.ts reloads host credentials before server discovery, including after external logout.
 context-window-controller.ts: ContextWindowController, queued same-session handoffs, safe persisted checkpoints before model requests; retains tool batches and rejects unsafe or ineffective window changes
 event-bus.ts: EventBus interface, EventBusController, createEventBus(), typed event emission system for extension hooks, key methods: emit(), on() returns unsubscribe function
 event-bridge.ts: ExtensionEventBridge, ExtensionEventBridgeDeps, owns AgentEvent-to-extension-event mapping and extension turn indexing; SessionEventHandler owns journaling and recovery ordering, and AgentSession keeps public subscribe.
