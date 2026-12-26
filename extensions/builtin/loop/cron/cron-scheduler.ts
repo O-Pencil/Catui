@@ -1,5 +1,5 @@
 /**
- * [WHO]: createCronScheduler, CronScheduler, isRecurringTaskAged, buildMissedTaskNotification
+ * [WHO]: createCronScheduler, CronScheduler, isRecurringTaskAged, buildMissedTaskNotification, portable file polling
  * [FROM]: Depends on chokidar, ./cron-parser, ./cron-tasks, ./cron-tasks-lock
  * [TO]: Consumed by loop/index
  * [HERE]: extensions/builtin/loop/cron/cron-scheduler.ts - non-React scheduler core for scheduled_tasks.json
@@ -388,9 +388,17 @@ export function createCronScheduler(
 			const path = getCronFilePath(dir);
 			watcher = chokidar.watch(path, {
 				persistent: false,
+				// Nonpersistent native watchers can crash Node on asynchronous EMFILE.
+				// Poll this single file at the same cadence as the scheduler.
+				usePolling: true,
+				interval: CHECK_INTERVAL_MS,
 				ignoreInitial: true,
 				awaitWriteFinish: { stabilityThreshold: FILE_STABILITY_MS },
 				ignorePermissionErrors: true,
+			});
+			watcher.on("error", () => {
+				// Preserve scheduled work if the local task file becomes inaccessible.
+				if (!stopped) void load(false);
 			});
 			watcher.on("add", () => void load(false));
 			watcher.on("change", () => void load(false));

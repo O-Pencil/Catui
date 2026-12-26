@@ -252,6 +252,11 @@ export function buildGrubTaskPrompt(task: GrubTaskState): string {
 		sections.push("", task.locale === "zh" ? "恢复提示：" : "Recovery note:", sanitizeForPrompt(task.lastError));
 	}
 
+	if (task.phase === "execution") {
+		sections.push(task.manual
+			? "Manual acceptance is required. Record inspectable evidence on every feature and request completion to pause for the user."
+			: "Before completion, run a standalone foreground test command such as npm test, node --test or pytest on the final code. Each feature must include inspectable evidence.");
+	}
 	sections.push(
 		"",
 		task.locale === "zh"

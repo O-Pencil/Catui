@@ -1,5 +1,5 @@
 /**
- * [WHO]: Embedded account and session acceptance tests
+ * [WHO]: Embedded account, configured SSE progress and session acceptance tests
  * [FROM]: Public SDK, loopback MCP/OAuth fixtures and scripted model events
  * [TO]: test:mcp
  * [HERE]: Verify authorization boundaries without a CLI or third-party credentials
@@ -94,6 +94,11 @@ async function fixture(t: TestContext) {
         "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="mcp:write"',
       }).end();
       calls.push(`${account}/${params.name}`);
+      if (req.url === "/post" && params._meta?.progressToken !== undefined) {
+        const update = { jsonrpc: "2.0", method: "notifications/progress",
+          params: { progressToken: params._meta.progressToken, progress: 1, total: 3, message: "working" } };
+        stream!.write(`event: message\ndata: ${JSON.stringify(update)}\n\n`);
+      }
       if (req.url === "/mixed") return reply({ content: [{ type: "text", text: "Created" }], structuredContent: { id: 42 } });
       return reply({ content: [{ type: "text", text: account }] });
     }
@@ -390,7 +395,9 @@ test("file-configured HTTP, SSE and stdio use the SDK storage and server lifecyc
   for (const name of ["mcp_legacy_read", "mcp_events_write", "mcp_local_probe"]) {
     const tool = session.agent.state.tools.find(t => t.name === name);
     assert.ok(tool, session.getActiveToolNames().join(","));
-    const result = await tool.execute("r", {});
+    const events: unknown[] = [];
+    const result = await tool.execute("r", {}, undefined, update => events.push(update.content));
+    if (name === "mcp_events_write") assert.deepEqual(events, [[{ type: "text", text: "1/3 working" }]]);
     assert.deepEqual(result.content, [{ type: "text", text: name === "mcp_local_probe" ? "stdio" : "legacy" }]);
   }
   assert.deepEqual(f.calls, ["legacy/read", "legacy/write"]);

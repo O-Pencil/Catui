@@ -1,6 +1,6 @@
 /**
  * [WHO]: InteractiveMode class, runInteractiveMode()
- * [FROM]: Depends on agent-core, ai, tui, core/* (session, model, config, tools)
+ * [FROM]: Depends on agent-core, ai, tui, startup profiling, core/* (session, model, config, tools)
  * [TO]: Consumed by modes/index.ts
  * [HERE]: modes/interactive/interactive-mode.ts - TUI orchestration hub (slash-command bodies
  *         delegated to controllers/{session,persona,config,info}-command-handlers.js, P7 C-3a;
@@ -65,6 +65,7 @@ import {
   prewarmTool,
 } from "../../core/platform/utils/tools-manager.js";
 import { printTimings, time } from "../../core/platform/timings.js";
+import { profileCheckpoint } from "../../utils/startup-profiler.js";
 import { ImagePipelineController } from "./controllers/image-pipeline-controller.js";
 import { SelfUpdateController } from "./controllers/self-update-controller.js";
 import { InteractiveState } from "./state/interactive-state.js";
@@ -1227,7 +1228,7 @@ export class InteractiveMode {
   }
 
   private prewarmStartupTools(): void {
-    if (this.startupToolsPrewarmed) return;
+    if (this.startupToolsPrewarmed || this.session.restrictedTools) return;
     this.startupToolsPrewarmed = true;
 
     time("interactive.tools.prewarm.start");
@@ -1298,7 +1299,7 @@ export class InteractiveMode {
     //    的占位消息污染。
     this.chatContainer.clear();
 
-    void this.applyPersonaFromSessionIfAny()
+    const personaReady = this.applyPersonaFromSessionIfAny()
       .catch((err: unknown) =>
         this.showExtensionError(
           "(persona)",
@@ -1350,14 +1351,15 @@ export class InteractiveMode {
     });
 
     time("interactive.firstInput.ready");
+    profileCheckpoint("interactive_input_ready");
     printTimings();
 
     // Warm MCP tools in the background now that the prompt is usable. MCP server
     // spawn/handshake can take many seconds (the npx-based default servers
     // measure ~20s); blocking the UI on it used to make startup feel frozen.
     // Tools merge into the live runtime when ready (sdk:mcp_ready → showStatus).
-    if (listMCPServers().some(server => server.enabled)) this.showStatus("◌ Connecting MCP · you can start typing");
-    void this.session.warmupMcpTools();
+    if (this.session.mcpEnabled) this.showStatus("◌ Connecting MCP · you can start typing");
+    void personaReady.then(() => this.session.warmupMcpTools());
   }
 
   /**
@@ -2166,6 +2168,7 @@ export class InteractiveMode {
   private async handleEvent(event: AgentSessionEvent): Promise<void> {
     _dbg(`handleEvent: ${event.type}`);
     if (event.type === "sdk:mcp_ready") {
+      profileCheckpoint(event.toolCount > 0 ? "interactive_mcp_ready" : "interactive_mcp_empty");
       // Deferred MCP loading finished in the background; surface a quiet status.
       if (event.toolCount > 0) {
         this.showStatus(`☻ MCP ready · ${event.toolCount} tools · /mcp status for details`);

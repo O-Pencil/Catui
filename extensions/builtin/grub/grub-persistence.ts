@@ -57,6 +57,9 @@ function isGrubTaskState(value: unknown): value is GrubTaskState {
 	const task = value as Record<string, unknown>;
 	if (!isNonEmptyString(task.id)) return false;
 	if (!isNonEmptyString(task.goal)) return false;
+	if (task.manual !== undefined && typeof task.manual !== "boolean") return false;
+	if (task.awaitingReview !== undefined && (!task.manual || !isNonEmptyString(task.awaitingReview) ||
+		!/^[a-f0-9]{64}$/.test(task.awaitingReview))) return false;
 	if (typeof task.locale !== "string" || !VALID_LOCALES.has(task.locale)) return false;
 	if (typeof task.status !== "string" || !VALID_STATUSES.has(task.status)) return false;
 	if (typeof task.phase !== "string" || !VALID_PHASES.has(task.phase)) return false;
@@ -155,6 +158,10 @@ export function discoverActiveTasks(cwd: string, includeStopped = false): Persis
 		const statePath = stateFilePathFor(harnessDir);
 		const persisted = loadState(statePath);
 		if (!persisted) continue;
+		const { task } = persisted;
+		if (task.id !== entry || resolve(task.harnessDirectory) !== resolve(harnessDir) ||
+			[task.stateFilePath, task.featureListPath, task.featureChecklistPath, task.progressLogPath, task.initScriptPath]
+				.some(file => resolve(dirname(file)) !== resolve(harnessDir))) continue;
 		if (persisted.task.status !== "running" && !(includeStopped && persisted.task.status !== "complete")) continue;
 		results.push(persisted);
 	}

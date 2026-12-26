@@ -2,7 +2,7 @@
  * [WHO]: parseGrubCommand, buildGrubHelp, getGrubArgumentCompletions
  * [FROM]: Depends on ./grub-types
  * [TO]: Consumed by extension entry point (./index.ts)
- * [HERE]: extensions/builtin/grub/grub-parser.ts - /grub command parser with resume/status --json/--max-iter/--max-fail flags
+ * [HERE]: extensions/builtin/grub/grub-parser.ts - /grub commands, bounded execution and explicit manual review
  */
 
 import type { ParsedGrubCommand } from "./grub-types.js";
@@ -30,12 +30,14 @@ type GrubCompletionItem = {
 const ROOT_COMPLETIONS: readonly GrubCompletionItem[] = [
 	{ value: "status", label: "status", description: "Show current progress" },
 	{ value: "resume", label: "resume", description: "Continue a saved task" },
+	{ value: "verify", label: "verify", description: "Review a task started with --manual" },
 	{ value: "stop", label: "stop", description: "Stop the current task" },
 	{ value: "help", label: "help", description: "Show usage help" },
 ];
 
 const START_FLAG_COMPLETIONS: readonly GrubCompletionItem[] = [
 	{ value: "--max-iter", label: "--max-iter", description: "Limit total work rounds" },
+	{ value: "--manual", label: "--manual", description: "Require local acceptance for tasks without automated tests" },
 	{ value: "--max-fail", label: "--max-fail", description: "Stop after repeated failed rounds" },
 ];
 
@@ -109,7 +111,7 @@ function tokenize(input: string): TokenizedArgs {
 			if (knownValueFlags.has(key) && next !== undefined) {
 				flags[key] = next;
 				i += 1;
-			} else if (key === "json") {
+			} else if (key === "json" || key === "manual") {
 				flags[key] = true;
 			} else {
 				positional.push(tok);
@@ -166,6 +168,7 @@ export function parseGrubCommand(input: string): ParsedGrubCommand {
 
 	const { positional, flags } = tokenize(raw);
 	const first = positional[0]?.toLowerCase() ?? "";
+	if (first === "verify" && positional.length === 1) return { type: "verify" };
 
 	if (first === "status" || first === "list") {
 		const json = flags.json === true || flags.json === "true" || positional.includes("--json");
@@ -189,6 +192,7 @@ export function parseGrubCommand(input: string): ParsedGrubCommand {
 	return {
 		type: "start",
 		goal,
+		...(flags.manual === true ? { manual: true } : {}),
 		maxIterations: parsePositiveInt(flags["max-iter"]) ?? parsePositiveInt(flags["max-iterations"]),
 		maxConsecutiveFailures: parsePositiveInt(flags["max-fail"]) ?? parsePositiveInt(flags["max-failures"]),
 	};
@@ -201,5 +205,6 @@ export function buildGrubHelp(reason?: string, locale: GrubLocale = "en"): strin
 		lines.push(`${text.prefix} ${reason}`);
 	}
 	lines.push(...text.usage);
+	lines.push("Use --manual for non-automated work. Inspect the checklist and run /grub verify to accept it locally.");
 	return lines.join("\n");
 }

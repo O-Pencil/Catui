@@ -1,16 +1,34 @@
 /**
- * [WHO]: getShellConfig(), getShellEnv(), killProcessTree(), shell utilities
+ * [WHO]: getShellConfig(), getSystemShellConfig(), getShellEnv(), killProcessTree(), shell utilities
  * [FROM]: Depends on node:fs, node:path, child_process, config, settings-manager
  * [TO]: Consumed by core/tools/bash.ts, core/platform/exec/bash-executor.ts, modes/interactive/components/tool-execution.ts
  * [HERE]: core/platform/utils/shell.ts - shell detection and utilities
  */
 import { existsSync } from "node:fs";
-import { delimiter } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir, getSettingsPath } from "../../../config.js";
 import { SettingsManager } from "../config/settings-manager.js";
 
 let cachedShellConfig: { shell: string; args: string[] } | null = null;
+
+function gitBashLocations(): string[] {
+	return [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]
+		.filter((path): path is string => !!path && isAbsolute(path))
+		.map(path => join(path, "Git", "bin", "bash.exe"));
+}
+
+/** Explicit permission profiles must never inherit a project-selected interpreter or shell startup file. */
+export function getSystemShellConfig(): { shell: string; args: string[]; env: NodeJS.ProcessEnv } {
+	const locations = process.platform === "win32" ? gitBashLocations() : ["/bin/bash", "/usr/bin/bash", "/bin/sh"];
+	const shell = locations.find(path => existsSync(path));
+	if (!shell) throw new Error("A system shell is required for approved commands.");
+	const env = getShellEnv();
+	for (const key of Object.keys(env)) {
+		if (/^(?:BASH_ENV$|ENV$|BASH_FUNC_|SHELLOPTS$|BASHOPTS$)/i.test(key)) delete env[key];
+	}
+	return { shell, args: shell === "/bin/sh" ? ["-c"] : ["--noprofile", "--norc", "-c"], env };
+}
 
 /**
  * Find bash executable on PATH (cross-platform)
@@ -75,15 +93,7 @@ export function getShellConfig(): { shell: string; args: string[] } {
 
 	if (process.platform === "win32") {
 		// 2. Try Git Bash in known locations
-		const paths: string[] = [];
-		const programFiles = process.env.ProgramFiles;
-		if (programFiles) {
-			paths.push(`${programFiles}\\Git\\bin\\bash.exe`);
-		}
-		const programFilesX86 = process.env["ProgramFiles(x86)"];
-		if (programFilesX86) {
-			paths.push(`${programFilesX86}\\Git\\bin\\bash.exe`);
-		}
+		const paths = gitBashLocations();
 
 		for (const path of paths) {
 			if (existsSync(path)) {

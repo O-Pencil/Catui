@@ -1,6 +1,6 @@
 /**
  * [WHO]: Provides AgentRunTimerController + AgentRunTimerContext — working-message
- *        rotation (cat messages), elapsed formatting, agent-run interval timer
+ *        rotation (cat messages), live MCP progress, elapsed formatting, agent-run interval timer
  * [FROM]: Depends on injected host capability closures + CatuiLoader cast;
  *         no InteractiveMode reference
  * [TO]: Consumed by modes/interactive/interactive-mode.ts (held lazily as `this.agentRunTimer`
@@ -57,7 +57,8 @@ export class AgentRunTimerController {
   }
 
   private buildWorkingMessage(): { base: string; suffix: string } {
-    const base = this.ctx.state.workingMessageOverride || this.getNextCatMessage();
+    const state = this.ctx.state;
+    const base = state.mcpProgress.values().next().value || state.workingMessageOverride || this.getNextCatMessage();
     const interruptHint = `${appKey(this.ctx.keybindings, "interrupt")} to interrupt`;
     const elapsed =
       this.ctx.state.agentRunStartMs !== undefined

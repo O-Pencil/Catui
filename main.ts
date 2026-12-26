@@ -14,7 +14,7 @@ import { listModels } from "./cli/list-models.js";
 import { handlePackageCommand } from "./cli/package-command.js";
 import { buildSessionOptions } from "./cli/session-options.js";
 import { selectSession } from "./cli/session-picker.js";
-import { createSessionManager, prepareInitialMessage } from "./cli/session-start.js";
+import { applyPipedInput, createSessionManager, prepareInitialMessage } from "./cli/session-start.js";
 import { handleConfigCommand, handleMigrateCommand, reportSettingsErrors } from "./cli/subcommands.js";
 import { APP_NAME, PACKAGE_NAME, resolveAgentDirContext, VERSION } from "./config.js";
 import { ensureAgentMetadata } from "./core/agent-dir/agent-metadata.js";
@@ -79,17 +79,10 @@ async function readPipedStdin(): Promise<string | undefined> {
 		return undefined;
 	}
 
-	return new Promise((resolve) => {
-		let data = "";
-		process.stdin.setEncoding("utf8");
-		process.stdin.on("data", (chunk) => {
-			data += chunk;
-		});
-		process.stdin.on("end", () => {
-			resolve(data.trim() || undefined);
-		});
-		process.stdin.resume();
-	});
+	let data = "";
+	process.stdin.setEncoding("utf8");
+	for await (const chunk of process.stdin) data += chunk;
+	return data;
 }
 
 function isTruthyEnvFlag(value: string | undefined): boolean {
@@ -109,16 +102,19 @@ export async function main(args: string[]) {
 	// Auto-migration check: ~/.catui/~/.catui -> ~/.catui
 	const migrationManager = new MigrationManager();
 	if (migrationManager.isMigrationNeeded()) {
-		console.log(chalk.blue(`\n🚀 Initializing Catui ecosystem...`));
+		console.error(chalk.blue(`\n🚀 Initializing Catui ecosystem...`));
 		const migrated = migrationManager.runSilent();
 		if (migrated.length > 0) {
-			console.log(chalk.green(`✅ Successfully migrated legacy data: ${migrated.join(", ")}`));
-			console.log(chalk.dim(`New home: ${join(homedir(), ".catui/")}\n`));
+			console.error(chalk.green(`✅ Successfully migrated legacy data: ${migrated.join(", ")}`));
+			console.error(chalk.dim(`New home: ${join(homedir(), ".catui/")}\n`));
 		}
 	}
 
 	// Initial parse to get agent and basic flags
 	const firstPass = parseArgs(args);
+	if (firstPass.permission && firstPass.extensions?.length) {
+		throw new Error("Explicit permissions cannot be combined with executable extensions.");
+	}
 	const agentDirCtx = resolveAgentDirContext(firstPass.agent);
 	const agentDir = agentDirCtx.path;
 	ensureAgentMetadata(agentDirCtx);
@@ -144,7 +140,9 @@ export async function main(args: string[]) {
 
 	// Run migrations (pass cwd for project-local migrations)
 	const cwd = resolveWorkingDirectory(firstPass.cwd);
-	const { migratedAuthProviders: migratedProviders, deprecationWarnings } = runMigrations(cwd, agentDirCtx);
+	const { migratedAuthProviders: migratedProviders, deprecationWarnings } = firstPass.permission
+		? { migratedAuthProviders: [], deprecationWarnings: [] }
+		: runMigrations(cwd, agentDirCtx);
 	profileCheckpoint("after_migrations");
 
 	// Early load extensions to discover their CLI flags
@@ -189,7 +187,7 @@ export async function main(args: string[]) {
 	);
 	profileCheckpoint("model_registry_created");
 
-	const defaultExtPaths = isCatuiProductApp ? getBuiltinExtensionPaths() : [];
+	const defaultExtPaths = isCatuiProductApp && !firstPass.permission ? getBuiltinExtensionPaths() : [];
 	profileCheckpoint("before_resource_loader_create");
 	const resourceLoader = new DefaultResourceLoader({
 		cwd,
@@ -200,6 +198,7 @@ export async function main(args: string[]) {
 		additionalPromptTemplatePaths: firstPass.promptTemplates,
 		additionalThemePaths: firstPass.themes,
 		noExtensions: firstPass.noExtensions,
+		restricted: Boolean(firstPass.permission),
 		noSkills: firstPass.noSkills,
 		noPromptTemplates: firstPass.noPromptTemplates,
 		noThemes: firstPass.noThemes,
@@ -297,13 +296,7 @@ export async function main(args: string[]) {
 
 	// Read piped stdin content (if any) - skip for RPC/ACP/serve modes which use stdin differently
 	if (parsed.mode !== "rpc" && !parsed.acp && !parsed.serve) {
-		const stdinContent = await readPipedStdin();
-		if (stdinContent !== undefined) {
-			// Force print mode since interactive mode requires a TTY for keyboard input
-			parsed.print = true;
-			// Prepend stdin content to messages
-			parsed.messages.unshift(stdinContent);
-		}
+		applyPipedInput(parsed, await readPipedStdin());
 	}
 
 	if (parsed.export) {
@@ -375,12 +368,14 @@ export async function main(args: string[]) {
 	);
 	// Catui enables MCP by default; disabled in offline mode or with --no-mcp flag
 	sessionOptions.agentDir = agentDir;
-	sessionOptions.enableMCP = isCatuiProductApp && !offlineMode && !parsed.noMcp;
+	sessionOptions.enableMCP = isCatuiProductApp && !offlineMode && !parsed.noMcp && !parsed.permission;
 	// Interactive mode warms MCP in the background after the UI is ready so the
 	// prompt is usable immediately instead of blocking on MCP server spawn (the
 	// npx-based default servers measure ~20s). One-shot modes (print/acp/rpc)
 	// keep synchronous MCP load so tools are present before their first turn.
 	sessionOptions.deferMcpInit = isInteractive && !parsed.acp;
+	// Reserve stdout for the requested answer, event stream or transport.
+	if (!isInteractive) sessionOptions.logger = { info: console.error, warn: console.warn, error: console.error };
 	sessionOptions.cwd = parsedCwd;
 	sessionOptions.authStorage = authStorage;
 	sessionOptions.modelRegistry = modelRegistry;
@@ -397,7 +392,7 @@ export async function main(args: string[]) {
 	// stays unmounted in this commit — see ADR §D6 "session persistence" + the
 	// "out of scope" list in commit 93cd746.
 	// Default: OFF. Users opt back in via settings.bashApproval = true.
-	if (isInteractive && isCatuiProductApp && settingsManager.getBashApproval()) {
+	if (!parsed.permission && isInteractive && isCatuiProductApp && settingsManager.getBashApproval()) {
 		sessionOptions.baseToolsOverride = createDefaultRuntimeTools(parsedCwd, settingsManager, {
 			bashApproval: new CliApprovalClient(),
 		});
@@ -458,6 +453,7 @@ export async function main(args: string[]) {
 				additionalPromptTemplatePaths: parsed.promptTemplates,
 				additionalThemePaths: parsed.themes,
 				noExtensions: parsed.noExtensions,
+				restricted: Boolean(parsed.permission),
 				noSkills: parsed.noSkills,
 				noPromptTemplates: parsed.noPromptTemplates,
 				noThemes: parsed.noThemes,
@@ -550,6 +546,7 @@ export async function main(args: string[]) {
 			printTranscript: parsed.printTranscript,
 			failOnAgentError: parsed.failOnAgentError,
 			failOnToolDenial: parsed.failOnToolDenial,
+			outputSchema: parsed.outputSchema && resolve(parsedCwd, parsed.outputSchema),
 		});
 		stopThemeWatcher();
 		if (process.stdout.writableLength > 0) {

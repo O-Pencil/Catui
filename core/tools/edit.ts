@@ -1,5 +1,5 @@
 /**
- * [WHO]: EditTool, editTool, createEditTool, EditToolInput, EditOperations
+ * [WHO]: EditTool, editTool, createEditTool, EditToolInput, EditOperations and local edit receipts
  * [FROM]: Depends on agent-core, node:fs, edit-diff.ts, path-utils.ts
  * [TO]: Consumed by core/tools/index.ts
  * [HERE]: core/tools/edit.ts - filesystem mutation via diff application; consumed by orchestrator
@@ -11,6 +11,7 @@ import * as Diff from "diff";
 import { access as fsAccess, readFile as fsReadFile, stat as fsStat, writeFile as fsWriteFile } from "fs/promises";
 import { fileStateCache } from "./file-state-cache.js";
 import {
+	attachFileVersion,
 	detectLineEnding,
 	fuzzyFindText,
 	generateDiffString,
@@ -249,6 +250,8 @@ export function createEditTool(cwd: string, options?: EditToolOptions): AgentToo
 						try {
 							structuredPatch = Diff.structuredPatch(path, path, baseContent, newContent, "", "");
 						} catch { /* ignore diff errors */ }
+						const details = { diff: diffResult.diff, firstChangedLine: diffResult.firstChangedLine, structuredPatch };
+						if (!options?.operations) attachFileVersion(details, buffer, finalContent);
 						resolve({
 							content: [
 								{
@@ -256,7 +259,7 @@ export function createEditTool(cwd: string, options?: EditToolOptions): AgentToo
 									text: `Successfully replaced text in ${path}.`,
 								},
 							],
-							details: { diff: diffResult.diff, firstChangedLine: diffResult.firstChangedLine, structuredPatch },
+							details,
 						});
 					} catch (error: unknown) {
 						// Clean up abort handler

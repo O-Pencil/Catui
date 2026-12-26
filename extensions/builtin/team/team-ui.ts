@@ -24,7 +24,7 @@ interface TeamMessageDetails {
 	replace?: boolean;
 }
 
-let dashboardVisible = false;
+const visibleDashboards = new WeakSet<TeamRuntime>();
 
 export function clearTeamDashboardTimer(): void {
 	// Kept for the extension shutdown contract; dashboard visibility is now explicit.
@@ -155,9 +155,10 @@ export function toggleTeamDashboard(
 	ctx: { ui: { setStatus(key: string, text: string | undefined): void; setWidget(key: string, content: string[] | undefined): void } },
 	teamRuntime: TeamRuntime,
 ): boolean {
-	dashboardVisible = !dashboardVisible;
+	if (visibleDashboards.has(teamRuntime)) visibleDashboards.delete(teamRuntime);
+	else visibleDashboards.add(teamRuntime);
 	updateTeamUi(ctx, teamRuntime);
-	return dashboardVisible;
+	return visibleDashboards.has(teamRuntime);
 }
 
 export function updateTeamUi(
@@ -166,6 +167,7 @@ export function updateTeamUi(
 ): void {
 	const teammates = teamRuntime.getAllTeammates();
 	const hasRunning = teammates.some((teammate) => teammate.status === "running");
+	const dashboardVisible = visibleDashboards.has(teamRuntime);
 	const shouldShowTeamUi = dashboardVisible || hasRunning;
 
 	ctx.ui.setStatus("team", shouldShowTeamUi ? renderTeamFooterStatus(teammates) : undefined);

@@ -1,5 +1,5 @@
 /**
- * [WHO]: createAgentSession(options) → AgentSession + load results, loop policy wiring, committed context preparation and local deployment request validation
+ * [WHO]: createAgentSession(options) → AgentSession, access profiles, tool loading, loop policies and deployment validation
  * [FROM]: Depends on agent-core, ai, core/platform/config/*, core/tools/*, core/session/*, core/mcp-*, i18n/*
  * [TO]: Consumed by index.ts, main.ts, test/presence-opening.test.ts, extensions/builtin/team/index.ts
  * [HERE]: SDK factory; creates all services with DI, wires up extensions
@@ -38,6 +38,8 @@ import type { ResourceLoader } from "../platform/config/resource-loader.js";
 import { DefaultResourceLoader } from "../platform/config/resource-loader.js";
 import { getBuiltinExtensionPaths } from "../../builtin-extensions.js";
 import { createPlanModeCanUseTool } from "./plan-mode-permissions.js";
+import { ToolAccess, type ToolPermission } from "./tool-permission.js";
+import { ToolExposure, type ToolLoading } from "./tool-exposure.js";
 import { SessionManager } from "../session/session-manager.js";
 import { SettingsManager } from "../platform/config/settings-manager.js";
 import { AgentDirContext, defaultAgentDirContext } from "../agent-dir/agent-dir-context.js";
@@ -102,6 +104,10 @@ export const defaultLogger: SDKLogger = {
 let legacyPlanProfileWarningEmitted = false;
 
 export interface CreateAgentSessionOptions extends SoulOptionsContract {
+  /** Restrict the session to trusted, local base tools. Omitting this preserves legacy access. */
+  toolPermission?: ToolPermission;
+  /** Schema selection at the provider boundary. SDK callers default to eager discovery. */
+  toolLoading?: ToolLoading;
   /** Override base tools (useful for custom runtimes, e.g. injecting approval
    *  client into bash tool under ADR bash-pre-execution-approval-decision).
    *  Use `Tool` from core/tools/index for the widest schema compatibility. */
@@ -421,6 +427,7 @@ function buildRuntimeToolPolicies(
   options: CreateAgentSessionOptions,
   cwd: string,
   extensionRunnerRef: { current?: ExtensionRunner },
+  exposure: ToolExposure,
 ): AgentToolPolicy[] {
   const policies: AgentToolPolicy[] = [];
   if (options.allowedTools || options.disallowedTools) {
@@ -429,8 +436,7 @@ function buildRuntimeToolPolicies(
       mayPause: false,
       beforeTool(event) {
         const name = event.toolName || event.requestedToolName;
-        if (options.disallowedTools?.includes(name)) return { decision: "deny", reason: `Tool '${name}' is disallowed` };
-        if (options.allowedTools && !options.allowedTools.includes(name)) return { decision: "deny", reason: `Tool '${name}' is not in the allowed tools list` };
+        if (!exposure.permits(name)) return { decision: "deny", reason: `Tool '${name}' is disallowed` };
         return { decision: "allow" };
       },
     });
@@ -513,6 +519,16 @@ export async function createAgentSession(
   }
 
   const cwd = options.cwd ?? process.cwd();
+  const access = options.toolPermission === undefined ? undefined
+    : new ToolAccess(options.toolPermission, cwd, options.tools?.map(tool => tool.name));
+  if (access) {
+    options = {
+      ...options, enableMCP: false, baseToolsOverride: undefined, customTools: [],
+      toolPolicies: [...(options.toolPolicies ?? []), access],
+      resourceLoader: options.resourceLoader instanceof DefaultResourceLoader && options.resourceLoader.restricted
+        ? options.resourceLoader : undefined,
+    };
+  }
   const agentCtx = options.agentCtx ?? defaultAgentDirContext();
   const agentDir = options.agentDir ?? agentCtx.path;
   let resourceLoader = options.resourceLoader;
@@ -537,8 +553,9 @@ export async function createAgentSession(
   const sessionManager = options.sessionManager ?? SessionManager.create(cwd, undefined, agentCtx);
 
   if (!resourceLoader) {
-    const builtinPaths = getBuiltinExtensionPaths();
+    const builtinPaths = access ? [] : getBuiltinExtensionPaths();
     resourceLoader = new DefaultResourceLoader({
+      restricted: !!access,
       cwd,
       agentDir,
       settingsManager,
@@ -613,7 +630,7 @@ export async function createAgentSession(
   }
 
   const defaultActiveToolNames: ToolName[] = ["read", "bash", "edit", "write"];
-  const initialActiveToolNames: ToolName[] = options.tools
+  const initialActiveToolNames: ToolName[] = access ? access.names : options.tools
     ? options.tools
         .map((t) => t.name)
         .filter((n): n is ToolName => n in allTools)
@@ -665,9 +682,10 @@ export async function createAgentSession(
   };
 
   const extensionRunnerRef: { current?: ExtensionRunner } = {};
+  const exposure = new ToolExposure(options.toolLoading ?? "eager", options.allowedTools, options.disallowedTools);
 
   agent = new Agent({
-    streamFn: createLocalModelStream(streamSimple),
+    streamFn: createLocalModelStream(streamSimple, Date.now, exposure),
     initialState: {
       systemPrompt: "",
       model: model ? { ...model } : undefined,
@@ -704,7 +722,7 @@ export async function createAgentSession(
     canUseTool: buildCanUseTool(options),
     loopProgress: options.loopProgress ?? options.loopPolicy?.loopProgress,
     getProgressMarker: options.getProgressMarker,
-    toolPolicies: buildRuntimeToolPolicies(options, cwd, extensionRunnerRef),
+    toolPolicies: [...buildRuntimeToolPolicies(options, cwd, extensionRunnerRef, exposure), exposure],
     checkpointStore: options.checkpointStore,
     checkpointTtlMs: options.checkpointTtlMs,
     getApiKey: async (provider) => {
@@ -839,6 +857,8 @@ export async function createAgentSession(
     disposeMcp: options.enableMCP ? disposeMcp : undefined,
     modelRegistry,
     initialActiveToolNames,
+    toolAccess: access,
+    exposure,
     extensionRunnerRef,
     signal: options.signal,
     theme: options.theme,

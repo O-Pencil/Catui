@@ -3,16 +3,16 @@
 > P2 | Parent: ../AGENT.md
 
 Member List
-- index.ts: AgentTeam extension entry, /team <task>, /team:spawn/:preset/:send/:status/:progress/:psyche/:dashboard/:task/:mail/:allow-path/:stop/:terminate/:approve/:mode commands, TEAM_MESSAGE_TYPE speaker-stream renderer, realtime status/dashboard updates
+- index.ts: AgentTeam extension entry and task controls, /team <task>, /team:legacy/:spawn/:preset/:send/:status/:progress/:psyche/:dashboard/:task/:mail/:allow-path/:stop/:terminate/:approve/:mode commands, TEAM_MESSAGE_TYPE speaker-stream renderer, realtime status/dashboard updates
 - team-types.ts: TeammateRole/TeammateMode/TeammateStatus/TeamTask/HarnessState/PsycheWeights/TeamUtterance/Handoff/LeaderPlan/AgentLiveView/TeammateIdentity/PersistedTeammate/TeamSpawnSpec/TeamSendResult types
-- team-state-store.ts: TeamStateStore class - durable teammate persistence via JSON files in <agentDir>/teams/
+- team-state-store.ts: TeamStateStore, teamProject and workspaceIdentity scope teammates to their checkout. listLegacyTeammates reads only safe identity fields from unbound files.
 - team-parser.ts: Team command parser - parseTeamCommand/buildTeamHelp for /team:* subcommands
 - team-runtime.ts: TeamRuntime class - teammate registry, stable internal labels plus visible teammate names, per-teammate send queue, lifecycle, durable tasks, mailbox + permission + transcript wiring; uses SubAgentRuntime for agent spawning
 - team-runtime-helpers.ts: TeamRuntime helper boundary - teammate prompt construction, harness turn preparation, live event projection, tool selection, path guards, label/role/text helpers
 - team-ui.ts: Team message renderer, list/status/task formatting, dashboard visibility/timer ownership, realtime observer, and speaker-stream emission helpers used by index.ts
-- team-orchestrator.ts: Leader orchestration helpers - plan building, speaker utterance creation, @mention parsing, and handoff execution
+- team-orchestrator.ts: Leader plans, dependency validation, bounded harness cycles, @mention handoffs and completion checks
 - team-task-store.ts: TeamTaskStore class - durable shared task list in <storageDir>/tasks.json with claim/status updates
-- team-harness.ts: Harness protocol helpers - context files, phase instructions, checkpoint/revert, feature validation
+- team-harness.ts: Assignment-specific progress, phase instructions, checkpoints, feature validation and code-bound test receipts
 - team-presets.ts: Preset definitions and executor - solo/duo/squad spawning, model-assisted auto team selection, heuristic fallback
 - team-dashboard.ts: Text dashboard/status rendering - teammate workbench cards, current task, last utterance, progress bars, footer summary
 - team-psyche.ts: Psyche prompt layer - role/phase weighted Id/Ego/Superego prompt construction
@@ -42,6 +42,8 @@ This extension implements the Phase B "true AgentTeam" per the refactor plan and
 | Command | Description |
 |---------|-------------|
 | `/team` | List all teammates |
+| `/team:legacy` | Locally list unbound legacy names, roles and IDs |
+| `/team:legacy rebuild <id>` | Confirm creation of a fresh member in this checkout, preserving original files |
 | `/team:spawn <role> [--name <id>]` | Create a persistent teammate |
 | `/team:send <name> <message>` | Send message to a teammate |
 | `/team:status [<name>]` | Show team or teammate status |
@@ -73,16 +75,23 @@ This extension implements the Phase B "true AgentTeam" per the refactor plan and
 
 ## State Persistence
 
-Teammate state is stored in `~/.catui/agent/teams/<uuid>.json`:
+Each checkout has its own `<agentDir>/teams/projects/<checkout-id>/`. The key includes the canonical Git worktree root (or exact non-Git directory) and filesystem identity. A moved checkout, a linked worktree and a replacement at the old path get separate teams. Legacy global records are left untouched and never auto-adopted. Missing or replaced teammate workspaces are skipped during recovery.
+
+Use `/team:legacy` in a local interactive session to inspect valid unbound identities. Use `/team:legacy rebuild <id>` and confirm to recreate only the selected name and role. New members receive fresh IDs, default modes and a workspace in the current project. Existing names block recreation. History, original paths, grants and check results stay behind. The reader skips linked files, files over 16 MiB, invalid roles and unsafe names.
+
+Each teammate owns a `<uuid>.json` file in that directory.
 - Identity (id, name, role, createdAt)
 - Mode and status
 - Working directory and worktree info
 - Message history
 - Last activity timestamp
 
-Shared team coordination state is also stored under `~/.catui/agent/teams/`:
+Shared coordination files live next to the teammate records.
 - `tasks.json`: durable task list with status, owner, dependencies, and artifact paths
 - `mailbox.jsonl`: replayable mailbox events for leader↔teammate and teammate↔teammate routing
+- `transcripts/<uuid>.jsonl`: per-member transcript
+
+The task center lists members and shared work for the current checkout. A leader plan finishes only when all assignments and handoffs finish within budget. Cyclic and unresolved dependencies block it. A harness assignment requires all features to pass and an observed foreground test to exit successfully on the same code revision. A subsequent assignment starts a fresh checklist.
 
 TeamStateStore is deliberately independent of core SessionManager per the refactor plan:
 > "team-state-store 自己负责 teammate 历史 ... SessionManager 只负责主会话"

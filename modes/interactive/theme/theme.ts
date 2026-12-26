@@ -1,5 +1,5 @@
 /**
- * [WHO]: ThemeContract, getAvailableThemes, ThemeInfo, getAvailableThemesWithPaths, loadThemeFromPath
+ * [WHO]: ThemeContract, getAvailableThemes, ThemeInfo, getAvailableThemesWithPaths, loadThemeFromPath, optional hot reload
  * [FROM]: Depends on node:fs, node:path, @sinclair/typebox, @sinclair/typebox/compiler, chalk
  * [TO]: Consumed by main.ts, core/extensions-host/runner.ts, core/extensions-host/types.ts, core/runtime/agent-session.ts, core/export-html/index.ts, core/export-html/tool-renderer.ts, modes/interactive/components/*, extensions/optional/export-html/index.ts, extensions/optional/simplify/index.ts
  * [HERE]: modes/interactive/theme/theme.ts - theme loader and definitions
@@ -752,6 +752,11 @@ function startThemeWatcher(): void {
 					}
 				}, 100);
 			}
+		});
+		const watcher = themeWatcher;
+		watcher.on("error", () => {
+			watcher.close();
+			if (themeWatcher === watcher) themeWatcher = undefined;
 		});
 	} catch (_error) {
 		// Ignore errors starting watcher

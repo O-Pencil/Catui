@@ -99,16 +99,17 @@ interactive/
 - [TO]: Consumed by cli.ts, main.ts
 - [HERE]: modes/interactive/interactive-mode.ts - TUI orchestration hub
 
-### Print Mode (`modes/print/`)
+### Print Mode (`modes/print-mode.ts`)
 
 Non-interactive mode for scripting and piping.
 
-`print-mode.ts`: Provides runPrintMode(options), PrintModeResult, print loop result JSON formatting with optional latest run trace path, and automatic continuation text aggregation for batch/stdin/stdout execution consumed by main.ts
+`print-mode.ts`: Provides runPrintMode(options), PrintModeResult, per-invocation failure tracking, final schema output, print loop result JSON formatting with optional latest run trace path, and automatic continuation text aggregation for batch/stdin/stdout execution consumed by main.ts
+`print-schema.ts`: Compiles JSON Schema files for structured output and validates the last response in print mode
 
 **P3 Contract:**
 `print-mode.ts`:
 - [WHO]: Provides PrintModeOptions, PrintModeResult, formatPrintLoopResult(), collectPrintAssistantText(), runPrintMode(), and benchmark-facing latest trace path metadata
-- [FROM]: Depends on ai, agent-core, agent-session
+- [FROM]: Depends on ai, agent-core, agent-session and the optional print-schema validator
 - [TO]: Consumed by main.ts, modes/index.ts, print mode tests
 - [HERE]: modes/print-mode.ts - batch processing mode
 

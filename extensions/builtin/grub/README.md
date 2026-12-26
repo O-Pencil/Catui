@@ -9,10 +9,19 @@ even across fresh context windows and full process restarts.
 
 ## Commands
 
-- `/grub <goal> [--max-iter N] [--max-fail N]` — start one autonomous task
+- `/grub <goal> [--max-iter N] [--max-fail N] [--manual]` — start one autonomous task
+- `/grub verify` — inspect and explicitly accept a pending manual review in the local interactive session
 - `/grub status [--json]` — show the active or last finished grub task
 - `/grub resume` — resume dispatch for an adopted/persisted task
 - `/grub stop` — stop the active grub task
+
+## Verification
+
+Every feature needs a passing flag and an inspectable evidence note. For coding work, the final execution turn also needs an observed successful foreground Bash test, such as `npm test`, `node --test`, `pytest`, `cargo test` or `go test ./...`. Shell pipelines, background jobs, text claiming success and older turns cannot supply this receipt. A failed test needs a successful rerun. The receipt records the tool call, check, exit code, time and workspace digest. A passing command cannot establish that every feature is covered, so review the evidence and test selection.
+
+Grub compares source contents before and after the check and again at completion. The digest covers tracked and non-ignored untracked Git files, including changed working files. Outside Git it walks the project excluding node_modules. Harness bookkeeping is excluded. Unreadable workspaces or scans exceeding 30,000 paths or 256 MiB cannot be certified.
+
+For work requiring human judgment, start with `--manual`. Grub waits for local confirmation after the checklist passes. Changes to the checklist or workspace invalidate pending approval. Use `/grub resume` to continue. The task center also exposes the review when available. Remote supervision cannot confirm it.
 
 ## Harness artifacts
 
@@ -50,7 +59,7 @@ Each task owns a directory at `.grub/<task-id>/`:
       "description": "observable behavior",
       "steps": ["actionable", "verification", "steps"],
       "passes": false,
-      "evidence": "optional git sha or short proof"
+      "evidence": "observable result or proof required before completion"
     }
   ]
 }

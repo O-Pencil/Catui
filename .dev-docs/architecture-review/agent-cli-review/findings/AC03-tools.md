@@ -1,0 +1,5 @@
+# AC03 · Tool exposure and authority
+
+The default loader yielded 46 tools even with four requested names. Preserve legacy selection, correct the help and provide explicit read-only, workspace-write and ask profiles with bounded delegation, startup and execution checks. No implicit grant from search, reload, aliases or MCP warmup. Exclude uncontrolled commands and untrusted extensions where enforcement cannot be guaranteed. Separate workspace writes from private session state. Document enforcement limits.
+
+ToolRuntimeController assembles the active registry. Runtime policies enforce grants. ToolExposure projects the provider request after deployment capacity refresh. Keep Task compatible as a runtime alias. Select low-frequency schemas on demand with a small-model budget and explicit overrides. Retain provider compatibility, avoid charging for extra generations without disclosure, test first and subsequent requests. Context display must distinguish fixed, historical and reserved amounts without double counting measured usage. Move volatile time out of the fixed prompt and avoid unnecessary template size while respecting explicit project instructions.

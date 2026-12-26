@@ -1,6 +1,6 @@
 /**
- * [WHO]: WriteTool, writeTool, createWriteTool, WriteToolInput
- * [FROM]: Depends on agent-core, node:fs/promises, path-utils.ts
+ * [WHO]: WriteTool, writeTool, createWriteTool, WriteToolInput and local write receipts
+ * [FROM]: Depends on agent-core, node:fs/promises, path-utils.ts, edit-diff.ts
  * [TO]: Consumed by core/tools/index.ts
  * [HERE]: core/tools/write.ts - filesystem creation/overwrite; consumed by orchestrator
  */
@@ -10,6 +10,7 @@ import { existsSync } from "fs";
 import { mkdir as fsMkdir, readFile as fsReadFile, stat as fsStat, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import * as Diff from "diff";
+import { attachFileVersion } from "./edit-diff.js";
 import { fileStateCache } from "./file-state-cache.js";
 import { resolveToCwd } from "./path-utils.js";
 
@@ -88,10 +89,12 @@ export function createWriteTool(cwd: string, options?: WriteToolOptions): AgentT
 					(async () => {
 						try {
 							// Read old content for diff computation
-							let oldContent: string | undefined;
-							if (existsSync(absolutePath)) {
-								try { oldContent = await fsReadFile(absolutePath, "utf-8"); } catch { /* ignore */ }
+							let oldBytes: Buffer | undefined;
+							const existed = existsSync(absolutePath);
+							if (existed) {
+								try { oldBytes = await fsReadFile(absolutePath); } catch { /* unavailable for restore */ }
 							}
+							const oldContent = oldBytes?.toString("utf8");
 
 							// Staleness check: if file exists and was previously read, verify mtime
 							if (existsSync(absolutePath)) {
@@ -148,7 +151,9 @@ export function createWriteTool(cwd: string, options?: WriteToolOptions): AgentT
 
 							resolve({
 								content: [{ type: "text", text: `Successfully wrote ${content.length} bytes to ${path}` }],
-								details: structuredPatch ? { structuredPatch } : undefined,
+								details: !options?.operations && (!existed || oldBytes)
+									? attachFileVersion({ structuredPatch }, oldBytes, content)
+									: structuredPatch ? { structuredPatch } : undefined,
 							} as { content: Array<{ type: "text"; text: string }>; details: { structuredPatch: unknown } | undefined });
 						} catch (error: unknown) {
 							// Clean up abort handler

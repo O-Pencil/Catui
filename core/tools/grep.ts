@@ -10,7 +10,7 @@ import { type Static, Type } from "@sinclair/typebox";
 import { spawn } from "child_process";
 import { readFileSync, statSync } from "fs";
 import path from "path";
-import { ensureTool } from "../platform/utils/tools-manager.js";
+import { ensureTool, getToolPath } from "../platform/utils/tools-manager.js";
 import { validateIntegerWindowOption } from "./input-validation.js";
 import { resolveToCwd } from "./path-utils.js";
 import {
@@ -74,6 +74,7 @@ const defaultGrepOperations: GrepOperations = {
 };
 
 export interface GrepToolOptions {
+	installedOnly?: boolean;
 	/** Custom operations for grep. Default: local filesystem + ripgrep */
 	operations?: GrepOperations;
 }
@@ -151,9 +152,9 @@ export function createGrepTool(cwd: string, options?: GrepToolOptions): AgentToo
 
 				(async () => {
 					try {
-						const rgPath = await ensureTool("rg", true);
+						const rgPath = options?.installedOnly ? getToolPath("rg") : await ensureTool("rg", true);
 						if (!rgPath) {
-							settle(() => reject(new Error("ripgrep (rg) is not available and could not be downloaded")));
+							settle(() => reject(new Error("ripgrep (rg) is not installed or unavailable")));
 							return;
 						}
 
@@ -216,7 +217,7 @@ export function createGrepTool(cwd: string, options?: GrepToolOptions): AgentToo
 							args.push("--multiline-dotall");
 						}
 
-						args.push(pattern, searchPath);
+						args.push("--", pattern, searchPath);
 
 						const child = spawn(rgPath, args, { stdio: ["ignore", "pipe", "pipe"] });
 						const rl = createInterface({ input: child.stdout });

@@ -6,6 +6,7 @@
  *
  * Parses /team series commands per Phase B spec:
  *   /team                      - List teammates
+ *   /team:legacy [rebuild <id>] - Review or recreate an unbound legacy identity locally
  *   /team:spawn <role> [--name <id>] [--harness] - Create teammate
  *   /team:send <name> <message>      - Send message to teammate
  *   /team:status [<name>]            - Show status
@@ -26,6 +27,7 @@ import type { PresetName, TeammateMode, TeammateRole } from "./team-types.js";
 
 export type TeamSubcommand =
 	| "list"
+	| "legacy"
 	| "spawn"
 	| "send"
 	| "status"
@@ -79,6 +81,7 @@ export interface ParsedTeamCommand {
 
 export const TEAM_ROOT_COMPLETIONS = [
 	"help",
+	"legacy",
 	"spawn",
 	"send",
 	"status",
@@ -113,6 +116,8 @@ export const VALID_TASK_ACTIONS = ["add", "claim", "done", "block", "cancel", "l
 const TEAM_SPAWN_FLAGS = ["--name", "--harness"] as const;
 const TEAM_COMPLETION_DESCRIPTIONS: Record<string, string> = {
 	help: "Show team commands",
+	legacy: "Review unbound teammates locally",
+	rebuild: "Create a fresh teammate with a legacy name and role",
 	spawn: "Create a teammate",
 	send: "Send work to a teammate",
 	status: "Show teammate status",
@@ -170,6 +175,8 @@ function getTeamCompletionValues(
 	switch (commandName) {
 		case "team":
 			return !context || context.tokenIndex === 0 ? TEAM_ROOT_COMPLETIONS : [];
+		case "team:legacy":
+			return ["rebuild"];
 		case "team:spawn":
 			if (!context) return [...VALID_ROLES, ...TEAM_SPAWN_FLAGS];
 			return context.tokenIndex === 0 ? VALID_ROLES : TEAM_SPAWN_FLAGS;
@@ -210,6 +217,9 @@ export function parseTeamCommand(commandName: string, args = ""): ParsedTeamComm
 			}
 			if (trimmedArgs === "help") {
 				return { command: "help" };
+			}
+			if (trimmedArgs === "legacy" || trimmedArgs.startsWith("legacy rebuild ")) {
+				return parseTeamCommand("team:legacy", trimmedArgs.slice(6));
 			}
 			// Try to parse as subcommand with colon syntax fallback
 			if (trimmedArgs.startsWith("spawn ")) {
@@ -259,6 +269,11 @@ export function parseTeamCommand(commandName: string, args = ""): ParsedTeamComm
 			}
 			return { command: "auto", taskDescription: trimmedArgs };
 
+		case "team:legacy": {
+			if (!trimmedArgs) return { command: "legacy" };
+			const match = /^rebuild\s+([a-zA-Z0-9_-]{1,64})$/.exec(trimmedArgs);
+			return match ? { command: "legacy", target: match[1] } : null;
+		}
 		case "team:spawn":
 			return parseSpawnArgs(trimmedArgs);
 		case "team:send":
@@ -416,6 +431,7 @@ export function buildTeamHelp(): string {
 	return `
 Team Commands (AgentTeam + Harness):
   /team                           - List all teammates
+  /team:legacy [rebuild <id>]     - Review old names and roles or recreate a member locally
   /team <task>                    - Auto-select a team and start the task
   /team:spawn <role> [--name <n>] [--harness] - Create a persistent teammate
   /team:preset <solo|duo|squad> <task> - Create teammates from a preset

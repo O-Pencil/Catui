@@ -1042,6 +1042,10 @@ export class ExtensionRunner {
 		return currentMessages;
 	}
 
+	/** Track append-only contributions without retaining prompt contents. */
+	private promptBytes = new Map<string, number>();
+	getPromptAdditions(): ReadonlyMap<string, number> { return this.promptBytes; }
+
 	async emitBeforeAgentStart(
 		prompt: string,
 		images: ImageContent[] | undefined,
@@ -1050,6 +1054,7 @@ export class ExtensionRunner {
 		const ctx = this.createContext();
 		const messages: NonNullable<BeforeAgentStartEventResult["message"]>[] = [];
 		let currentSystemPrompt = systemPrompt;
+		this.promptBytes.clear();
 		let systemPromptModified = false;
 
 		for (const ext of this.extensions) {
@@ -1079,14 +1084,17 @@ export class ExtensionRunner {
 							messages.push(result.message);
 						}
 						if (result.systemPrompt !== undefined) {
+							this.promptBytes.clear();
 							currentSystemPrompt = result.systemPrompt;
 							systemPromptModified = true;
 						}
 						if (result.appendSystemPrompt !== undefined) {
+							const before = Buffer.byteLength(currentSystemPrompt);
 							currentSystemPrompt = this.appendSystemPrompt(
 								currentSystemPrompt,
 								result.appendSystemPrompt,
 							);
+							this.promptBytes.set(ext.path, (this.promptBytes.get(ext.path) ?? 0) + Buffer.byteLength(currentSystemPrompt) - before);
 							systemPromptModified = true;
 						}
 					}

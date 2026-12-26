@@ -1,9 +1,9 @@
 /**
  * [WHO]: BashTool, bashTool, createBashTool, BashToolInput, BashToolDetails, BashOperations,
- *        isDangerousCommand, DangerousCommandCheck, ApprovalClient, ApprovalChoice, ApprovalDecision
+ *        restrictedBashOperations, isDangerousCommand, DangerousCommandCheck, ApprovalClient, ApprovalChoice, ApprovalDecision
  * [FROM]: Depends on agent-core, node:fs, node:path, node:os, node:child_process
  * [TO]: Consumed by core/tools/index.ts
- * [HERE]: core/tools/bash.ts - shell command execution boundary; consumed by orchestrator.
+ * [HERE]: core/tools/bash.ts - shell execution boundary, with completed foreground exit status for verification.
  *   Layer 1: stdio[0] = "pipe" + 30s stdin grace timer (ADR bash-stdin-pipe-decision).
  *   Layer 2: DANGEROUS_PATTERNS + isDangerousCommand + pre-execution approval gate
  *            (ADR bash-pre-execution-approval-decision).
@@ -15,7 +15,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { AgentTool } from "@catui/agent-core";
 import { type Static, Type } from "@sinclair/typebox";
 import { spawn } from "child_process";
-import { getShellConfig, getShellEnv, killProcessTree } from "../platform/utils/shell.js";
+import { getShellConfig, getShellEnv, getSystemShellConfig, killProcessTree } from "../platform/utils/shell.js";
 import { validatePositiveNumberOption } from "./input-validation.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateTail } from "./truncate.js";
 
@@ -85,6 +85,8 @@ const bashSchema = Type.Object({
 export type BashToolInput = Static<typeof bashSchema>;
 
 export interface BashToolDetails {
+	/** Present only for a foreground command that actually exited with a code. */
+	exitCode?: number;
 	truncation?: TruncationResult;
 	fullOutputPath?: string;
 }
@@ -197,10 +199,11 @@ export interface BashOperations {
 /**
  * Default bash operations using local shell
  */
-const defaultBashOperations: BashOperations = {
+const localBashOperations = (restricted: boolean): BashOperations => ({
 	exec: (command, cwd, { onData, signal, timeout, stdinTimeoutMs, env, onSpawn }) => {
 		return new Promise((resolve, reject) => {
-			const { shell, args } = getShellConfig();
+			const system = restricted ? getSystemShellConfig() : undefined;
+			const { shell, args } = system ?? getShellConfig();
 
 			if (!existsSync(cwd)) {
 				reject(new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`));
@@ -210,7 +213,7 @@ const defaultBashOperations: BashOperations = {
 			const child = spawn(shell, [...args, command], {
 				cwd,
 				detached: true,
-				env: env ?? getShellEnv(),
+				env: system?.env ?? env ?? getShellEnv(),
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 
@@ -232,7 +235,7 @@ const defaultBashOperations: BashOperations = {
 			// Stdin grace timer: close stdin after `stdinTimeoutMs` so commands
 			// waiting for input (npm init, read -p, etc.) fall back to defaults
 			// instead of hanging forever. See ADR bash-stdin-pipe-decision.
-			const stdinGraceMs = stdinTimeoutMs ?? 30_000;
+			const stdinGraceMs = stdinTimeoutMs ?? (restricted && !env ? 0 : 30_000);
 			let stdinTimer: NodeJS.Timeout | undefined;
 			let stdinClosed = false;
 			const closeStdin = () => {
@@ -299,7 +302,10 @@ const defaultBashOperations: BashOperations = {
 			});
 		});
 	},
-};
+});
+
+const defaultBashOperations = localBashOperations(false);
+export const restrictedBashOperations = Object.freeze(localBashOperations(true));
 
 export interface BashSpawnContext {
 	command: string;
@@ -661,7 +667,7 @@ export function createBashTool(cwd: string, options?: BashToolOptions): AgentToo
 							outputText += `\n\nCommand exited with code ${exitCode}`;
 							reject(new Error(outputText));
 						} else {
-							resolve({ content: [{ type: "text", text: outputText }], details });
+							resolve({ content: [{ type: "text", text: outputText }], details: exitCode === null ? details : { ...details, exitCode } });
 						}
 					})
 					.catch((err: Error) => {

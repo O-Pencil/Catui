@@ -10,7 +10,7 @@ import { spawnSync } from "child_process";
 import { existsSync } from "fs";
 import { globSync } from "glob";
 import path from "path";
-import { ensureTool } from "../platform/utils/tools-manager.js";
+import { ensureTool, getToolPath } from "../platform/utils/tools-manager.js";
 import { validateIntegerWindowOption } from "./input-validation.js";
 import { resolveToCwd } from "./path-utils.js";
 import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.js";
@@ -53,6 +53,7 @@ const defaultFindOperations: FindOperations = {
 };
 
 export interface FindToolOptions {
+	installedOnly?: boolean;
 	/** Custom operations for find. Default: local filesystem + fd */
 	operations?: FindOperations;
 }
@@ -149,9 +150,9 @@ export function createFindTool(cwd: string, options?: FindToolOptions): AgentToo
 						}
 
 						// Default: use fd
-						const fdPath = await ensureTool("fd", true);
+						const fdPath = options?.installedOnly ? getToolPath("fd") : await ensureTool("fd", true);
 						if (!fdPath) {
-							reject(new Error("fd is not available and could not be downloaded"));
+							reject(new Error("fd is not installed or unavailable"));
 							return;
 						}
 
@@ -193,7 +194,7 @@ export function createFindTool(cwd: string, options?: FindToolOptions): AgentToo
 							args.push("--ignore-file", gitignorePath);
 						}
 
-						args.push(pattern, searchPath);
+						args.push("--", pattern, searchPath);
 
 						const result = spawnSync(fdPath, args, {
 							encoding: "utf-8",

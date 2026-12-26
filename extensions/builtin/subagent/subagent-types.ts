@@ -52,7 +52,10 @@ export interface SubAgentRunReport {
   runId: string;
   summary: string;
   findings: string[];
+  /** Pending files in the current preview. */
   changedFiles: string[];
+  appliedFiles?: string[];
+  detached?: boolean;
   duration: number;
   success: boolean;
   reportPath?: string;

@@ -1,6 +1,13 @@
+/**
+ * [WHO]: Regression tests for immutable Git and snapshot previews and checked writes
+ * [FROM]: Node test, temporary Git repositories and WorktreeManager
+ * [TO]: Workspace reliability suite
+ * [HERE]: test/worktree-manager.test.ts - isolated workspace tests
+ */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { chmod, mkdir, rename, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -97,4 +104,293 @@ test("worktree-manager: worktree patch generation reads git diff output", async 
 		await manager.disposeAll();
 		rmSync(sourceDir, { recursive: true, force: true });
 	}
+});
+
+function fixture(t: import("node:test").TestContext) {
+	const cwd = createTempDir("catui-reviewed-");
+	const manager = new WorktreeManager();
+	t.after(async () => {
+		await manager.disposeAll();
+		rmSync(cwd, { recursive: true, force: true });
+	});
+	const git = (where: string, ...args: string[]) => execFileSync("git", [
+		"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args,
+	], { cwd: where, stdio: "pipe" });
+	git(cwd, "init", "-q");
+	for (const name of ["a.txt", "z.txt", "old.txt", "drop.txt"]) writeFileSync(join(cwd, name), "base\n");
+	git(cwd, "add", "a.txt", "z.txt", "old.txt", "drop.txt");
+	git(cwd, "commit", "-qm", "fixture");
+	return { cwd, manager, git, patch: join(cwd, ".catui", "changes.patch") };
+}
+
+test("Git preview exactly covers staged, committed, renamed, deleted, binary and nested untracked changes", async t => {
+	const { cwd, manager, git, patch } = fixture(t);
+	const workspace = await manager.createGitWorktree(undefined, cwd);
+	const dir = workspace.path;
+	git(dir, "mv", "old.txt", "moved name.txt");
+	git(dir, "commit", "-qm", "rename");
+	writeFileSync(join(dir, "a.txt"), "unstaged\n");
+	writeFileSync(join(dir, "staged"), "new\n");
+	git(dir, "add", "staged");
+	await rm(join(dir, "drop.txt"));
+	await mkdir(join(dir, "nested"));
+	writeFileSync(join(dir, "nested", "二.bin"), Buffer.from([0, 255, 9, 160]));
+	await manager.writePatch(workspace, patch);
+	const names = ["a.txt", "drop.txt", "moved name.txt", "nested/二.bin", "old.txt", "staged"];
+	assert.deepEqual(manager.reviewedFiles(workspace), names);
+	assert.equal(readFileSync(patch, "utf8").match(/^diff --git /gm)?.length, names.length);
+	assert.match(readFileSync(patch, "utf8"), /GIT binary patch/);
+	git(cwd, "apply", "--check", patch);
+	assert.deepEqual((await manager.applyChanges(workspace, cwd)).map(item => item.path), names);
+	assert.deepEqual(readFileSync(join(cwd, "nested", "二.bin")), Buffer.from([0, 255, 9, 160]));
+	assert.equal(existsSync(join(cwd, "old.txt")), false);
+	assert.equal(readFileSync(join(cwd, "moved name.txt"), "utf8"), "base\n");
+	assert.equal(readFileSync(join(cwd, "staged"), "utf8"), "new\n");
+	await assert.rejects(manager.applyChanges(workspace, cwd), /No reviewed patch/);
+});
+
+for (const kind of ["worktree", "snapshot"]) {
+	test(`${kind} checks every path before writing and retains conflict data`, async t => {
+		const { cwd, manager, patch } = fixture(t);
+		const work = kind === "snapshot" ? await manager.createSnapshotWorkspace(cwd) : await manager.createGitWorktree(undefined, cwd);
+		writeFileSync(join(work.path, "a.txt"), "agent");
+		await rm(join(work.path, "z.txt"));
+		await manager.writePatch(work, patch);
+		writeFileSync(join(cwd, "z.txt"), "human");
+		await assert.rejects(manager.applyChanges(work, cwd), /Conflict.*z\.txt/);
+		assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "base\n");
+		assert.equal(readFileSync(join(cwd, "z.txt"), "utf8"), "human");
+		assert.equal(readFileSync(join(work.path, "a.txt"), "utf8"), "agent");
+	});
+	test(`${kind} rejects drift in source or preview and additions after review`, async t => {
+		const { cwd, manager, patch } = fixture(t);
+		const work = kind === "snapshot" ? await manager.createSnapshotWorkspace(cwd) : await manager.createGitWorktree(undefined, cwd);
+		writeFileSync(join(work.path, "a.txt"), "agent");
+		await manager.writePatch(work, patch);
+		writeFileSync(join(work.path, "a.txt"), "changed");
+		await assert.rejects(manager.applyChanges(work, cwd), /changed after review/);
+		writeFileSync(join(work.path, "a.txt"), "agent");
+		writeFileSync(join(work.path, "late"), "added later");
+		await assert.rejects(manager.applyChanges(work, cwd), /changed after review/);
+		await rm(join(work.path, "late"));
+		writeFileSync(patch, "edited patch");
+		await assert.rejects(manager.applyChanges(work, cwd), /Patch changed/);
+		assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "base\n");
+	});
+}
+
+test("Git apply protects preexisting dirty files and separate staged content", async t => {
+	const { cwd, manager, git, patch } = fixture(t);
+	writeFileSync(join(cwd, "z.txt"), "dirty");
+	const work = await manager.createGitWorktree(undefined, cwd);
+	writeFileSync(join(work.path, "z.txt"), "agent");
+	await manager.writePatch(work, patch);
+	await assert.rejects(manager.applyChanges(work, cwd), /Conflict/);
+	git(cwd, "add", "z.txt");
+	writeFileSync(join(cwd, "z.txt"), "base\n");
+	await assert.rejects(manager.applyChanges(work, cwd), /Conflict with index/);
+	assert.equal(git(cwd, "show", ":z.txt").toString(), "dirty");
+});
+
+test("Snapshot never treats new human files as deletes, and refuses symlinked parents", async t => {
+	const { cwd, manager, patch } = fixture(t);
+	const work = await manager.createSnapshotWorkspace(cwd);
+	writeFileSync(join(cwd, "only-human"), "human");
+	await mkdir(join(work.path, "dir"));
+	writeFileSync(join(work.path, "dir", "agent"), "agent");
+	await manager.writePatch(work, patch);
+	assert.deepEqual(manager.reviewedFiles(work), ["dir/agent"]);
+	await symlink(cwd, join(cwd, "dir"), "dir");
+	await assert.rejects(manager.applyChanges(work, cwd), /symbolic links/);
+	assert.equal(existsSync(join(cwd, "agent")), false);
+	assert.equal(readFileSync(join(cwd, "only-human"), "utf8"), "human");
+});
+
+test("a file can be accepted independently without losing the remaining preview", async t => {
+	const { cwd, manager, patch } = fixture(t);
+	const work = await manager.createGitWorktree(undefined, cwd);
+	writeFileSync(join(work.path, "a.txt"), "X");
+	writeFileSync(join(work.path, "z.txt"), "Y");
+	await manager.writePatch(work, patch);
+	await assert.rejects(manager.applyChanges(work, cwd, "../z.txt"), /No pending change/);
+	await manager.applyChanges(work, cwd, "a.txt");
+	assert.deepEqual(manager.reviewedFiles(work), ["z.txt"]);
+	assert.equal(readFileSync(join(cwd, "z.txt"), "utf8"), "base\n");
+	await assert.rejects(manager.applyChanges(work, cwd, "a.txt"), /No pending change/);
+	writeFileSync(join(cwd, "a.txt"), "manual");
+	await manager.applyChanges(work, cwd);
+	assert.equal(readFileSync(join(cwd, "z.txt"), "utf8"), "Y");
+	assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "manual");
+});
+
+for (const kind of ["worktree", "snapshot"]) {
+	test(`${kind} merges disjoint edits only after a fresh preview and rejects conflicts and later drift`, async t => {
+		const { cwd, manager, git, patch } = fixture(t);
+		const path = join(cwd, "a.txt");
+		const base = "one\nb\nc\nd\ne\nlast\n";
+		writeFileSync(path, base);
+		git(cwd, "add", "a.txt");
+		git(cwd, "commit", "-qm", "seed");
+		const work = kind === "snapshot" ? await manager.createSnapshotWorkspace(cwd) : await manager.createGitWorktree(undefined, cwd);
+		writeFileSync(join(work.path, "a.txt"), base.replace("last", "agent"));
+		await manager.writePatch(work, patch);
+		writeFileSync(path, base.replace("last", "human"));
+		await assert.rejects(manager.mergePreview(work, cwd, patch + "-2"), /merge/i);
+		assert.equal(existsSync(patch + "-2"), false);
+		writeFileSync(path, base.replace("one", "human"));
+		await manager.mergePreview(work, cwd, patch + "-2");
+		assert.equal(readFileSync(path, "utf8"), base.replace("one", "human"));
+		git(cwd, "apply", "--check", patch + "-2");
+		writeFileSync(path, base.replace("one", "another"));
+		await assert.rejects(manager.applyChanges(work, cwd), /Conflict/);
+		writeFileSync(path, base.replace("one", "human"));
+		await manager.applyChanges(work, cwd);
+		assert.equal(readFileSync(path, "utf8"), base.replace("one", "human").replace("last", "agent"));
+	});
+}
+
+test("unknown workspace, staged text conflict or replaced target cannot use a three-way merge", async t => {
+	const { cwd, manager, git, patch } = fixture(t);
+	const work = await manager.createGitWorktree(undefined, cwd);
+	writeFileSync(join(work.path, "a.txt"), "agent");
+	await manager.writePatch(work, patch);
+	const other = new WorktreeManager();
+	await assert.rejects(other.mergePreview(work, cwd, patch + "-2"), /Missing workspace baseline/);
+	await assert.rejects(manager.mergePreview(work, work.path, patch + "-2"), /target differs/);
+	writeFileSync(join(cwd, "a.txt"), "human");
+	git(cwd, "add", "a.txt");
+	await assert.rejects(manager.mergePreview(work, cwd, patch + "-2"), /Conflict with index/);
+	assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "human");
+});
+
+test("a replacement directory at the same path cannot inherit an earlier preview", async t => {
+	const { cwd, manager, patch } = fixture(t);
+	const work = await manager.createSnapshotWorkspace(cwd);
+	writeFileSync(join(work.path, "a.txt"), "agent");
+	await manager.writePatch(work, patch);
+	const saved = cwd + "-previous";
+	await rename(cwd, saved);
+	t.after(() => rmSync(saved, { recursive: true, force: true }));
+	await mkdir(join(cwd, ".catui"), { recursive: true });
+	writeFileSync(patch, readFileSync(join(saved, ".catui", "changes.patch")));
+	writeFileSync(join(cwd, "a.txt"), "base\n");
+	await assert.rejects(manager.applyChanges(work, cwd), /target differs/);
+	assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "base\n");
+});
+
+test("checked Git apply preserves private file permissions", { skip: process.platform === "win32" }, async t => {
+	const { cwd, manager, patch } = fixture(t);
+	const file = join(cwd, "a.txt");
+	await chmod(file, 0o600);
+	const work = await manager.createGitWorktree(undefined, cwd);
+	writeFileSync(join(work.path, "a.txt"), "agent");
+	await manager.writePatch(work, patch);
+	await manager.applyChanges(work, cwd);
+	assert.equal((await stat(file)).mode & 0o777, 0o600);
+});
+
+test("binary conflict cannot be merged, including non-UTF-8 files without a null byte", async t => {
+	const { cwd, manager, patch } = fixture(t);
+	const file = join(cwd, "a.txt");
+	const before = Buffer.from([0xff, 10, 2, 10, 3, 10, 4, 10, 5]);
+	writeFileSync(file, before);
+	const work = await manager.createSnapshotWorkspace(cwd);
+	const after = Buffer.from(before);
+	after[8] = 6;
+	writeFileSync(join(work.path, "a.txt"), after);
+	await manager.writePatch(work, patch);
+	const human = Buffer.from(before);
+	human[0] = 0xfc;
+	writeFileSync(file, human);
+	await assert.rejects(manager.mergePreview(work, cwd, patch + "-2"), /Cannot automatically merge/);
+	assert.deepEqual(readFileSync(file), human);
+});
+
+test("a substituted copy cannot be applied or removed even if it has identical contents", async t => {
+	const { cwd, manager, patch } = fixture(t);
+	const work = await manager.createSnapshotWorkspace(cwd);
+	writeFileSync(join(work.path, "a.txt"), "agent");
+	await manager.writePatch(work, patch);
+	const previous = work.path + "-previous";
+	await rename(work.path, previous);
+	try {
+		await mkdir(work.path);
+		for (const name of ["a.txt", "z.txt", "old.txt", "drop.txt"]) {
+			writeFileSync(join(work.path, name), readFileSync(join(previous, name)));
+		}
+		await assert.rejects(manager.applyChanges(work, cwd), /workspace was replaced/);
+		await assert.rejects(manager.dispose(work), /workspace was replaced/);
+		assert.equal(readFileSync(join(work.path, "a.txt"), "utf8"), "agent");
+		assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "base\n");
+	} finally {
+		await rm(work.path, { recursive: true, force: true });
+		await rename(previous, work.path);
+	}
+});
+
+test("an unrecognized persisted path cannot be passed to workspace cleanup", async t => {
+	const { cwd, manager } = fixture(t);
+	await assert.rejects(manager.dispose({ path: cwd, type: "temp" }), /unrecognized workspace/);
+	assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "base\n");
+});
+
+test("concurrent appliers across workspace aliases cannot both replace the same bytes", async t => {
+	const { cwd, manager } = fixture(t);
+	const alias = cwd + "-alias";
+	await symlink(cwd, alias, process.platform === "win32" ? "junction" : "dir");
+	t.after(() => rmSync(alias, { force: true }));
+	const before = await manager.files.capture(cwd, "a.txt");
+	assert.ok(before);
+	const update = (root: string, value: string) => new WorktreeManager().files.apply(root, [
+		{ path: "a.txt", before, after: { mode: before.mode, data: Buffer.from(value) } },
+	]);
+	const results = await Promise.allSettled([update(cwd, "one"), update(alias, "two")]);
+	const winner = results.findIndex(result => result.status === "fulfilled");
+	assert.ok(winner >= 0);
+	const loser = results[1 - winner];
+	assert.equal(loser.status, "rejected");
+	assert.match(loser.reason.message, /Conflict/);
+	assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), ["one", "two"][winner]);
+});
+
+test("an independent process cannot publish while another workspace transaction is preparing", async t => {
+	const { cwd, manager } = fixture(t);
+	const before = await manager.files.capture(cwd, "a.txt");
+	assert.ok(before);
+	const operation = [{ path: "a.txt", before, after: { mode: before.mode, data: Buffer.from("parent") } }];
+	const moduleUrl = new URL("../core/workspace/file-transactions.ts", import.meta.url).href;
+	const child = `
+		import { fileTransactions as files } from ${JSON.stringify(moduleUrl)};
+		const cwd = process.argv[1];
+		const before = await files.capture(cwd, "a.txt");
+		try {
+			await files.apply(cwd, [{ path: "a.txt", before, after: { mode: before.mode, data: Buffer.from("child") } }]);
+			process.stdout.write("overwritten");
+		} catch (error) {
+			process.stdout.write(String(error.code));
+		}
+	`;
+	await manager.files.apply(cwd, operation, undefined, async changes => {
+		const result = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", child, cwd],
+			{ encoding: "utf8", timeout: 12000 });
+		assert.equal(result, "ELOCKED");
+		assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "base\n");
+		return changes;
+	});
+	assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "parent");
+});
+
+test("root identity is rechecked before publishing even after lock acquisition", async t => {
+	const { cwd, manager } = fixture(t);
+	const old = cwd + "-saved";
+	t.after(() => rmSync(old, { recursive: true, force: true }));
+	const before = await manager.files.capture(cwd, "a.txt");
+	const origin = await manager.files.project(cwd);
+	await assert.rejects(manager.files.apply(cwd, [{ path: "a.txt", before, after: null }], origin, async changes => {
+		await rename(cwd, old);
+		await mkdir(cwd);
+		writeFileSync(join(cwd, "a.txt"), "base\n");
+		return changes;
+	}), /target differs/);
+	for (const root of [cwd, old]) assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "base\n");
 });

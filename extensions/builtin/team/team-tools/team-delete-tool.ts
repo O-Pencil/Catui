@@ -12,7 +12,7 @@ import type { TeamRuntime } from "../team-runtime.js";
 
 const teamDeleteSchema = Type.Object({});
 
-export function createTeamDeleteTool(getRuntime: () => TeamRuntime) {
+export function createTeamDeleteTool(getRuntime: (cwd: string) => TeamRuntime | Promise<TeamRuntime>) {
 	return {
 		name: "TeamDelete",
 		label: "Team Delete",
@@ -29,11 +29,10 @@ export function createTeamDeleteTool(getRuntime: () => TeamRuntime) {
 			_params: Record<string, never>,
 			_signal: AbortSignal | undefined,
 			_onUpdate: undefined,
-			_ctx: ExtensionContext,
+			ctx: ExtensionContext,
 		): Promise<AgentToolResult<unknown>> {
-			const runtime = getRuntime();
-
 			try {
+				const runtime = await getRuntime(ctx.cwd);
 				const teammates = runtime.getAllTeammates();
 				if (teammates.length === 0) {
 					return {

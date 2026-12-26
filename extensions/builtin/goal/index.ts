@@ -1,5 +1,5 @@
 /**
- * [WHO]: goalExtension default export - wires the GoalController per thread; registers /goal command + completions; registers GetGoal/CreateGoal/UpdateGoal tools; subscribes to lifecycle hooks for accounting (turn_end), pull-model continuation + run-error blocking (agent_end, mirrors Codex continue_if_idle), and budget-limit steering; renders GOAL_MESSAGE_TYPE custom messages
+ * [WHO]: goalExtension default export - wires the GoalController and local task actions per thread; registers /goal command + completions; registers GetGoal/CreateGoal/UpdateGoal tools; subscribes to lifecycle hooks for accounting (turn_end), pull-model continuation + run-error blocking (agent_end, mirrors Codex continue_if_idle), and budget-limit steering; renders GOAL_MESSAGE_TYPE custom messages
  * [FROM]: Depends on @catui/agent-core, @catui/tui, core/extensions-host/types, ./goal-controller, ./goal-tools, ./goal-command, ./goal-parser, ./goal-types, ./goal-format
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/goal/index.ts - owner snapshot/remote command contract, run accounting, scoped cancellation and per-thread controllers
@@ -143,6 +143,19 @@ export default async function goalExtension(api: ExtensionAPI): Promise<void> {
 
 	// Register tools (LLM-facing)
 	api.supervision?.registerSnapshot("goal", ctx => ensureController(ctx)?.get_goal() ?? null);
+	api.supervision?.registerTaskSource?.("goal", async ctx => {
+		const controller = ensureController(ctx);
+		const goal = await controller?.get_goal();
+		if (!controller || !goal) return [];
+		return [{
+			id: goal.goal_id, title: goal.objective, status: goal.status,
+			actions: {
+				inspect: () => runGoalCommand("show", ctx, controller),
+				...(goal.status === "active" ? { pause: () => runGoalCommand("pause", ctx, controller) } :
+					goal.status === "paused" ? { resume: () => runGoalCommand("resume", ctx, controller) } : {}),
+			},
+		}];
+	});
 	const [getGoalTool, createGoalTool, updateGoalTool] = buildAllGoalTools();
 	api.registerTool(getGoalTool);
 	api.registerTool(createGoalTool);

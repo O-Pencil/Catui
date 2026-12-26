@@ -1,6 +1,6 @@
 /**
  * [WHO]: Provides PersonaCommandHandlersController + PersonaCommandHandlersContext — interactive
- *        persona/soul/memory command bodies (/persona, /soul, /memory, /browser opt-in, session persona apply)
+ *        persona/soul/memory command bodies and startup persona binding before deferred MCP warmup
  * [FROM]: Depends on injected host capability closures + persona-manager; no InteractiveMode reference
  * [TO]: Consumed by modes/interactive/interactive-mode.ts (held as `this.personaCommands`; wired into
  *       SlashDispatcherController commands port + startup persona application)
@@ -85,7 +85,7 @@ export class PersonaCommandHandlersController {
     // Extensions were created during createAgentSession() with global defaults,
     // so a reload is needed even when the persona was already active.
     if (!this.ctx.session.isStreaming && !this.ctx.session.isCompacting) {
-      await this.ctx.session.reload();
+      await this.ctx.session.reload({ deferMcpInit: true });
     }
   }
 

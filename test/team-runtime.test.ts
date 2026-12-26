@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Team runtime, orchestration, recovery and verification tests
+ * [FROM]: Node test runner, real Team runtime and temporary workspaces
+ * [TO]: Critical harness checks
+ * [HERE]: test/team-runtime.test.ts - isolated team lifecycle
+ */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -87,7 +93,7 @@ test("team-runtime: stop keeps teammate in stopped state and records aborted res
 
 		const teammateId = runtime.getTeammate("scout")?.identity.id;
 		assert.ok(teammateId);
-		const transcriptPath = join(storageDir, "transcripts", `${teammateId}.jsonl`);
+		const transcriptPath = join(runtime.storageDirectory, "transcripts", `${teammateId}.jsonl`);
 		const transcriptEntries = readFileSync(transcriptPath, "utf-8")
 			.trim()
 			.split("\n")
@@ -133,7 +139,7 @@ test("team-runtime: error path posts task_result and writes transcript", async (
 
 		const teammateId = runtime.getTeammate("reviewer-1")?.identity.id;
 		assert.ok(teammateId);
-		const transcriptPath = join(storageDir, "transcripts", `${teammateId}.jsonl`);
+		const transcriptPath = join(runtime.storageDirectory, "transcripts", `${teammateId}.jsonl`);
 		const transcriptEntries = readFileSync(transcriptPath, "utf-8")
 			.trim()
 			.split("\n")
@@ -504,7 +510,7 @@ test("team-orchestrator: long website prompt coordinates the named squad", async
 		dispose: async (): Promise<void> => {},
 	};
 	(runtime as any).subAgentRuntime = {
-		spawn: async (spec: { prompt: string; onEvent?: (event: any) => void }) => {
+		spawn: async (spec: { prompt: string; onEvent?: (event: any) => void; exitHook?: (result: SubAgentResult) => Promise<void> }) => {
 			const name = (/Name:\s+(.+)/.exec(spec.prompt)?.[1] ?? "agent").trim();
 			startedAgents.push(name);
 			return {
@@ -521,7 +527,16 @@ test("team-orchestrator: long website prompt coordinates the named squad", async
 					});
 					await new Promise((resolve) => setTimeout(resolve, 10));
 					activeAgents--;
-					return { success: true, response: `${name} completed the assigned website step for the Catui homepage.` };
+					const result = { success: true, response: `${name} completed the assigned website step for the Catui homepage.` };
+					if (name === "Theo") {
+						writeHarnessFeatureList(workDir, "Build website", !spec.prompt.includes("Harness Phase: init"));
+						if (spec.prompt.includes("Harness Phase: verify")) {
+							spec.onEvent?.({ type: "tool_start", toolName: "bash", toolCallId: "test-1", args: { command: "npm test" } });
+							spec.onEvent?.({ type: "tool_end", toolName: "bash", toolCallId: "test-1", result: { details: { exitCode: 0 } }, isError: false });
+						}
+						await spec.exitHook?.(result);
+					}
+					return result;
 				},
 				async abort(): Promise<void> {},
 				async terminate(): Promise<void> {},
@@ -584,11 +599,18 @@ test("team-orchestrator: long website prompt coordinates the named squad", async
 		assert.equal(result.plan.completionState, "completed");
 		assert.deepEqual(result.plan.subtasks.map((subtask) => subtask.ownerName), ["Mason", "Ada", "Theo", "Iris", "Quinn"]);
 		assert.deepEqual([...new Set(startedAgents)].sort(), ["Ada", "Iris", "Mason", "Quinn", "Theo"]);
+		assert.equal(startedAgents.filter(agent => agent === "Theo").length, 3);
+		assert.equal(runtime.getTeammate("Theo")?.harness?.check?.toolCallId, "test-1");
 		assert.equal(maxActiveAgents > 1, true);
 		assert.match(utterances.join("\n"), /catui: @Mason/);
 		assert.match(utterances.join("\n"), /Theo: Theo completed the assigned website step/);
 		assert.match(utterances.join("\n"), /Iris: Iris completed the assigned website step/);
 		assert.match(utterances.join("\n"), /Quinn: Quinn completed the assigned website step/);
+		await runtime.send("Theo", "Start a new independent assignment.", undefined, { assignmentId: "next-task" });
+		const next = runtime.getTeammate("Theo")?.harness;
+		assert.equal(next?.phase, "init");
+		assert.equal(next?.check, undefined);
+		assert.equal(next?.featureListPath, ".catui-harness/next-task/feature_list.json");
 	} finally {
 		for (const name of ["Mason", "Ada", "Theo", "Iris", "Quinn"]) {
 			await runtime.terminate(name).catch(() => {});
@@ -666,13 +688,13 @@ test("team-runtime: recovered implementer worktree can be terminated after reloa
 		execFileSync("git", ["add", "tracked.txt"], { cwd: repoDir, stdio: "ignore" });
 		execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
 
-		const firstRuntime = new TeamRuntime({ storageDir });
+		const firstRuntime = new TeamRuntime({ storageDir, projectRoot: repoDir });
 		const builder = await firstRuntime.spawn({ role: "implementer", name: "builder", baseCwd: repoDir });
 		assert.ok(builder.worktreePath);
 		assert.equal(existsSync(builder.worktreePath!), true);
 		await firstRuntime.dispose();
 
-		const secondRuntime = new TeamRuntime({ storageDir });
+		const secondRuntime = new TeamRuntime({ storageDir, projectRoot: repoDir });
 		try {
 			await secondRuntime.load();
 			assert.equal(await secondRuntime.terminate("builder"), true);
@@ -699,7 +721,7 @@ test("team-runtime: harness send creates checkpoint and advances phase", async (
 
 	try {
 		initGitRepo(repoDir);
-		const runtime = new TeamRuntime({ storageDir });
+		const runtime = new TeamRuntime({ storageDir, projectRoot: repoDir });
 		(runtime as any).worktreeManager = {
 			createGitWorktree: async (): Promise<WorkspacePath> => ({
 				path: repoDir,
@@ -756,7 +778,7 @@ test("team-runtime: harness violation is quarantined and reverted", async () => 
 
 	try {
 		initGitRepo(repoDir);
-		const runtime = new TeamRuntime({ storageDir });
+		const runtime = new TeamRuntime({ storageDir, projectRoot: repoDir });
 		(runtime as any).worktreeManager = {
 			createGitWorktree: async (): Promise<WorkspacePath> => ({
 				path: repoDir,

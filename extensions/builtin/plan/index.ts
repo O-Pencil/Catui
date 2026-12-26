@@ -1,5 +1,5 @@
 /**
- * [WHO]: planExtension - registers /plan command, EnterPlanMode/ExitPlanMode tools, plan mode state management, permission gating, and workflow prompt injection
+ * [WHO]: planExtension - registers /plan command and local task status, EnterPlanMode/ExitPlanMode tools, plan mode state management, permission gating, and workflow prompt injection
  * [FROM]: Depends on core/extensions-host/types, ./types, ./plan-file-manager, ./plan-permissions, ./plan-workflow-prompt, ./enter-plan-mode-tool, ./exit-plan-mode-tool, ./plan-agents
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/plan/index.ts - plan mode entry, owner snapshot and constrained remote command contract
@@ -169,6 +169,14 @@ function displayPlan(api: ExtensionAPI, ctx: ExtensionCommandContext): void {
 // ============================================================================
 
 export default async function planExtension(api: ExtensionAPI) {
+	api.supervision?.registerTaskSource?.("plan", ctx => {
+		const mode = getSessionState(api, ctx).state.mode;
+		const content = getPlan(api.events);
+		return mode === "plan" || content ? [{
+			id: "current", title: getPlanFilePath(api.events) || "Current plan", status: mode,
+			detail: content || "No plan content yet.",
+		}] : [];
+	});
 	api.supervision?.registerSnapshot("plan", ctx => ({
 		mode: getSessionState(api, ctx).state.mode,
 		path: getPlanFilePath(api.events), content: getPlan(api.events),

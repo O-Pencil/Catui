@@ -1,6 +1,6 @@
 /**
  * [WHO]: Provides createInitialHarnessState(), beginHarnessTurn(), buildHarnessInstructions(), prepareContextFiles(), inspectHarnessExit()
- * [FROM]: Depends on node fs/path and ./team-types for harness state and feature contracts
+ * [FROM]: Node fs/path, shared check receipts and ./team-types for harness state and feature contracts
  * [TO]: Consumed by team-runtime.ts, team-presets.ts, index.ts to coordinate long-running AgentTeam work
  * [HERE]: extensions/builtin/team/team-harness.ts - Anthropic-style harness protocol helpers for /team teammates
  */
@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { promisify } from "node:util";
+import { currentReceipt, type CheckReceipt } from "../../shared/check-receipt.js";
 import type { HarnessFeature, HarnessPhase, HarnessState } from "./team-types.js";
 import type { SubAgentResult } from "../../../core/sub-agent/index.js";
 
@@ -25,18 +26,18 @@ export interface HarnessExitResult {
 	event: string;
 }
 
-const DEFAULT_FEATURE_LIST_PATH = ".catui-harness/feature_list.json";
-const DEFAULT_PROGRESS_PATH = ".catui-harness/progress.txt";
-const DEFAULT_INIT_SCRIPT_PATH = ".catui-harness/init.sh";
 const execFileAsync = promisify(execFile);
 
-export function createInitialHarnessState(): HarnessState {
+export function createInitialHarnessState(assignmentId?: string, freshDirectory = false): HarnessState {
+	if (assignmentId && !/^[a-zA-Z0-9-]+$/.test(assignmentId)) throw new Error("Invalid assignment ID.");
+	const root = freshDirectory && assignmentId ? `.catui-harness/${assignmentId}` : ".catui-harness";
 	return {
+		assignmentId,
 		enabled: true,
 		phase: "init",
-		featureListPath: DEFAULT_FEATURE_LIST_PATH,
-		progressPath: DEFAULT_PROGRESS_PATH,
-		initScriptPath: DEFAULT_INIT_SCRIPT_PATH,
+		featureListPath: `${root}/feature_list.json`,
+		progressPath: `${root}/progress.txt`,
+		initScriptPath: `${root}/init.sh`,
 		totalFeatures: 0,
 		passedFeatures: 0,
 		currentFeature: null,
@@ -77,6 +78,10 @@ export async function ensureHarnessFiles(harness: HarnessState, cwd: string, tas
 
 export async function beginHarnessTurn(harness: HarnessState, cwd: string): Promise<HarnessState> {
 	const next = { ...harness };
+	if (next.phase === "complete" && !currentReceipt(next.check, cwd)) {
+		next.phase = "verify";
+		next.check = undefined;
+	}
 	next.preTurnCommit = await getGitHead(cwd);
 	return next;
 }
@@ -145,7 +150,7 @@ export function buildVerifyPhaseInstructions(harness: HarnessState, featureListC
 	return [
 		"## Harness Phase: verify",
 		"",
-		"Act as a strict verifier. Re-run or reason through every feature marked passes=true.",
+		"Re-run verification for every feature marked passes=true. Finish with a standalone foreground test command (for example npm test, node --test or pytest). A written summary alone cannot finish verification.",
 		"If a feature is not actually verified, set passes=false and record the reason in progress.txt.",
 		`Current claimed progress: ${harness.passedFeatures}/${harness.totalFeatures}`,
 		"",
@@ -194,11 +199,13 @@ export async function inspectHarnessExit(
 	harness: HarnessState,
 	cwd: string,
 	result: SubAgentResult,
+	check?: CheckReceipt,
 ): Promise<HarnessExitResult> {
 	const next: HarnessState = { ...harness };
 	const previousPhase = harness.phase;
 	const featureList = await readFeatureList(cwd, harness.featureListPath);
-	const violations = featureList ? validateFeatureList(harness.featureSnapshot, featureList.features) : [];
+	const violations = featureList ? validateFeatureList(harness.featureSnapshot, featureList.features) :
+		harness.featureSnapshot.length ? ["Missing or invalid feature list"] : [];
 	const shouldRevert = violations.length > 0;
 
 	if (featureList) {
@@ -216,6 +223,12 @@ export async function inspectHarnessExit(
 	}
 
 	next.phase = resolveNextPhase(next, previousPhase, violations);
+	next.check = undefined;
+	if (next.phase === "complete") {
+		const evidence = previousPhase === "verify" ? check : check ?? harness.check;
+		if (!result.success || !featureList || evidence?.kind !== "test" || !currentReceipt(evidence, cwd)) next.phase = "verify";
+		else next.check = evidence;
+	}
 	if (shouldRevert) {
 		const revertCommit = await revertHarnessChanges(cwd, harness.preTurnCommit, violations);
 		next.lastRevertCommit = revertCommit ?? next.lastRevertCommit;
@@ -227,6 +240,7 @@ export async function inspectHarnessExit(
 		next.cycleCount += 1;
 	}
 	next.lastEvent = buildHarnessEvent(previousPhase, next.phase, next, violations);
+	if (next.phase === "verify" && previousPhase === "verify") next.lastEvent += ". Waiting for a passing test on the current files.";
 
 	return { harness: next, violations, event: next.lastEvent };
 }
@@ -282,6 +296,7 @@ export function formatHarnessProgress(harness: HarnessState | undefined): string
 		`  Progress: ${harness.passedFeatures}/${harness.totalFeatures} (${percent}%)`,
 		`  Current: ${harness.currentFeature ?? "none"}`,
 		`  Cycle: ${harness.cycleCount}`,
+		...(harness.check ? [`  Verified: ${harness.check.check} (exit ${harness.check.exitCode}) at ${harness.check.revision.slice(0, 12)}`] : []),
 		...(harness.lastCheckpointCommit ? [`  Last Checkpoint: ${harness.lastCheckpointCommit.slice(0, 12)}`] : []),
 		...(harness.lastRevertCommit ? [`  Last Revert: ${harness.lastRevertCommit.slice(0, 12)}`] : []),
 		`  Files: ${harness.featureListPath}, ${harness.progressPath}`,
@@ -326,7 +341,9 @@ async function readFeatureList(cwd: string, path: string): Promise<HarnessFeatur
 	if (!content.trim()) return undefined;
 	try {
 		const parsed = JSON.parse(content) as HarnessFeatureList;
-		if (parsed.version !== 1 || !Array.isArray(parsed.features)) return undefined;
+		if (parsed.version !== 1 || !Array.isArray(parsed.features) || parsed.features.some(feature =>
+			!feature || typeof feature.passes !== "boolean" || typeof feature.id !== "string" ||
+			!Array.isArray(feature.steps) || !feature.steps.length || typeof feature.description !== "string")) return undefined;
 		return parsed;
 	} catch {
 		return undefined;

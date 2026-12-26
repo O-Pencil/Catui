@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Interactive startup transcript and single deferred MCP initialization tests
+ * [FROM]: InteractiveMode, TUI containers and node:test
+ * [TO]: Interactive mode regression suite
+ * [HERE]: test/interactive-startup-rendering.test.ts - first-frame startup contract
+ */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Container } from "@catui/tui";
@@ -64,7 +70,9 @@ test("interactive startup builds the initial transcript once before the first vi
 	mode.editor = new Container();
 	mode.setupKeyHandlers = () => {};
 	mode.setupEditorSubmitHandler = () => {};
-	mode.applyPersonaFromSessionIfAny = async () => {};
+	const persona = Promise.withResolvers<void>();
+	mode.applyPersonaFromSessionIfAny = () => persona.promise;
+	let warmups = 0;
 	mode.initExtensions = async () => {};
 	mode.renderInitialMessages = () => {
 		calls.renders += 1;
@@ -76,7 +84,7 @@ test("interactive startup builds the initial transcript once before the first vi
 		extensionRunner: {
 			emit: async () => {},
 		},
-		warmupMcpTools: async () => {},
+		warmupMcpTools: async () => { warmups++; },
 	};
 	mode.footerDataProvider = {
 		onBranchChange: () => {},
@@ -86,12 +94,15 @@ test("interactive startup builds the initial transcript once before the first vi
 	};
 
 	await mode.init();
+	assert.equal(warmups, 0);
+	persona.resolve();
 
 	// Startup transcript fill is fire-and-forget since the async-first-frame
 	// redesign: flush pending microtasks before asserting on call counts.
 	await new Promise((resolve) => setImmediate(resolve));
 
 	assert.equal(calls.starts, 1);
+	assert.equal(warmups, 1);
 	assert.equal(calls.renders, 1);
 	// init() intentionally clears the chat once before the async transcript
 	// fill, dropping placeholder content written before initExtensions finished.

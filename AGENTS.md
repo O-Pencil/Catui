@@ -347,12 +347,12 @@ directory that no longer exists.
 | `btw` | builtin | "By the way" interjections to surface tangential context without losing the main thread |
 | `catail` | builtin | Research-to-publication Skill from framing through human-gated submission readiness |
 | `catpaw` | builtin | Evidence-led UI/UX design craft workflow skill |
-| `context-management` | builtin | Default budget hints, branch-history retrieval, working notes, and safe same-session context handoffs |
+| `context-management` | builtin | `/context`, automatic budget hints, branch-history retrieval, working notes, and safe same-session context handoffs |
 | `debug` | builtin | Runtime debugging helpers and diagnostics overlays |
 | `diagnostics` | builtin | Self-diagnostic event capture + structured log surface |
 | `discipline` | builtin | Built-in engineering workflow skills, `skill` tool, lightweight skill-use bootstrap. Also the home of the `interview` skill. |
 | `goal` | builtin | `/goal` long-running autonomous goal pursuit (codex-goal lineage) |
-| `grub` | builtin | `/grub` autonomous long-running task harness with feature-list validation |
+| `grub` | builtin | `/grub` task harness with revision-bound tests or local manual acceptance |
 | `humanizer` | builtin | Vendored writing-quality skill: removes AI-writing tells from prose without changing meaning or inventing facts |
 | `idle-think` | builtin | Idle-turn "thinking" hooks — fills silent pauses with background reasoning |
 | `insights` | builtin | Per-session / cross-session insights, dashboards, and HTML report export |
@@ -368,10 +368,10 @@ directory that no longer exists.
 | `sal` | builtin | Structural Anchor Localization: experience-driven cognitive-map primitives that boost memory recall quality |
 | `security-audit` | builtin | Security vulnerability detection |
 | `skill-tool` | builtin | Direct `Skill` tool exposure for callers that need explicit invocation |
-| `subagent` | builtin | CC-style Agent tool: spawn isolated sub-sessions with their own context |
-| `task` | builtin | Task-list / todo management and progress display |
+| `subagent` | builtin | Isolated work, guarded patch application, turn changes, review and undo |
+| `task` | builtin | Task management, local `/tasks` owner actions and ToolSearch |
 | `teach` | builtin | Structured teaching mode — walk a user through a topic step by step |
-| `team` | builtin | Multi-agent team orchestration with shared scratchpad |
+| `team` | builtin | Checkout-scoped teammates, shared tasks, mail and verified handoffs |
 | `typesafe` | builtin | Default decision/tool/evaluation guidance and vendored TypeSafe integration skill |
 | `evolution` | optional | Source evolution: independent review, verified repair, scheduled PR delivery. See below. |
 | `export-html` | optional | Session export to standalone HTML |
@@ -450,7 +450,13 @@ Built-in commands (`core/slash-commands.ts`):
 | `/login` | Configure API keys |
 | `/settings` | Open settings |
 | `/link-world` | Install internet access extension |
-| `/grub` | Start/status/resume/stop an autonomous long-running task harness |
+| `/grub` | Start, inspect, resume or stop a harness. Use `--manual` and `/grub verify` for local acceptance |
+| `/tasks` | Inspect local workflow state and dispatch actions through task owners |
+| `/context` | Inspect estimated fixed costs, loaded schemas, history and remaining capacity |
+| `/team:legacy` | Inspect older members or rebuild a selected identity in the current checkout |
+| `/changes`, `/diff`, `/review` | Inspect captured changes or request a separate model review |
+| `/checkpoint`, `/undo` | Bookmark turns and restore confirmed file states |
+| `/subagent:merge`, `/subagent:apply` | Review a new three-way preview or accept frozen changes |
 | `/bridge` | Connect Codex to the current session; guided setup, status and disconnect |
 
 `session-bridge` is default-loaded from `extensions/optional/session-bridge/`;
@@ -665,6 +671,11 @@ P3 headers serve as **context budget gatekeepers**:
 ### Related Documentation
 
 - [Design principles](./docs/design-principles.md) - Current architecture decisions and provenance
+- [Agent CLI](./docs/agent-cli.md) - Tool permissions and loading, context and task supervision, MCP operations
+- [Turn changes](./docs/turn-changes.md) - Local history, undo and isolated work
+- [CLI automation](./docs/cli-automation.md) - Input, validated output and offline benchmarks
+- [CLI implementation review](./.dev-docs/architecture-review/agent-cli-review/README.md) - Scope, ownership and acceptance
+- [Benchmark fixtures](./scripts/benchmarks/AGENT.md) - Offline startup probes, model fixtures and evaluation script
 - [README artwork](./assets/readme/AGENT.md) - Header asset and generation record
 
 - [.CATUI.md](./.CATUI.md) - Product personality charter

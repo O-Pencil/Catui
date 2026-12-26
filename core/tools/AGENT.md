@@ -9,15 +9,15 @@ find.ts: FindTool, findTool, createFindTool, FindToolInput, file pattern matchin
 orchestrator.ts: ToolInfo interface, ToolOrchestrator class, runtime tool registry, lookup, and active-tool resolution for AgentSession
 path-utils.ts: resolveReadPath(), resolveToCwd(), path manipulation utilities for tools, handles Unicode spaces and macOS NFD normalization
 input-validation.ts: validateIntegerWindowOption(), validatePositiveNumberOption(), shared numeric invariants for tool inputs
-write-guard.ts: createWorkspaceWriteGuard(), isPathWithinRoot(), canonical filesystem write boundary that rejects lexical escapes and symbolic-link traversal below the workspace root
+write-guard.ts: createWorkspaceWriteGuard(), isPathWithinRoot(), canonical workspace boundary with optional metadata and hard link protection
 ls.ts: LsTool, lsTool, createLsTool, LsToolInput, directory listing with metadata, consumed by orchestrator
 grep.ts: GrepTool, grepTool, createGrepTool, GrepToolInput, content search via ripgrep, consumed by orchestrator
-edit.ts: EditTool, editTool, createEditTool, EditToolInput, EditOperations, EditToolOptions.beforeWrite guard, filesystem mutation via diff application, consumed by orchestrator
-bash.ts: BashTool, bashTool, createBashTool, BashToolInput, BashToolDetails, createSandboxHook with optional simple write-path allowlist, shell command execution with timeout/streaming, consumed by orchestrator
+edit.ts: EditTool, editTool, createEditTool, EditToolInput, EditOperations, EditToolOptions.beforeWrite guard, filesystem mutation via diff application, consumed by orchestrator, local edit version receipts
+bash.ts: BashTool, bashTool, createBashTool, BashToolInput, BashToolDetails with foreground exit status, restrictedBashOperations for approved shell calls and createSandboxHook for optional path checks
 index.ts: Tool registry, all tool creators and types, tool system public API, passes edit/write options through createCodingTools/createAllTools, re-exports from all tool modules
-write.ts: WriteTool, writeTool, createWriteTool, WriteToolInput, WriteToolOptions.beforeWrite guard, filesystem creation/overwrite, consumed by orchestrator
+write.ts: WriteTool, writeTool, createWriteTool, WriteToolInput, WriteToolOptions.beforeWrite guard, filesystem creation/overwrite, consumed by orchestrator, local create/overwrite receipts
 file-state-cache.ts: FileStateCache, FileState, fileStateCache singleton, LRU cache tracking file read state (content + mtime) for staleness detection, consumed by read/edit/write tools
-edit-diff.ts: detectLineEnding(), fuzzyFindText(), generateDiffString(), normalizeToLF(), restoreLineEndings(), shared diff computation for edit tool
+edit-diff.ts: detectLineEnding(), fuzzyFindText(), generateDiffString(), normalizeToLF(), restoreLineEndings(), shared diff computation for edit tool, non-serialized attachFileVersion and matchesFileVersion receipts
 truncate.ts: TruncationResult, truncateHead(), truncateTail(), formatSize(), shared truncation utilities for tool outputs, constants: DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH
 time.ts: TimeTool, timeTool, createTimeTool, current time tool with timezone/locale formatting, consumed by orchestrator
 pdf-extract.ts: extractPdfText(), extractPdfPages(), PDF text extraction utility using pdfjs-dist, consumed by read tool

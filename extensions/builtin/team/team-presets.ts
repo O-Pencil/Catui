@@ -95,6 +95,7 @@ export async function executePreset(
 	onEvent?: (event: TeamRuntimeEvent) => void,
 	autoStartOverride?: boolean,
 ): Promise<PresetResult> {
+	runtime.assertProject(baseCwd);
 	const preset = PRESETS[presetName];
 	const teammates: PersistedTeammate[] = [];
 
@@ -105,7 +106,7 @@ export async function executePreset(
 	const result: PresetResult = { preset, teammates };
 	const shouldAutoStart = autoStartOverride ?? preset.autoStart;
 	if (shouldAutoStart && teammates[0]) {
-		const sendResult = await runtime.send(teammates[0].identity.name, taskDescription, model, { onEvent });
+		const sendResult = await runtime.send(teammates[0].identity.name, taskDescription, model, { onEvent, assignmentId: crypto.randomUUID() });
 		result.started = {
 			teammateName: teammates[0].identity.name,
 			success: sendResult.success,
@@ -130,7 +131,7 @@ export async function executeAutoTeam(
 	const result: AutoTeamResult = { ...presetResult, plan };
 
 	if (startTarget) {
-		const sendResult = await runtime.send(startTarget.identity.name, taskDescription, model, { onEvent });
+		const sendResult = await runtime.send(startTarget.identity.name, taskDescription, model, { onEvent, assignmentId: crypto.randomUUID() });
 		result.started = {
 			teammateName: startTarget.identity.name,
 			success: sendResult.success,
@@ -168,7 +169,7 @@ async function getOrSpawnPresetTeammate(
 	baseCwd: string,
 ): Promise<PersistedTeammate> {
 	const existing = teammateSpec.name ? runtime.getTeammate(teammateSpec.name) : undefined;
-	if (existing && existing.identity.role === teammateSpec.role) {
+	if (existing && existing.identity.role === teammateSpec.role && (!teammateSpec.harnessEnabled || existing.harness?.enabled)) {
 		return existing;
 	}
 	return runtime.spawn({

@@ -1,10 +1,10 @@
 /**
- * [WHO]: DefaultResourceLoader, ResourceLoader, ResourceDiagnostic
+ * [WHO]: DefaultResourceLoader, ResourceLoader, ResourceDiagnostic, restricted text-only discovery
  * [FROM]: Depends on node:fs, node:path, chalk, extensions/loader, theme, diagnostics
  * [TO]: Consumed by index.ts, main.ts, modes/interactive/interactive-mode.ts, extensions/builtin/team/index.ts, and test files
  * [HERE]: core/platform/config/resource-loader.ts - discovers and loads extensions, skills, themes
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import chalk from "chalk";
@@ -67,12 +67,19 @@ function resolvePromptInput(input: string | undefined, description: string): str
 	return input;
 }
 
-function loadContextFileFromDir(dir: string): { path: string; content: string } | null {
+function regularInstruction(path: string): boolean {
+	try {
+		const stat = lstatSync(path);
+		return stat.isFile() && stat.nlink === 1;
+	} catch { return false; }
+}
+
+function loadContextFileFromDir(dir: string, restricted = false): { path: string; content: string } | null {
 	// AGENT.md is canonical; CLAUDE.md still loaded for legacy workspaces.
 	const candidates = ["AGENTS.md", "AGENT.md", "CLAUDE.md"];
 	for (const filename of candidates) {
 		const filePath = join(dir, filename);
-		if (existsSync(filePath)) {
+		if (restricted ? regularInstruction(filePath) : existsSync(filePath)) {
 			try {
 				return {
 					path: filePath,
@@ -87,7 +94,7 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
 }
 
 function loadProjectContextFiles(
-	options: { cwd?: string; agentDir?: string; additionalAgentDirs?: string[] } = {},
+	options: { cwd?: string; agentDir?: string; additionalAgentDirs?: string[]; restricted?: boolean } = {},
 ): Array<{ path: string; content: string }> {
 	const resolvedCwd = options.cwd ?? process.cwd();
 	const resolvedAgentDir = options.agentDir ?? getAgentDir();
@@ -137,13 +144,13 @@ function loadProjectContextFiles(
 	const root = resolve("/");
 
 	while (true) {
-		const contextFile = loadContextFileFromDir(currentDir);
+		const contextFile = loadContextFileFromDir(currentDir, options.restricted);
 		if (contextFile && !seenPaths.has(contextFile.path)) {
 			ancestorContextFiles.unshift(contextFile);
 			seenPaths.add(contextFile.path);
 		}
 
-		if (currentDir === root) break;
+		if (options.restricted || currentDir === root) break;
 
 		const parentDir = resolve(currentDir, "..");
 		if (parentDir === currentDir) break;
@@ -163,7 +170,7 @@ function loadProjectContextFiles(
 
 	// Project-specific context: .CATUI.md in project root only (AGENTS.md/AGENT.md unchanged)
 	const catuiPath = join(resolvedCwd, ".CATUI.md");
-	if (!seenPaths.has(catuiPath) && existsSync(catuiPath)) {
+	if (!seenPaths.has(catuiPath) && (options.restricted ? regularInstruction(catuiPath) : existsSync(catuiPath))) {
 		try {
 			const catuiFile = { path: catuiPath, content: readFileSync(catuiPath, "utf-8") };
 			contextFiles.push(catuiFile);
@@ -189,6 +196,8 @@ export interface DefaultResourceLoaderOptions {
 	additionalAgentDirs?: string[];
 	extensionFactories?: ExtensionFactory[];
 	noExtensions?: boolean;
+	/** Bypass all package resolution, extension factories and executable resources. */
+	restricted?: boolean;
 	noSkills?: boolean;
 	noPromptTemplates?: boolean;
 	noThemes?: boolean;
@@ -228,6 +237,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private additionalAgentDirs: string[];
 	private extensionFactories: ExtensionFactory[];
 	private noExtensions: boolean;
+	readonly restricted: boolean;
 	private noSkills: boolean;
 	private noPromptTemplates: boolean;
 	private noThemes: boolean;
@@ -285,6 +295,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.additionalAgentDirs = options.additionalAgentDirs ?? [];
 		this.extensionFactories = options.extensionFactories ?? [];
 		this.noExtensions = options.noExtensions ?? false;
+		this.restricted = options.restricted === true;
 		this.noSkills = options.noSkills ?? false;
 		this.noPromptTemplates = options.noPromptTemplates ?? false;
 		this.noThemes = options.noThemes ?? false;
@@ -376,6 +387,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 	}
 
 	async reload(): Promise<void> {
+		if (this.restricted) {
+			this.extensionsResult = await loadExtensions([], this.cwd, this.agentDir, this.eventBus);
+			this.loadInstructions();
+			return;
+		}
 		const resolvedPaths = await this.packageManager.resolve();
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
@@ -494,17 +510,24 @@ export class DefaultResourceLoader implements ResourceLoader {
 			this.addDefaultMetadataForPath(extension.path);
 		}
 
-		const agentsFiles = { agentsFiles: loadProjectContextFiles({ cwd: this.cwd, agentDir: this.agentDir, additionalAgentDirs: this.additionalAgentDirs }) };
+		this.loadInstructions();
+	}
+
+	private loadInstructions(): void {
+		const agentsFiles = { agentsFiles: loadProjectContextFiles({
+			cwd: this.cwd, agentDir: this.agentDir, restricted: this.restricted,
+			additionalAgentDirs: this.restricted ? [] : this.additionalAgentDirs,
+		}) };
 		const resolvedAgentsFiles = this.agentsFilesOverride ? this.agentsFilesOverride(agentsFiles) : agentsFiles;
 		this.agentsFiles = resolvedAgentsFiles.agentsFiles;
 
 		const baseSystemPrompt = resolvePromptInput(
-			this.systemPromptSource ?? this.discoverSystemPromptFile(),
+			this.systemPromptSource ?? (this.restricted ? undefined : this.discoverSystemPromptFile()),
 			"system prompt",
 		);
 		this.systemPrompt = this.systemPromptOverride ? this.systemPromptOverride(baseSystemPrompt) : baseSystemPrompt;
 
-		const appendSource = this.appendSystemPromptSource ?? this.discoverAppendSystemPromptFile();
+		const appendSource = this.appendSystemPromptSource ?? (this.restricted ? undefined : this.discoverAppendSystemPromptFile());
 		const resolvedAppend = resolvePromptInput(appendSource, "append system prompt");
 		const baseAppend = resolvedAppend ? [resolvedAppend] : [];
 		this.appendSystemPrompt = this.appendSystemPromptOverride

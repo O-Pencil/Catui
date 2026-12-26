@@ -1,6 +1,6 @@
 /**
  * [WHO]: Provides StreamRenderController + StreamRenderContext (state/layout/loaders/toolTrace/runtime/
- *        escape/surface ports) — the interactive streaming render layer (handleEvent)
+ *        escape/surface ports) and temporary MCP progress even when tool traces are hidden
  * [FROM]: Depends on interactive-state (shared render fields), tui (Container/Text/Spacer/TUI/MarkdownTheme),
  *         components (Assistant/Tool/CatuiLoader), theme, agent-session (AgentSessionEvent), ai (Message),
  *         agent-core (AgentMessage), extensions-host (ToolDefinition), buddy pet-sprites (BuddyState)
@@ -171,6 +171,7 @@ export class StreamRenderController {
 
     switch (event.type) {
       case "agent_start":
+        state.mcpProgress.clear();
         // Restore main escape handler if retry handler is still active
         // (retry success event fires later, but we need main handler now)
         if (this.retryEscapeHandler) {
@@ -362,6 +363,13 @@ export class StreamRenderController {
       }
 
       case "tool_execution_update": {
+        const update = event.partialResult as { details?: { mcpProgress?: unknown }; content?: { text?: string }[] } | undefined;
+        const label = update?.content?.[0]?.text;
+        if (update?.details?.mcpProgress && typeof label === "string") {
+          const text = (event.toolName + " · " + label).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 120);
+          state.mcpProgress.set(event.toolCallId, text);
+          this.ctx.loaders.updateWorkingMessage();
+        }
         const component = state.pendingTools.get(event.toolCallId);
         if (component) {
           component.updateResult(
@@ -375,6 +383,7 @@ export class StreamRenderController {
       }
 
       case "tool_execution_end": {
+        if (state.mcpProgress.delete(event.toolCallId)) this.ctx.loaders.updateWorkingMessage();
         const component = state.pendingTools.get(event.toolCallId);
         if (component) {
           component.updateResult({ ...event.result, isError: event.isError });
@@ -386,6 +395,7 @@ export class StreamRenderController {
       }
 
       case "agent_end": {
+        state.mcpProgress.clear();
         dbg("agent_end received");
         const finalElapsed =
           state.agentRunStartMs !== undefined
