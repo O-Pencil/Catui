@@ -68,6 +68,7 @@ interactive/
 │   ├── oauth-selector.ts     # OAuth picker
 │   ├── scoped-models-selector.ts # Scoped models
 │   ├── session-selector-search.ts # Fuzzy session search
+│   ├── session-history-search.ts # On-demand transcript search and branch fork
 │   ├── tree-selector.ts      # Session tree view
 │   ├── memory-stats.ts       # NanoMem statistics
 │   ├── skill-invocation-message.ts # Skill output
@@ -118,9 +119,9 @@ Non-interactive mode for scripting and piping.
 JSON-RPC over stdin/stdout for IDE integration; the protocol core is transport-agnostic and shared with serve mode's WebSocket transport.
 
 **P3 Contract:**
-`rpc-command-handler.ts`:
+`rpc-command-handler.ts` and `rpc-recovery.ts`:
 - [WHO]: Provides RpcCommandHandler, RpcServerMessage, buildRpcSlashCommands(), buildRpcSessionState(), buildRpcLoopPolicyOptions()
-- [FROM]: Depends on agent-session, session-events, extensions-host, session-manager, rpc-types
+- [FROM]: Depends on agent-session, session-events, extensions-host, session-manager, rpc-types and scoped recovery state
 - [TO]: Consumed by rpc-mode.ts (stdio transport) and modes/remote/remote-server.ts (WebSocket transport)
 - [HERE]: modes/rpc/rpc-command-handler.ts - transport-agnostic RPC protocol core
 
@@ -169,7 +170,7 @@ Serves the mobile web UI over HTTP and bridges token-authenticated WebSocket cli
 
 **P3 Contract:**
 `remote-server.ts`:
-- [WHO]: Provides createRemoteServer(), RemoteServerOptions, RemoteServerHandle
+- [WHO]: Provides createRemoteServer(), RemoteServerOptions, RemoteServerHandle and authenticated dialog and input recovery
 - [FROM]: Depends on node:http, node:crypto, ws, mime-types, config.ts (getRemotePublicDir), rpc-command-handler, rpc-types
 - [TO]: Consumed by remote-mode.ts
 - [HERE]: modes/remote/remote-server.ts - HTTP static UI + token-authenticated WebSocket transport for remote control
@@ -224,9 +225,9 @@ Shared utilities for all modes.
 
 **P3 Contract:**
 `image-resize.ts`:
-- [WHO]: Provides resizeImage()
-- [FROM]: Depends on photon-node
-- [TO]: Consumed by interactive-mode
+- [WHO]: Provides resizeImage() and prepareFileImage() for labeled image content
+- [FROM]: Depends on photon-node and TUI image header parsing
+- [TO]: Consumed by interactive-mode, CLI file processing and read tools
 - [HERE]: modes/utils/image-resize.ts - image resizing for display
 
 ---

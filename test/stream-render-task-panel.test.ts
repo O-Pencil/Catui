@@ -1,5 +1,5 @@
 /**
- * [WHO]: Tests task panels and transient MCP progress when tool trace rendering is off
+ * [WHO]: Tests task panels, stream frame coalescing and transient MCP progress
  * [FROM]: Node test, InteractiveState, StreamRenderController and task store
  * [TO]: Interactive command regression suite
  * [HERE]: test/stream-render-task-panel.test.ts
@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { Container, TUI } from "@catui/tui";
+import { CachedContainer, Container, TUI } from "@catui/tui";
 import type { Message } from "@catui/ai/types";
 import { StreamRenderController, type StreamRenderContext } from "../modes/interactive/controllers/stream-render-controller.js";
 import { InteractiveState } from "../modes/interactive/state/interactive-state.js";
@@ -21,17 +21,18 @@ import {
 	stopAllTaskFileWatchers,
 } from "../extensions/builtin/task/task-store.js";
 
-function createController(agentDir: string, state: InteractiveState, ui: TUI, status: Container): StreamRenderController {
+function createController(agentDir: string, state: InteractiveState, ui: TUI, status: Container, render = () => {}): StreamRenderController {
+	const chat = new CachedContainer();
 	const context: StreamRenderContext = {
 		state: { get: () => state },
 		layout: {
 			getUi: () => ui,
-			getChatContainer: () => new Container() as never,
+			getChatContainer: () => chat,
 			getStatusContainer: () => status,
 			addMessageToChat: () => {},
 			updatePendingMessagesDisplay: () => {},
 			rebuildChatFromMessages: () => {},
-			requestRender: () => {},
+			requestRender: render,
 			invalidateFooter: () => {},
 		},
 		loaders: {
@@ -78,6 +79,23 @@ function createController(agentDir: string, state: InteractiveState, ui: TUI, st
 	};
 	return new StreamRenderController(context);
 }
+
+test("streaming coalesces redraws and flushes the last message without dropping updates", async () => {
+	const state = new InteractiveState();
+	let renders = 0;
+	let updates = 0;
+	const controller = createController(tmpdir(), state, {} as TUI, new Container(), () => { renders++; });
+	state.streamingComponent = { updateContent() { updates++; } } as never;
+	const message = { role: "assistant", content: [], stopReason: "stop" };
+	for (let i = 0; i < 100; i++) await controller.handle({ type: "message_update", message } as never);
+	assert.equal(updates, 100);
+	assert.ok(renders > 0 && renders < 100);
+	const beforeEnd = renders;
+	await controller.handle({ type: "message_end", message } as never);
+	await new Promise(resolve => setTimeout(resolve, 25));
+	assert.equal(renders, beforeEnd + 1);
+	assert.equal(updates, 101);
+});
 
 test("live MCP progress is independent of chat trace settings and extension status", async () => {
 	const state = new InteractiveState();

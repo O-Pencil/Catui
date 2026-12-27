@@ -3,10 +3,11 @@
 > P2 | Parent: ../AGENT.md
 
 Member List
-rpc-command-handler.ts: Transport-agnostic RPC protocol core (RpcCommandHandler), command dispatch over all RpcCommand variants, extension UI bridging (ExtensionUIContext + first-response-wins dialogs), session event forwarding, list_sessions via SessionManager.list
+rpc-command-handler.ts: Transport-agnostic RPC dispatch, first-response-wins extension dialogs, optional recovery events, session forwarding and list_sessions
+rpc-recovery.ts: RpcRecovery retains scoped unanswered dialogs and bounded input receipts for authenticated WebSocket clients
 rpc-mode.ts: stdio JSON-lines transport over the shared protocol core, readline command loop, re-exports protocol builders for tests and SDK consumers
 rpc-client.ts: Programmatic RPC client, spawns Catui subprocess, async event streaming, exposes loop policy updates
-rpc-types.ts: RPC protocol type definitions, RpcCommand/RpcResponse/RpcSessionState/RpcSlashCommand/RpcLoopPolicyOptions/RpcSessionListEntry, includes last agent loop result in state
+rpc-types.ts: RPC command, response, session, slash command, loop policy and optional reconnect snapshot types
 
 Rule: Members complete, one item per line, parent links valid, precise terms first
 

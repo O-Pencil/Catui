@@ -938,6 +938,8 @@ function handleSessionReady(
 }
 
 export default async function presenceExtension(api: ExtensionAPI) {
+	// These helpers use separate profile-wide stores. Keep them out of scoped or limited memory sessions.
+	if ((process.env.CATUI_MEMORY_MODE ?? "auto") !== "auto" || process.env.CATUI_MEMORY_SCOPE === "project") return;
 	const state = createState();
 
 	api.registerMessageRenderer(PRESENCE_MESSAGE_TYPE, (message, _options, theme) => {

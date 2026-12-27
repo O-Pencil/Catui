@@ -1,6 +1,6 @@
 /**
  * [WHO]: Provides PersonaCommandHandlersController + PersonaCommandHandlersContext — interactive
- *        persona/soul/memory command bodies and startup persona binding before deferred MCP warmup
+ *        persona/soul commands, unavailable memory fallback and startup persona binding before deferred MCP warmup
  * [FROM]: Depends on injected host capability closures + persona-manager; no InteractiveMode reference
  * [TO]: Consumed by modes/interactive/interactive-mode.ts (held as `this.personaCommands`; wired into
  *       SlashDispatcherController commands port + startup persona application)
@@ -214,26 +214,7 @@ export class PersonaCommandHandlersController {
   }
 
   handleMemoryCommand(): void {
-    const lines: string[] = [];
-    lines.push(theme.fg("accent", "📚 Project Memory - NanoMem"));
-    lines.push("");
-    lines.push(theme.fg("dim", `Storage: ${this.ctx.session.agentDir}/memory/`));
-    lines.push(theme.fg("dim", "  - knowledge.json  (project knowledge)"));
-    lines.push(theme.fg("dim", "  - lessons.json    (lessons learned)"));
-    lines.push(theme.fg("dim", "  - preferences.json (user preferences)"));
-    lines.push(theme.fg("dim", "  - patterns.json    (behavior patterns)"));
-    lines.push(theme.fg("dim", "  - facets.json     (patterns/struggles)"));
-    lines.push("");
-    lines.push(
-      theme.fg("dim", "💡 Tip: NanoMem automatically extracts and remembers project knowledge from conversations"),
-    );
-    lines.push(theme.fg("dim", "   - Remembers API endpoints, configuration options"));
-    lines.push(theme.fg("dim", "   - Learns error patterns and solutions"));
-    lines.push(theme.fg("dim", "   - Recognizes user preferences and coding style"));
-
-    this.ctx.chatContainer.addChild(new Spacer(1));
-    this.ctx.chatContainer.addChild(new Text(lines.join("\n"), 1, 0));
-    this.ctx.ui.requestRender();
+    this.ctx.showStatus("Memory controls are unavailable. Check the installed catui-mem package and whether extensions are enabled.");
   }
 
   getAvailablePersonaIds(): string[] {

@@ -267,6 +267,8 @@ nanomem insights [--output <path>]  # Generate HTML report
 - `i18n.ts` - Internationalization (en/zh)
 - `eviction.ts` - Memory eviction algorithms
 - `update.ts` - Memory update operations
-- `extension.ts` - Catui extension adapter
+- `extension.ts` - Catui extension adapter with role-aware extraction and per-prompt recall explanations
+- `memory-policy.ts` - Project storage, /memory commands and read-only or paused lifecycle guards
+- `forget-memory.ts` - Exact ID deletion from active and archived tables with dual-write mirror cleanup
 - `insights-html.ts` - HTML report generation
 - `cli.ts` - Standalone CLI tool

@@ -38,6 +38,10 @@ export interface Args {
 	tools?: ToolName[];
 	noTools?: boolean;
 	permission?: ToolPermission;
+	resetSessionPolicy?: boolean;
+	memory?: "off" | "read-only" | "auto";
+	memoryScope?: "project" | "agent";
+	mcpStartup?: "eager" | "lazy";
 	toolLoading?: ToolLoading;
 	stdinContext?: boolean;
 	outputSchema?: string;
@@ -189,7 +193,8 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 			result.appendSystemPrompt = args[++i];
 		} else if (arg === "--no-session") {
 			result.noSession = true;
-		} else if (arg === "--session" && i + 1 < args.length) {
+		} else if (arg === "--session") {
+			if (!args[i + 1]?.trim() || args[i + 1].startsWith("-")) throw new Error("--session requires a file or ID");
 			result.session = args[++i];
 		} else if (arg === "--session-dir" && i + 1 < args.length) {
 			result.sessionDir = args[++i];
@@ -197,6 +202,20 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 			result.models = args[++i].split(",").map((s) => s.trim());
 		} else if (arg === "--no-tools") {
 			result.noTools = true;
+		} else if (arg === "--reset-session-policy") {
+			result.resetSessionPolicy = true;
+		} else if (arg === "--memory" || arg.startsWith("--memory=")) {
+			const value = arg === "--memory" ? args[++i] : arg.slice("--memory=".length);
+			if (value !== "off" && value !== "read-only" && value !== "auto") throw new Error("--memory requires off, read-only or auto");
+			result.memory = value;
+		} else if (arg === "--memory-scope" || arg.startsWith("--memory-scope=")) {
+			const value = arg === "--memory-scope" ? args[++i] : arg.slice("--memory-scope=".length);
+			if (value !== "project" && value !== "agent") throw new Error("--memory-scope requires project or agent");
+			result.memoryScope = value;
+		} else if (arg === "--mcp-startup" || arg.startsWith("--mcp-startup=")) {
+			const value = arg === "--mcp-startup" ? args[++i] : arg.slice("--mcp-startup=".length);
+			if (value !== "eager" && value !== "lazy") throw new Error("--mcp-startup requires lazy or eager");
+			result.mcpStartup = value;
 		} else if (arg === "--permission" || arg.startsWith("--permission=")) {
 			const value = arg === "--permission" ? args[++i] : arg.slice("--permission=".length);
 			if (value !== "read-only" && value !== "workspace-write" && value !== "ask") {
@@ -378,6 +397,12 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 
 	if ((result.stdinContext || result.outputSchema) && (result.mode === "rpc" || result.acp || result.serve || result.export)) {
 		throw new Error("--stdin-context and --output-schema are only available in text or JSON print mode");
+	}
+	if (result.noSession && (result.session || result.resume || result.continue)) {
+		throw new Error("--no-session cannot be combined with --session, --continue or --resume");
+	}
+	if (result.resetSessionPolicy && (!result.session || result.noSession || result.resume || result.continue)) {
+		throw new Error("--reset-session-policy requires an explicit --session");
 	}
 	return result;
 }

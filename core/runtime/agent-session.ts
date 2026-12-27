@@ -5,6 +5,9 @@
  * [HERE]: Central runtime hub; all modes delegate here; scoped cancellation keeps engine and UI queues consistent
  */
 import { appendFileSync, readFileSync } from "node:fs";
+import { BackgroundShells } from "../tools/background-shells.js";
+import { bindTaskSupervision } from "./task-supervision.js";
+import { resolveRoleModel } from "./model-routing.js";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
@@ -38,6 +41,7 @@ import {
   collectEntriesForBranchSummary,
 } from "../session/compaction/index.js";
 import { ToolOrchestrator } from "../tools/orchestrator.js";
+import { wrapRegisteredTools } from "../extensions-host/wrapper.js";
 import { DEFAULT_THINKING_LEVEL } from "../platform/config/defaults.js";
 import { createExtensionTelemetrySink } from "../platform/telemetry/index.js";
 import {
@@ -136,7 +140,7 @@ export interface AgentSessionConfig {
   /** SDK custom tools registered outside extensions */
   customTools?: ToolDefinition[];
   /** Optional dynamic tool factory (e.g. MCP) refreshed on reload */
-  mcpToolsFactory?: () => Promise<ToolDefinition[]>;
+  mcpToolsFactory?: (publish: (tools: ToolDefinition[], removed?: ToolDefinition[]) => void) => Promise<ToolDefinition[]>;
   /** Release file-configured servers only; custom tool lifetimes belong to the host. */
   disposeMcp?: () => void;
   /** Initial dynamic tools for first session build */
@@ -256,7 +260,8 @@ class AgentSessionBase {
   }
   private _customTools: ToolDefinition[];
   private _staticCustomTools: ToolDefinition[];
-  private _mcpToolsFactory?: () => Promise<ToolDefinition[]>;
+  private _mcpToolsFactory?: AgentSessionConfig["mcpToolsFactory"];
+  private _mcpRevision = 0;
   private _disposeMcp?: () => void;
   private _baseToolRegistry: Map<string, AgentTool> = new Map();
   /** CC-style Agent tool — recreated on each _buildRuntime() */
@@ -265,6 +270,7 @@ class AgentSessionBase {
   private _createSessionFactory?: CreateSessionFn;
   /** Shared InProcessSubAgentBackend for session tracking (SendMessage routing, CC §XI) */
   private _subAgentBackend?: InProcessSubAgentBackend;
+  private readonly _shells: BackgroundShells;
   private _cwd: string;
   private _extensionRunnerRef?: { current?: ExtensionRunner };
   /**
@@ -347,9 +353,15 @@ class AgentSessionBase {
     this._access = config.toolAccess;
     this._exposure = config.exposure;
     this._createSessionFactory = config.createSession;
+    const taskScope = () => JSON.stringify([this._cwd, this.sessionId, this.sessionFile]);
+    this._shells = new BackgroundShells(taskScope);
     // Create shared backend for Agent/SendMessage tool session tracking (CC §XI)
     if (config.createSession) {
-      this._subAgentBackend = new InProcessSubAgentBackend(config.createSession);
+      const createChild = config.createSession;
+      this._subAgentBackend = new InProcessSubAgentBackend(options => createChild({
+        ...options, agentCtx: this.agentCtx, agentDir: this._agentDir, authStorage: this._modelRegistry.authStorage,
+      }), taskScope);
+      this._subAgentBackend.live.attach(this);
     }
     this._eventHandler = new SessionEventHandler({
       getExtensionRunner: () => this._extensionRunner,
@@ -488,7 +500,7 @@ class AgentSessionBase {
         this._messageQueue.drainNextTurn();
       },
       sessionNewSession: (parentSession) => this.sessionManager.newSession({ parentSession }),
-      sessionSetFile: (path) => this.sessionManager.setSessionFile(path),
+      prepareSessionFile: (path) => this.sessionManager.prepareSessionFile(path),
       sessionCreateBranchedSession: (parentId) => this.sessionManager.createBranchedSession(parentId),
       getEntry: (entryId) => this.sessionManager.getEntry(entryId),
       buildSessionContext: () => this.sessionManager.buildSessionContext(),
@@ -673,6 +685,8 @@ class AgentSessionBase {
    * Call this when completely done with the session.
    */
   dispose(): void {
+    this._subAgentBackend?.live.dispose();
+    this._shells.dispose();
     this._mcpToolsFactory = undefined;
     this._disposeMcp?.();
     this._disposeMcp = undefined;
@@ -683,6 +697,7 @@ class AgentSessionBase {
       this._detachExternalAbort();
       this._detachExternalAbort = undefined;
     }
+    this.sessionManager.releaseSessionFile?.();
   }
 
   // =========================================================================
@@ -834,12 +849,14 @@ class AgentSessionBase {
     return this._resourceLoader.getPrompts().prompts;
   }
 
+  private _instructions: Array<{ path: string; content: string; persona: boolean }> = [];
   private _rebuildSystemPrompt(
     toolNames: string[],
   ): string {
     return buildRuntimeSystemPrompt({
       cwd: this._cwd,
       resourceLoader: this._resourceLoader,
+      onInstructions: files => { this._instructions = files; },
       toolNames,
       baseToolRegistry: this._baseToolRegistry,
     });
@@ -1557,7 +1574,7 @@ class AgentSessionBase {
   }): void {
     const baseTools = this._baseToolsOverride
       ? this._baseToolsOverride
-      : createDefaultRuntimeTools(this._cwd, this.settingsManager, { restricted: !!this._access });
+      : createDefaultRuntimeTools(this._cwd, this.settingsManager, { restricted: !!this._access, background: this._shells });
 
     this._baseToolRegistry = new Map(
       Object.entries(baseTools).filter(([name]) => !this._access || this._access.names.some(item => item === name)).map(([name, tool]) => [
@@ -1576,7 +1593,7 @@ class AgentSessionBase {
     const hasExtensions = extensionsResult.extensions.length > 0;
     const hasCustomTools = this._customTools.length > 0;
     this._extensionRunner =
-      hasExtensions || hasCustomTools
+      hasExtensions || hasCustomTools || !!this._mcpToolsFactory
         ? new ExtensionRunner(
             extensionsResult.extensions,
             extensionsResult.runtime,
@@ -1590,6 +1607,9 @@ class AgentSessionBase {
       this._extensionRunnerRef.current = this._extensionRunner;
     }
     if (this._extensionRunner) {
+      bindTaskSupervision(extensionsResult.runtime.supervision, {
+        sessionManager: this.sessionManager, cwd: this._cwd, agentDir: this._agentDir,
+      }, this._shells, this._subAgentBackend?.live);
       this._bindExtensionCore(this._extensionRunner);
       this._applyExtensionBindings(this._extensionRunner);
       // P1 extension telemetry: every /command invocation writes one row to
@@ -1621,31 +1641,26 @@ class AgentSessionBase {
       const mapped = mapSubAgentEvent(event);
       if (mapped) this._emit(mapped);
     };
-    this._agentTool = createAgentTool({
+    const childOptions = {
       parentSession: this as any,  // any to avoid circular type reference
-      parentPermissionMode: "default",
+      parentPermissionMode: "default" as const,
       parentModel: this.model,
+      modelForRole: (role: "planning" | "coding") =>
+        resolveRoleModel(role, this.settingsManager.getGlobalSettings?.(), this._modelRegistry, this.model),
       createSession: this._createSessionFactory!,
       onSubAgentEvent,
       backend: this._subAgentBackend,
-    });
+    };
+    this._agentTool = createAgentTool(childOptions);
     toolRuntime.activeTools.push(this._agentTool as unknown as AgentTool);
     this._toolOrchestrator.registerTool(AGENT_TOOL_NAME, this._agentTool as unknown as AgentTool);
     // Register Task alias too
-    const taskTool = createTaskToolAlias({
-      parentSession: this as any,
-      parentPermissionMode: "default",
-      parentModel: this.model,
-      createSession: this._createSessionFactory!,
-      onSubAgentEvent,
-      backend: this._subAgentBackend,
-    });
+    const taskTool = createTaskToolAlias(childOptions);
     toolRuntime.activeTools.push(taskTool as unknown as AgentTool);
     this._toolOrchestrator.registerTool(TASK_TOOL_NAME, taskTool as unknown as AgentTool);
 
     // --- SendMessage tool (CC §XI: inter-agent messaging) ---
     const sendMessageTool = createSendMessageTool({
-      registry: undefined, // use default global registry
       backend: this._subAgentBackend,
     });
     toolRuntime.activeTools.push(sendMessageTool as unknown as AgentTool);
@@ -1667,15 +1682,42 @@ class AgentSessionBase {
    * resource refresh; warmup rebuilds on its own).
    * @returns number of MCP tools now loaded.
    */
-  private async _refreshMcpTools(): Promise<number> {
-    if (!this._mcpToolsFactory) return 0;
+  private async _refreshMcpTools(): Promise<number | undefined> {
+    if (!this._mcpToolsFactory) return;
+    const revision = ++this._mcpRevision;
+    const current = () => !!this._mcpToolsFactory && this._mcpRevision === revision;
     try {
-      const nextMcpTools = await this._mcpToolsFactory();
+      const publish = (tools: ToolDefinition[], removed: ToolDefinition[] = []) => {
+        if (!current() || this._access || !this._extensionRunner) return;
+        if (removed.length) {
+          const names = new Set(removed.filter(t => this._customTools.includes(t)).map(t => t.name));
+          const keep = this._toolOrchestrator.getToolNames().filter(name => !names.has(name));
+          this._toolOrchestrator.replaceTools(keep.map(name => this._toolOrchestrator.getTool(name)!));
+          this._customTools = this._customTools.filter(t => !removed.includes(t));
+          this.agent.setTools(this.agent.state.tools.filter(t => !names.has(t.name)));
+        }
+        const additions = tools.filter(tool => (this._exposure?.permits(tool.name) ?? true) &&
+          !this._customTools.some(existing => existing.name === tool.name));
+        if (additions.some(tool => this._toolOrchestrator.hasTool(tool.name))) {
+          throw new Error("MCP tool name conflicts with an existing tool.");
+        }
+        const wrapped = wrapRegisteredTools(additions.map(definition => ({ definition, extensionPath: "<sdk>" })), this._extensionRunner);
+        for (const tool of wrapped) this._toolOrchestrator.registerTool(tool.name, tool);
+        // The live loop holds the original tools array until this prompt ends.
+        this.agent.state.tools.push(...wrapped);
+        this._customTools.push(...additions);
+        this._toolOrchestrator.setCustomTools(this._customTools);
+        this._toolOrchestrator.setActiveToolsByName(this.getActiveToolNames());
+      };
+      // Drop definitions tied to the previous client before async discovery. A failed reload cannot revive them.
+      publish([], this._customTools.filter(tool => !this._staticCustomTools.includes(tool)));
+      const nextMcpTools = await this._mcpToolsFactory(publish);
+      if (!current()) return;
       this._customTools = [...this._staticCustomTools, ...nextMcpTools];
       return nextMcpTools.length;
     } catch (error) {
+      if (!current()) return;
       this._emit({ type: "sdk:error", source: "mcp", error });
-      // Keep previously-loaded MCP tools on failure.
       return this._customTools.length - this._staticCustomTools.length;
     }
   }
@@ -1695,6 +1737,7 @@ class AgentSessionBase {
     if (!this._mcpToolsFactory) return;
     try {
       const toolCount = await this._refreshMcpTools();
+      if (toolCount === undefined) return;
       this._buildRuntime({
         activeToolNames: this.getActiveToolNames(),
         flagValues: this._extensionRunner?.getFlagValues(),
@@ -1986,7 +2029,10 @@ class AgentSessionBase {
     const model = this.model;
     return getContextUsage(this.messages, model, this.sessionManager.getBranch(), model && this._exposure ? {
       systemPrompt: this.agent.state.systemPrompt,
-      project: this._resourceLoader.getAgentsFiles().agentsFiles,
+      project: this._instructions,
+      shadowed: this._resourceLoader.getShadowedInstructions?.(),
+      agentDir: this._agentDir,
+      cwd: this._cwd,
       additions: this._extensionRunner?.getPromptAdditions(),
       schemas: this._exposure.project(this.agent.state.tools, model.contextWindow),
     } : undefined);

@@ -1,10 +1,11 @@
 /**
- * [WHO]: AuthStorage class, credential management
- * [FROM]: Depends on ai, node:fs, proper-lockfile, config
+ * [WHO]: AuthStorage class, credential management and non-interactive recovery bindings
+ * [FROM]: Depends on ai, node:crypto, node:fs, proper-lockfile, config
  * [TO]: Consumed by index.ts, main.ts, catui-defaults.ts, core/runtime/sdk.ts, core/model-registry.ts, core/mcp/mcp-client.ts, extensions/builtin/mcp/index.ts, and test files
  * [HERE]: core/platform/config/auth-storage.ts - credential storage for API keys and OAuth
  */
 import { getEnvApiKey } from "@catui/ai/env";
+import { createHash } from "node:crypto";
 import {
 	getOAuthApiKey,
 	getOAuthProvider,
@@ -194,6 +195,17 @@ export class AuthStorage {
 	 */
 	removeRuntimeApiKey(provider: string): void {
 		this.runtimeOverrides.delete(provider);
+	}
+
+	/** Identify the active credential without running a shell resolver, refreshing OAuth or exposing secrets. */
+	credentialFingerprint(provider: string): string | undefined {
+		const saved = this.data[provider];
+		const key = this.runtimeOverrides.get(provider) ||
+			(saved?.type === "oauth" ? JSON.stringify(saved) :
+				saved?.type === "api_key" ? (saved.key.startsWith("!") ? undefined : resolveConfigValue(saved.key)) :
+				getEnvApiKey(provider));
+		if (!key || key === "<authenticated>") return;
+		return createHash("sha256").update(key).digest("hex");
 	}
 
 	/**

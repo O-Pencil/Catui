@@ -33,6 +33,8 @@ catui --help                        # 查看全部参数
 
 只读审阅可以用 `git diff | catui -p --stdin-context --permission read-only "审阅这份差异"`。
 普通交互会话中，`/tasks` 查看各工作流，`/context` 查看上下文余量，`/changes` 查看最近记录的改动。
+用 `/parallel` 打开第二个会话，输入 `/quit` 回到仍在运行的原会话。用 `/context sources` 查看指令来源和加载顺序。
+详见[记忆、权限和模型分工](docs/session-controls.md)、[会话恢复和全文搜索](docs/session-recovery.md)、[任务管理](docs/task-supervision.md)和[工作流模板](docs/workflows.md)。
 参见[权限与任务管理](docs/agent-cli.md)、[变更审阅与撤销](docs/turn-changes.md)和[脚本与评测](docs/cli-automation.md)。
 持久会话的变更记录可在本地保留修改前后的完整文件。主动执行 `/review` 会向当前模型另发一次请求。
 

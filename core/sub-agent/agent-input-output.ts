@@ -44,7 +44,7 @@ export interface AgentInput {
   /** Set to true to run this agent in the background. You will be notified when it completes. */
   run_in_background?: boolean;
 
-  /** Name for the spawned agent. Makes it addressable via SendMessage({to: name}) while running. */
+  /** Live name unique in this parent session. SendMessage supports steer, followUp and notify. */
   name?: string;
 
   /** Team name for spawning. Uses current team context if omitted. */

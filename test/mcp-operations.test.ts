@@ -117,6 +117,16 @@ test("advertised tasks report progress and resume by ID without repeating tools/
   assert.deepEqual(calls.slice(3), ["tools/call", "tasks/get", "tasks/result", "tasks/get", "tasks/result"]);
 });
 
+test("aborting an existing task lookup leaves the original remote task running", async t => {
+  const controller = new AbortController();
+  const { client, calls } = await server(t, true, ({ id }) =>
+    Response.json({ id, result: { taskId: "pending", status: "working" } }));
+  await assert.rejects(client.resumeTask("demo", "pending", {
+    signal: controller.signal, onProgress: () => controller.abort(),
+  }), /abort/i);
+  assert.deepEqual(calls.slice(3), ["tasks/get"]);
+});
+
 test("task cancellation asks the server to cancel only the job in progress", async t => {
   const controller = new AbortController();
   const { client, calls } = await server(t, true, ({ method, id, params }) => {

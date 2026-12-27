@@ -100,7 +100,7 @@ export async function saveEntries(
 }
 
 export async function loadEpisodes(episodesDir: string): Promise<Episode[]> {
-	await ensureDir(episodesDir);
+	if (!existsSync(episodesDir)) return [];
 	const files = await readdir(episodesDir);
 	const results: Episode[] = [];
 	for (const f of files) {

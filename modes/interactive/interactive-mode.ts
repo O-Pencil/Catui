@@ -1,5 +1,5 @@
 /**
- * [WHO]: InteractiveMode class, runInteractiveMode()
+ * [WHO]: InteractiveMode class, local editor-only foreground session handoff
  * [FROM]: Depends on agent-core, ai, tui, startup profiling, core/* (session, model, config, tools)
  * [TO]: Consumed by modes/index.ts
  * [HERE]: modes/interactive/interactive-mode.ts - TUI orchestration hub (slash-command bodies
@@ -87,6 +87,7 @@ import { InterruptController } from "./controllers/interrupt-controller.js";
 import { StreamRenderController } from "./controllers/stream-render-controller.js";
 import { ChatRendererController } from "./controllers/chat-renderer.js";
 import { ExternalEditorController } from "./controllers/external-editor-controller.js";
+import { ForegroundSession } from "./controllers/foreground-session.js";
 import { BuddyPetController } from "./controllers/buddy-pet-controller.js";
 import { AgentRunTimerController } from "./controllers/agent-run-timer-controller.js";
 import { StatusDisplayController } from "./controllers/status-display-controller.js";
@@ -148,6 +149,8 @@ function isExpandable(obj: unknown): obj is Expandable {
  * Options for InteractiveMode initialization.
  */
 export interface InteractiveModeOptions {
+  /** Safe CLI flags for reopening this session. Never include credentials. */
+  resumeArgs?: string[];
   /** Providers that were migrated to auth.json (shows warning) */
   migratedProviders?: string[];
   /** Warning message if session model couldn't be restored */
@@ -217,6 +220,7 @@ export class InteractiveMode {
 
   // Shutdown state
   private shutdownRequested = false;
+  private readonly foreground = new ForegroundSession();
 
 
   // Priority notification queue
@@ -486,6 +490,7 @@ export class InteractiveMode {
     this.editorContainer.addChild(this.editorBuddyLayout);
     this.imagePipeline = new ImagePipelineController({
       getCwd: () => this.session.cwd,
+      getAutoResizeImages: () => this.settingsManager.getImageAutoResize(),
       requestRender: () => this.ui.requestRender(),
       showStatus: (message) => this.showStatus(message),
       getThemeName: () => this.settingsManager.getTheme(),
@@ -1063,6 +1068,9 @@ export class InteractiveMode {
       }),
     );
 
+    if (this.options.resumeArgs) {
+      slashCommands.push({ name: "parallel", description: "Open another session here. Use /quit to return." });
+    }
     const modelCommand = slashCommands.find(
       (command) => command.name === "model",
     );
@@ -1431,6 +1439,7 @@ export class InteractiveMode {
    * Update terminal title with session name and cwd.
    */
   private updateTerminalTitle(): void {
+    if (this.foreground?.active) return;
     const cwdBasename = path.basename(this.session.cwd);
     const sessionName = this.sessionManager.getSessionName();
     if (sessionName) {
@@ -1459,6 +1468,9 @@ export class InteractiveMode {
     // No second version check follows — an async re-check here used to
     // force-install regardless of the user's choice above.
     await this.selfUpdate.checkAutoUpdateOnStartup();
+    if (process.env.CATUI_PARENT_SESSIONS) {
+      this.showStatus("Foreground session in the same workspace. Use /quit to return to the previous session.");
+    }
 
     // Start background polling for silent auto-updates (every 30 min, "always" mode only)
     this.selfUpdate.startBackgroundPolling();
@@ -1987,7 +1999,7 @@ export class InteractiveMode {
         this.surfaces.setWidget(key, content, options),
       setFooter: (factory) => this.surfaces.setFooter(factory),
       setHeader: (factory) => this.surfaces.setHeader(factory),
-      setTitle: (title) => this.ui.terminal.setTitle(title),
+      setTitle: (title) => { if (!this.foreground.active) this.ui.terminal.setTitle(title); },
       custom: (factory, options) => this.customOverlay.show(factory, options),
       pasteToEditor: (text) =>
         this.editor.handleInput(`\x1b[200~${text}\x1b[201~`),
@@ -2142,6 +2154,26 @@ export class InteractiveMode {
 
   private setupEditorSubmitHandler(): void {
     this.defaultEditor.onSubmit = async (text: string) => {
+      // Only the local editor can transfer stdin. Do not expose this operation to
+      // extension slash dispatch, remote command execution or model steering.
+      if (this.options.resumeArgs && /^\/parallel(?:\s|$)/.test(text.trim())) {
+        this.editor.setText("");
+        const manager = this.sessionManager;
+        try {
+          await this.foreground.open({
+            manager, cwd: this.session.cwd, resumeArgs: this.options.resumeArgs, ui: this.ui,
+            canLeave: () => !this.isShuttingDown && !this.promptHost.hasActivePrompt() && this.sessionManager === manager,
+            pausePolling: () => this.selfUpdate.stopBackgroundPolling(),
+            resumePolling: () => this.selfUpdate.startBackgroundPolling(),
+          }, text.trim().slice("/parallel".length).trim());
+          this.showStatus("Returned to the previous session.");
+        } catch (error) {
+          this.showError(error instanceof Error ? error.message : String(error));
+        }
+        this.updateTerminalTitle();
+        await this.checkShutdownRequested();
+        return;
+      }
       await this.inputSubmit.handleSubmit(text);
     };
   }
@@ -2237,6 +2269,10 @@ export class InteractiveMode {
 
   private async shutdown(): Promise<void> {
     if (this.isShuttingDown) return;
+    if (this.foreground?.active) {
+      this.shutdownRequested = true;
+      return;
+    }
     this.isShuttingDown = true;
 
     // Stop background auto-update polling
@@ -2270,7 +2306,11 @@ export class InteractiveMode {
     // Print session resume hint before exit
     const sessionId = this.sessionManager.getSessionId();
     const cwd = this.session.cwd;
-    console.log(`\nResume this session with: catui --session ${sessionId} --cwd "${cwd}"`);
+    if (this.sessionManager.isPersisted()) {
+      const quote = (s: string) => /^[a-zA-Z0-9_.\-,/]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'";
+      const args = ["--session", sessionId, "--cwd", cwd, ...(this.options.resumeArgs ?? [])];
+      console.log("\nResume this session with: catui " + args.map(quote).join(" "));
+    }
 
     process.exit(0);
   }
@@ -2362,6 +2402,7 @@ export class InteractiveMode {
   }
 
   private async openExistingFileInExternalEditor(filePath: string): Promise<boolean> {
+    if (this.foreground.active) return false;
     return this.externalEditor.openExistingFileInExternalEditor(filePath);
   }
 

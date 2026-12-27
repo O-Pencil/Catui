@@ -1,6 +1,6 @@
 /**
  * [WHO]: SubAgent types - SubAgentSpec, SubAgentEvent, SubAgentHandle, SubAgentBackend, SubAgentResult
- * [FROM]: Depends on @catui/agent-core, @catui/ai, core/tools
+ * [FROM]: Depends on @catui/agent-core, @catui/ai, core/tools and runtime tool profiles
  * [TO]: Consumed by ./sub-agent-runtime, ./sub-agent-backend, ./index.ts, extensions/builtin/subagent/*, extensions/builtin/team/*
  * [HERE]: core/sub-agent/sub-agent-types.ts - SubAgent type definitions
  * [COVENANT]: Change these types → update P1 architecture diagram
@@ -10,6 +10,7 @@ import type { AgentMessage } from "@catui/agent-core";
 import type { ImageContent, Model } from "@catui/ai/types";
 import type { AgentUsage } from "./agent-input-output.js";
 import type { Tool } from "../tools/index.js";
+import type { ToolPermission } from "../runtime/tool-permission.js";
 
 /** Realtime lifecycle event. Child toolCallId pairs starts with results independently of the parent's invocation. */
 export type SubAgentEvent =
@@ -29,6 +30,8 @@ export interface SubAgentSpec {
   prompt: string;
   /** Tools available to the SubAgent (determined by caller, not guessed by core) */
   tools: Tool[];
+  /** Optional restricted SDK profile for non-interactive child actions. */
+  toolPermission?: Exclude<ToolPermission, "ask">;
   /** Working directory for the SubAgent (can be a worktree) */
   cwd: string;
   /** Agent type label for TUI display (e.g. "Explore", "Plan", "general-purpose") */

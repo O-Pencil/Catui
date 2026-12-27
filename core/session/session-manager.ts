@@ -1,6 +1,6 @@
 /**
- * [WHO]: SessionManager class, session persistence, branching, forking; rollback of failed in-memory appends
- * [FROM]: Depends on agent-core, ai, node:fs, node:crypto, config.ts
+ * [WHO]: SessionManager class, guarded session persistence, branching, forking and append rollback
+ * [FROM]: Depends on agent-core, ai, node:fs, node:crypto, config.ts and session-file.ts
  * [TO]: Consumed by index.ts, main.ts, core/runtime/sdk.ts, core/runtime/agent-session.ts, modes/interactive/interactive-mode.ts, modes/acp/acp-mode.ts, cli/session-picker.ts, modes/interactive/components/session-selector.ts, extensions/optional/export-html/index.ts, extensions/builtin/team/index.ts, extensions/builtin/interview/index.ts, and test files
  * [HERE]: core/session/session-manager.ts - session state persistence to JSONL
  */
@@ -8,19 +8,17 @@ import type { AgentMessage } from "@catui/agent-core";
 import type { ImageContent, Message, TextContent } from "@catui/ai/types";
 import { randomUUID } from "crypto";
 import {
-	appendFileSync,
 	closeSync,
 	createReadStream,
 	existsSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
-	readFileSync,
 	readSync,
 	statSync,
-	writeFileSync,
 } from "fs";
-import { readdir, readFile, stat } from "fs/promises";
+import { readdir, stat } from "fs/promises";
+import { isSessionHeader, readJournal, serializeEntries, SessionWriter } from "./session-file.js";
 import { basename, join, resolve } from "path";
 import { createInterface } from "readline";
 import { getAgentDir as getDefaultAgentDir, getSessionsDir } from "../../config.js";
@@ -168,15 +166,6 @@ export type SessionEntry =
 /** Raw file entry (includes header) */
 export type FileEntry = SessionHeader | SessionEntry;
 
-function isSessionHeader(entry: unknown): entry is SessionHeader {
-	return (
-		typeof entry === "object" &&
-		entry !== null &&
-		(entry as { type?: unknown }).type === "session" &&
-		typeof (entry as { id?: unknown }).id === "string"
-	);
-}
-
 /** Tree node for getTree() - defensive copy of session structure */
 export interface SessionTreeNode {
 	entry: SessionEntry;
@@ -248,6 +237,7 @@ function migrateV1ToV2(entries: FileEntry[]): void {
 		}
 
 		entry.id = generateId(ids);
+		ids.add(entry.id);
 		entry.parentId = prevId;
 		prevId = entry.id;
 
@@ -460,30 +450,8 @@ function getDefaultSessionDir(cwd: string, ctx: AgentDirContext = defaultAgentDi
 
 /** Exported for testing */
 export function loadEntriesFromFile(filePath: string): FileEntry[] {
-	if (!existsSync(filePath)) return [];
-
-	const content = readFileSync(filePath, "utf8");
-	const entries: FileEntry[] = [];
-	const lines = content.trim().split("\n");
-
-	for (const line of lines) {
-		if (!line.trim()) continue;
-		try {
-			const entry = JSON.parse(line) as FileEntry;
-			entries.push(entry);
-		} catch {
-			// Skip malformed lines
-		}
-	}
-
-	// Validate session header
-	if (entries.length === 0) return entries;
-	const header = entries[0];
-	if (!isSessionHeader(header)) {
-		return [];
-	}
-
-	return entries;
+	const snapshot = readJournal(filePath, true);
+	return snapshot.damage ? [] : snapshot.entries;
 }
 
 function isValidSessionFile(filePath: string): boolean {
@@ -774,6 +742,8 @@ export class SessionManager {
 	private cwd: string;
 	private persist: boolean;
 	private flushed: boolean = false;
+	private writer?: SessionWriter;
+	private sessionGuard?: (id: string, header: SessionHeader) => void;
 	private fileEntries: FileEntry[] = [];
 	private byId: Map<string, SessionEntry> = new Map();
 	private labelsById: Map<string, string> = new Map();
@@ -796,50 +766,64 @@ export class SessionManager {
 		}
 	}
 
-	/** Switch to a different session file (used for resume and branching) */
+	/** Check policy before every subsequent session change, including local forks. */
+	setSessionGuard(guard: (id: string, header: SessionHeader) => void): void {
+		this.sessionGuard = guard;
+	}
+
+	/** Release a writer on disposal. A subsequent append still checks its original revision. */
+	releaseSessionFile(): void {
+		this.writer?.release();
+	}
+
+	/** Validate before changing identity. Migrate stored data only on the next deliberate append. */
 	setSessionFile(sessionFile: string): void {
-		this.sessionFile = resolve(sessionFile);
-		if (existsSync(this.sessionFile)) {
-			this.fileEntries = loadEntriesFromFile(this.sessionFile);
+		this.prepareSessionFile(sessionFile)();
+	}
 
-			// If file was empty or corrupted (no valid header), truncate and start fresh
-			// to avoid appending messages without a session header (which breaks the session)
-			if (this.fileEntries.length === 0) {
-				const explicitPath = this.sessionFile;
+	/** Check the target and guard before another owner interrupts an active turn. */
+	prepareSessionFile(sessionFile: string): () => void {
+		const path = resolve(sessionFile);
+		const journal = readJournal(path);
+		const writer = new SessionWriter(path, journal);
+		if (!journal.entries.length) {
+			return () => {
+				writer.assertCurrent();
 				this.newSession();
-				this.sessionFile = explicitPath;
-				this._rewriteFile();
-				this.flushed = true;
-				return;
-			}
-
-			const header = this.fileEntries.find((e) => e.type === "session") as SessionHeader | undefined;
-			this.sessionId = header?.id ?? randomUUID();
-
-			if (migrateToCurrentVersion(this.fileEntries)) {
-				this._rewriteFile();
-			}
-
-			this._buildIndex();
-			this.flushed = true;
-		} else {
-			const explicitPath = this.sessionFile;
-			this.newSession();
-			this.sessionFile = explicitPath; // preserve explicit path from --session flag
+				this.sessionFile = path;
+				this.writer = writer;
+			};
 		}
+		const header = journal.entries[0] as SessionHeader;
+		if ((header.version ?? 1) > CURRENT_SESSION_VERSION) throw new Error("This session requires a newer version of Catui.");
+		this.sessionGuard?.(header.id, header);
+		const migrated = migrateToCurrentVersion(journal.entries);
+		return () => {
+			writer.assertCurrent();
+			this.releaseSessionFile();
+			this.writer = writer;
+			this.sessionFile = path;
+			this.fileEntries = journal.entries;
+			this.sessionId = header.id;
+			this._buildIndex();
+			this.flushed = !migrated;
+		};
 	}
 
 	newSession(options?: NewSessionOptions): string | undefined {
-		this.sessionId = randomUUID();
 		const timestamp = new Date().toISOString();
 		const header: SessionHeader = {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
-			id: this.sessionId,
+			id: randomUUID(),
 			timestamp,
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
 		};
+		this.sessionGuard?.(header.id, header);
+		this.releaseSessionFile();
+		this.writer = undefined;
+		this.sessionId = header.id;
 		this.fileEntries = [header];
 		this.byId.clear();
 		this.labelsById.clear();
@@ -871,12 +855,6 @@ export class SessionManager {
 		}
 	}
 
-	private _rewriteFile(): void {
-		if (!this.persist || !this.sessionFile) return;
-		const content = `${this.fileEntries.map((e) => JSON.stringify(e)).join("\n")}\n`;
-		writeFileSync(this.sessionFile, content);
-	}
-
 	isPersisted(): boolean {
 		return this.persist;
 	}
@@ -904,16 +882,9 @@ export class SessionManager {
 	_persist(entry: SessionEntry): void {
 		if (!this.persist || !this.sessionFile) return;
 
-		if (!this.flushed) {
-			// Flush the whole in-memory session on first write so the latest user turn
-			// survives any UI/session rebuild even before an assistant reply arrives.
-			for (const e of this.fileEntries) {
-				appendFileSync(this.sessionFile, `${JSON.stringify(e)}\n`);
-			}
-			this.flushed = true;
-		} else {
-			appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);
-		}
+		this.writer ??= new SessionWriter(resolve(this.sessionFile));
+		this.writer.write(serializeEntries(this.flushed ? [entry] : this.fileEntries), !this.flushed);
+		this.flushed = true;
 	}
 
 	private _appendEntry(entry: SessionEntry): void {
@@ -1301,8 +1272,10 @@ export class SessionManager {
 			throw new Error(`Entry ${leafId} not found`);
 		}
 
-		// Filter out LabelEntry from path - we'll recreate them from the resolved map
-		const pathWithoutLabels = path.filter((e) => e.type !== "label");
+		// Resolve labels separately. Children of omitted label entries need the nearest retained parent.
+		const pathWithoutLabels = path.filter(e => e.type !== "label").map((entry, index, retained) => ({
+			...entry, parentId: retained[index - 1]?.id ?? null,
+		}));
 
 		const newSessionId = randomUUID();
 		const timestamp = new Date().toISOString();
@@ -1315,9 +1288,10 @@ export class SessionManager {
 			id: newSessionId,
 			timestamp,
 			cwd: this.cwd,
-			parentSession: this.persist ? previousSessionFile : undefined,
+			parentSession: this.persist && previousSessionFile ? resolve(previousSessionFile) : undefined,
 		};
 
+		this.sessionGuard?.(newSessionId, header);
 		// Collect labels for entries in the path
 		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
 		const labelsToWrite: Array<{ targetId: string; label: string }> = [];
@@ -1327,38 +1301,6 @@ export class SessionManager {
 			}
 		}
 
-		if (this.persist) {
-			appendFileSync(newSessionFile, `${JSON.stringify(header)}\n`);
-			for (const entry of pathWithoutLabels) {
-				appendFileSync(newSessionFile, `${JSON.stringify(entry)}\n`);
-			}
-			// Write fresh label entries at the end
-			const lastEntryId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
-			let parentId = lastEntryId;
-			const labelEntries: LabelEntry[] = [];
-			for (const { targetId, label } of labelsToWrite) {
-				const labelEntry: LabelEntry = {
-					type: "label",
-					id: generateId(new Set(pathEntryIds)),
-					parentId,
-					timestamp: new Date().toISOString(),
-					targetId,
-					label,
-				};
-				appendFileSync(newSessionFile, `${JSON.stringify(labelEntry)}\n`);
-				pathEntryIds.add(labelEntry.id);
-				labelEntries.push(labelEntry);
-				parentId = labelEntry.id;
-			}
-			this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
-			this.sessionId = newSessionId;
-			this.sessionFile = newSessionFile;
-			this.flushed = true;
-			this._buildIndex();
-			return newSessionFile;
-		}
-
-		// In-memory mode: replace current session with the path + labels
 		const labelEntries: LabelEntry[] = [];
 		let parentId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
 		for (const { targetId, label } of labelsToWrite) {
@@ -1373,10 +1315,17 @@ export class SessionManager {
 			labelEntries.push(labelEntry);
 			parentId = labelEntry.id;
 		}
-		this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
+		const entries = [header, ...pathWithoutLabels, ...labelEntries];
+		const writer = this.persist ? new SessionWriter(resolve(newSessionFile)) : undefined;
+		writer?.write(serializeEntries(entries), true);
+		this.releaseSessionFile();
+		this.writer = writer;
+		this.sessionFile = this.persist ? newSessionFile : undefined;
+		this.flushed = this.persist;
+		this.fileEntries = entries;
 		this.sessionId = newSessionId;
 		this._buildIndex();
-		return undefined;
+		return this.sessionFile;
 	}
 
 	/**
@@ -1397,13 +1346,10 @@ export class SessionManager {
 	 * @param ctx Optional agent directory context.
 	 */
 	static open(path: string, sessionDir?: string, ctx: AgentDirContext = defaultAgentDirContext()): SessionManager {
-		// Extract cwd from session header if possible, otherwise use process.cwd()
-		const entries = loadEntriesFromFile(path);
-		const header = entries.find((e) => e.type === "session") as SessionHeader | undefined;
-		const cwd = header?.cwd ?? process.cwd();
-		// If no sessionDir provided, derive from file's parent directory
 		const dir = sessionDir ?? resolve(path, "..");
-		return new SessionManager(cwd, dir, path, true, ctx);
+		const manager = new SessionManager(process.cwd(), dir, path, true, ctx);
+		manager.cwd = manager.getHeader()?.cwd ?? process.cwd();
+		return manager;
 	}
 
 	/**
@@ -1435,7 +1381,7 @@ export class SessionManager {
 	 * @param ctx Optional agent directory context.
 	 */
 	static forkFrom(sourcePath: string, targetCwd: string, sessionDir?: string, ctx: AgentDirContext = defaultAgentDirContext()): SessionManager {
-		const sourceEntries = loadEntriesFromFile(sourcePath);
+		const {entries: sourceEntries} = readJournal(sourcePath);
 		if (sourceEntries.length === 0) {
 			throw new Error(`Cannot fork: source session file is empty or invalid: ${sourcePath}`);
 		}
@@ -1445,36 +1391,15 @@ export class SessionManager {
 			throw new Error(`Cannot fork: source session has no header: ${sourcePath}`);
 		}
 
-		const dir = sessionDir ?? getDefaultSessionDir(targetCwd, ctx);
-		if (!existsSync(dir)) {
-			mkdirSync(dir, { recursive: true });
-		}
-
-		// Create new session file with new ID but forked content
-		const newSessionId = randomUUID();
-		const timestamp = new Date().toISOString();
-		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-		const newSessionFile = join(dir, `${fileTimestamp}_${newSessionId}.jsonl`);
-
-		// Write new header pointing to source as parent, with updated cwd
-		const newHeader: SessionHeader = {
-			type: "session",
-			version: CURRENT_SESSION_VERSION,
-			id: newSessionId,
-			timestamp,
-			cwd: targetCwd,
-			parentSession: sourcePath,
-		};
-		appendFileSync(newSessionFile, `${JSON.stringify(newHeader)}\n`);
-
-		// Copy all non-header entries from source
-		for (const entry of sourceEntries) {
-			if (entry.type !== "session") {
-				appendFileSync(newSessionFile, `${JSON.stringify(entry)}\n`);
-			}
-		}
-
-		return new SessionManager(targetCwd, dir, newSessionFile, true, ctx);
+		if ((sourceHeader.version ?? 1) > CURRENT_SESSION_VERSION) throw new Error("This session requires a newer version of Catui.");
+		migrateToCurrentVersion(sourceEntries);
+		const manager = SessionManager.create(targetCwd, sessionDir, ctx);
+		manager.fileEntries = [{ ...manager.getHeader()!, parentSession: resolve(sourcePath) }, ...sourceEntries.slice(1)];
+		manager.writer = new SessionWriter(resolve(manager.sessionFile!));
+		manager.writer.write(serializeEntries(manager.fileEntries), true);
+		manager.flushed = true;
+		manager._buildIndex();
+		return manager;
 	}
 
 	/**

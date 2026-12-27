@@ -5,12 +5,14 @@
 Queue contract: agent-session.ts and extension-core-bindings.ts forward optional text predicates for cancellation, preserving unrelated agent messages and the UI queue mirror.
 Startup contract: interactive persona binding defers MCP initialization to the single background warmup. Ordinary reloads refresh MCP tools.
 
-MCP contract: sdk.ts injects AuthStorage and the agent directory into file-configured MCP, reloading credentials before discovery to observe external logout. AgentSession disposes those servers, never host-owned McpConnection objects passed through customTools.
+MCP contract: sdk.ts injects AuthStorage, tool filters and the agent directory into file-configured MCP, reloading credentials before discovery. AgentSession discards stale discoveries and replaces only the reconnecting server's tools. It disposes configured servers, never host-owned McpConnection objects passed through customTools.
 
 Member List
+session-policy.ts: SessionLimits, restoreLimits, guardSessionLimits, resumeArguments — profile-local execution restrictions on CLI resume and session transitions
+model-routing.ts: resolveRoleModel — explicit agent profile routes used by SDK and extension bindings
 SDK and session wiring: explicit profiles constrain reload, approvals, direct shell and trace persistence. session-queries.ts optionally attributes context usage to tools, project, extension additions and history.
 tool-exposure.ts: ToolExposure, per-request projection of authorized schemas, alias deduplication and search-result activation
-tool-permission.ts: ToolAccess and ToolPermission, explicit profile ceilings for trusted tools, workspace paths and UI approval
+tool-permission.ts: ToolAccess and ToolPermission, explicit profile ceilings for trusted tools, workspace paths and UI approval. Scopes explicit file rules by operation and workspace
 local-model-budget.ts: createLocalModelStream(), bounded session-local deployment refresh before schema projection and server-tokenized fixed-prompt checks for custom OpenAI FreeToken endpoints; replaces setup fallbacks but respects explicit limits, preserves instructions and tools
 context-window-controller.ts: ContextWindowController, queued same-session handoffs, safe persisted checkpoints before model requests; retains tool batches and rejects unsafe or ineffective window changes
 event-bus.ts: EventBus interface, EventBusController, createEventBus(), typed event emission system for extension hooks, key methods: emit(), on() returns unsubscribe function
@@ -26,11 +28,12 @@ session-context.ts: ModelControllerContext, CompactionControllerContext, Session
 model-controller.ts: ModelController, CycleModelError, ModelCycleResult, owns model set/cycle/restore and thinking-level mutations formerly embedded in AgentSession
 compaction-controller.ts: CompactionController — owns manual + auto compaction flows and their abort slots (AS04); reads session via narrow CompactionControllerContext (lifecycle disconnect/reconnect/abort as capabilities); AgentSession remains the facade and loop continuation host
 session-tree-controller.ts: SessionTreeController — owns navigateTree() + branch summarization + the branch-summary abort slot (AS10); reads session via narrow SessionTreeControllerContext; after this slice AgentSession holds no abort slots
-session-lifecycle-controller.ts: SessionLifecycleController — owns new/switch/fork session identity-change choreography (AS08/AS11); reads session through SessionLifecycleControllerContext; reload/tree/teardown remain separate owners
+session-lifecycle-controller.ts: SessionLifecycleController — owns new/switch/fork, resume preflight and reattachment after failed changes via SessionLifecycleControllerContext
 tool-runtime-controller.ts: ToolRuntimeController, ToolRuntimeBuildOptions, ToolRuntimeBuildResult, owns runtime tool source merge, extension-tool context adaptation, active tool resolution, and ToolOrchestrator registry updates; lifecycle interception is composed by sdk.ts policies
-prompt-assembly.ts: buildRuntimeSystemPrompt(), getActiveBaseToolNames(), owns runtime prompt resource assembly and base-tool filtering; NanoSoul is suspended
-default-tools.ts: createDefaultRuntimeTools(), DefaultRuntimeToolsOptions, settings-aware image and write boundary checks, optional Bash approval and system shell selection for explicit permission profiles
-extension-core-bindings.ts: bindExtensionCore(), adapts AgentSession host capabilities into ExtensionRunner action/context APIs, including lazy deterministic replay and isolated Harness Eval; forwards optional requestContextWindow capability
+prompt-assembly.ts: buildRuntimeSystemPrompt(), getActiveBaseToolNames(), owns runtime prompt resource assembly and base-tool filtering; NanoSoul is suspended. Forwards prompt provenance
+default-tools.ts: createDefaultRuntimeTools(), DefaultRuntimeToolsOptions, settings-aware image and write boundary checks, shell task owner, optional Bash approval and system shell selection for explicit permission profiles
+task-supervision.ts: bindTaskSupervision projects owned child and shell handles, output and controls into the session's local task registry
+extension-core-bindings.ts: bindExtensionCore(), adapts AgentSession host capabilities into ExtensionRunner action/context APIs, including lazy deterministic replay and isolated Harness Eval; forwards optional requestContextWindow capability. Resolves per-role models for delegated completions
 slash-command-catalog.ts: buildSessionSlashCommands(), buildExtensionSlashCommands(), shared slash command catalog assembly for runtime and extension views
 export-bridge.ts: exportSessionHtml(), getLastAssistantText(), owns HTML export wiring and last assistant text extraction; Theme remains injected through AgentSessionConfig
 plan-mode-permissions.ts: createPlanModeCanUseTool(), composePlanModeCanUseTool(), SDK-level plan mode tool permission enforcement; explicit planFilePath enables strict single-file writes while omitted paths preserve the legacy markdown profile; consumed by sdk.ts when permissionMode === 'plan'; allows session-local continuity and local_model_read_result without workspace write access
@@ -45,7 +48,7 @@ session-compaction-coordinator.ts: SessionCompactionCoordinator — pending-inpu
 Additional members (runtime-skills-cleanup review):
 session-event-handler.ts: SessionEventHandler, SessionEventContext — synchronous journaling/state commits, ordered background hooks, completion draining, cancellation and latched prompt failures; UI rendering remains immediate.
 session-message-queue.ts: SessionMessageQueue — owns pending steering/follow-up display state, predicate cancellation, and next-turn custom context.
-session-queries.ts: SessionStats, getSessionStats(), getContextUsage(), extractUserMessageText() — pure snapshot queries; facade preserves existing exports.
+session-queries.ts: SessionStats, getSessionStats(), getContextUsage(), extractUserMessageText() — pure snapshot queries; facade preserves existing exports. Includes instruction sources and cost estimates.
 session-run-trace.ts: SessionRunTrace — owns recorder lifetime, last snapshot and persistence path, with unconditional recorder detach.
 extension-resources.ts: discoverExtensionResources() — owns extension resource discovery and source metadata for startup/reload.
 

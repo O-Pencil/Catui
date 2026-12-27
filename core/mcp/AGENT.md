@@ -16,7 +16,8 @@ mcp-schema-inference.ts: SCENARIO_RULES, inferScenariosFromSchema(), renderSchem
 mcp-capabilities-hint.ts: buildMcpCapabilitiesHint(), MCP_CAPABILITIES_CUSTOM_TYPE, renders one-shot MCP capability summary persisted as a CustomMessage by agent-session.warmupMcpTools
 mcp-adapter.ts: createMCPTool(), loadMCPTools(), getMCPToolDisplayName(), toSafeToolName(), converts MCP tool schema to ToolDefinition; emits scenario-aware guidance/description via mcp-server-hints
 index.ts: MCP module barrel exports, re-exports MCPClient, MCP contracts, createMCPTool, loadMCPTools, guidance utilities
-mcp-manager.ts: MCPManager class, MCP server lifecycle and tool integration, manages client connections and tool registration
+mcp-manager.ts: MCPManager, bounded service startup, per-server readiness, local reconnect, lazy discovery and task recovery
+task-journal.ts: McpTaskJournal, scoped task references, active checks and explicit result recovery under the same credentials and tool policy
 
 Rule: Members complete, one item per line, parent links valid, precise terms first
 

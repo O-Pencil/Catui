@@ -109,6 +109,21 @@ require manual inspection. Catui keeps the isolated workspace on conflict.
 
 `/subagent:stop` stops an active worker or detaches pending work for manual
 recovery. Note the workspace path in the report before starting another task.
-Automatic application requires the original live preview. After detaching or
-restarting, use the saved report and any retained temporary files for manual
-recovery. Temporary directories can expire, so save important work promptly.
+
+## Reopen a pending Git patch
+
+When a successful isolated run in a persistent session has a Git preview,
+Catui stores the task ID, file lists, checkout identities and content hashes
+in the agent's private `pending-work` directory. Keep this directory private.
+After restarting in the same checkout and session, open `/tasks`, select the
+retained worktree and choose **Resume**. This verifies the old patch, Git
+registration, isolated changes and any previously applied files. It creates
+a fresh three-way preview for the remaining files. It does not rerun the
+worker or apply changes.
+
+Read the full new patch, then use `/subagent:apply [path]` and confirm locally.
+Each partial apply updates the receipt. The final apply or explicit detach
+clears it. A worker interrupted before a completed preview, a temporary
+snapshot, a missing or changed worktree, or an invalid receipt requires
+manual recovery from the report and remaining files. Temporary directories
+can expire, so save important work promptly.

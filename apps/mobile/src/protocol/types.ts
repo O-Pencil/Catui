@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides RpcCommand, RpcResponse, RpcServerMessage, RpcSessionState, RpcExtensionUIRequest, isTranscriptMessage() and related wire types
+ * [WHO]: Mobile RPC wire types including remote input receipts and pending dialog recovery
  * [FROM]: Depends on nothing (structural mirror of modes/rpc/rpc-types.ts + rpc-command-handler.ts RpcServerMessage; no repo-source imports)
  * [TO]: Consumed by src/protocol/client.ts, src/state/session-store.ts, src/state/wiring.ts, src/views/*
  * [HERE]: apps/mobile/src/protocol/types.ts - wire-level protocol types for the Catui remote WebSocket connection; server types are canonical, this mirror exists because importing repo source types would transitively pull the whole repository type graph into an app with its own lockfile. Only JSON shapes that cross the wire are mirrored; server-internal types stay loosely typed.
@@ -97,10 +97,25 @@ export interface ModelInfo {
 
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
+export type RpcInputKey = { epoch: string; inputId: string };
+export type RpcInputStatus = "pending" | "accepted" | "failed";
+export type RpcDialog = Extract<RpcExtensionUIRequest, { method: "select" | "confirm" | "input" | "editor" | "openExternalEditor" }>;
+export interface RpcRecoverySnapshot {
+	epoch: string;
+	revision: number;
+	dialogs: RpcDialog[];
+	receipts: Array<{ inputId: string; status: RpcInputStatus }>;
+}
+
+export type RpcRecoveryEvent =
+	| { type: "extension_ui_closed"; id: string; reason: "answered" | "expired" | "cancelled" }
+	| { type: "remote_session_changed"; sessionId: string }
+	| { type: "remote_input_settled"; inputId: string; epoch: string; status: "accepted" | "failed" };
+
 export type RpcCommand =
-	| { id?: string; type: "prompt"; message: string; images?: ImageContent[]; streamingBehavior?: "steer" | "followUp" }
-	| { id?: string; type: "steer"; message: string; images?: ImageContent[] }
-	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[] }
+	| { id?: string; type: "prompt"; message: string; images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; input?: RpcInputKey }
+	| { id?: string; type: "steer"; message: string; images?: ImageContent[]; input?: RpcInputKey }
+	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[]; input?: RpcInputKey }
 	| { id?: string; type: "abort" }
 	| { id?: string; type: "new_session"; parentSession?: string }
 	| { id?: string; type: "get_state" }
@@ -153,6 +168,7 @@ export interface RpcSlashCommand {
 // ============================================================================
 
 export interface RpcSessionState {
+	recovery?: RpcRecoverySnapshot;
 	model?: ModelInfo;
 	thinkingLevel: ThinkingLevel;
 	agentLoopFramework: string;
@@ -242,6 +258,7 @@ export type AgentEvent =
 /** Every message the remote server pushes over the WebSocket. */
 export type RpcServerMessage =
 	| RpcResponse
+	| RpcRecoveryEvent
 	| RpcExtensionUIRequest
 	| AgentEvent
 	| { type: "extension_error"; extensionPath: string; event: string; error: string };

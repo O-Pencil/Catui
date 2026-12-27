@@ -52,11 +52,16 @@ ${chalk.bold("Options:")}
   --continue, -c                 Continue previous session
   --resume, -r                   Select a session to resume
   --session <path>               Use specific session file
+  --recover-session <src> <dest> Copy the valid prefix to a new .jsonl file offline and exit
   --session-dir <dir>            Directory for session storage and lookup
   --no-session                   Don't save session (ephemeral)
   --models <patterns>            Comma-separated model patterns for Ctrl+P cycling
                                  Supports globs (anthropic/*, *sonnet*) and fuzzy matching
   --permission <profile>         Limit execution to read-only, workspace-write, or ask
+  --reset-session-policy         Explicitly replace restrictions for --session with this invocation's limits
+  --memory <mode>                Long-term memory: auto (default), read-only or off
+  --memory-scope <scope>         Store memory per agent (default) or project
+  --mcp-startup <mode>           Choose eager or lazy MCP discovery and connection
   --tool-loading <mode>          Choose eager (default), auto, or deferred tool schemas
   --no-tools                     Start with no base tools. Extensions may still provide tools
   --tools <tools>                Select base tools only. Use --permission to limit execution

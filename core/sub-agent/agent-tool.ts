@@ -1,5 +1,5 @@
 /**
- * [WHO]: createAgentTool, createTaskToolAlias — the "Agent" / "Task" tool for LLM invocation
+ * [WHO]: createAgentTool, createTaskToolAlias — the "Agent" / "Task" tool with scoped names and optional role defaults
  * [FROM]: Depends on @catui/agent-core ( @sinclair/typebox, ./agent-definition, ./agent-input-output, ./agent-registry, ./agent-tool-filter, ./sub-agent-backend
  * [TO]: Consumed by core/tools/index.ts ( tool registration ), core/runtime/agent-session.ts
  * [HERE]: core/sub-agent/agent-tool.ts - The Agent tool implementation per CC §VI (full spawn flow)
@@ -95,6 +95,7 @@ const agentSchema = Type.Object({
     description: "Set to true to run this agent in the background. You will be notified when it completes.",
   })),
   name: Type.Optional(Type.String({
+    minLength: 1, maxLength: 64,
     description: "Name for the spawned agent. Makes it addressable via SendMessage({to: name}) while running.",
   })),
   mode: Type.Optional(Type.Union([
@@ -127,6 +128,8 @@ export interface AgentToolConfig {
   parentPermissionMode: AgentPermissionMode;
   /** The parent session's model */
   parentModel?: Model<any>;
+  /** Opt-in fallback for built-ins with no explicit model selection. */
+  modelForRole?: (role: "planning" | "coding") => Model<any> | undefined;
   /** Agent definition registry (for looking up agent types) */
   registry?: AgentDefinitionRegistry;
   /** Worktree manager (for isolation mode) */
@@ -165,13 +168,6 @@ export function createAgentTool(config: AgentToolConfig): AgentTool<typeof agent
   const backend = config.backend ?? new InProcessSubAgentBackend(config.createSession);
   const modelRegistry = config.modelRegistry ?? config.parentSession.modelRegistry;
 
-  // Wire up name registry persistence path (CC §XIV, §18.6)
-  // Lazy: only set if not already configured (avoids re-reading on every tool creation)
-  const sessionCwd = config.parentSession.cwd;
-  if (sessionCwd && !registry.getPersistencePath?.()) {
-    registry.setPersistencePath(sessionCwd + "/.catui/agent-registry.json");
-  }
-
   return {
     name: AGENT_TOOL_NAME,
     label: "Agent",
@@ -183,6 +179,8 @@ export function createAgentTool(config: AgentToolConfig): AgentTool<typeof agent
 
     execute: async (toolCallId: string, input: AgentToolInput, signal?: AbortSignal) => {
       const args = input as unknown as AgentInput;
+      signal?.throwIfAborted();
+      if (args.name && backend.live.find(args.name)) throw new Error(`Agent '${args.name}' is already running in this session`);
 
       // === Step 3: Parameter preprocessing ===
       // CC: if Ay6() is true (restrictions), ignore model parameter
@@ -238,10 +236,13 @@ export function createAgentTool(config: AgentToolConfig): AgentTool<typeof agent
       }
 
       // === Step 7: Model resolution ===
-      // Priority: user override > agent def model > parent model
+      // Explicit user and definition choices take priority over role defaults.
+      const role = agentDef.source === "built-in" && !effectiveModelOverride && (!agentDef.model || agentDef.model === "inherit")
+        ? agentDef.agentType === "Plan" ? "planning" : agentDef.agentType === "general-purpose" ? "coding" : undefined
+        : undefined;
       const resolvedModel = resolveModelForAgent(
         agentDef.model,
-        config.parentModel,
+        (role && config.modelForRole?.(role)) ?? config.parentModel,
         effectiveModelOverride,
         modelRegistry,
       );
@@ -393,7 +394,6 @@ export function createAgentTool(config: AgentToolConfig): AgentTool<typeof agent
           childPermissionMode,
           resolvedModel,
           worktreeResult,
-          registry,
           config,
           backend,
           toolCallId,
@@ -416,11 +416,11 @@ export function createAgentTool(config: AgentToolConfig): AgentTool<typeof agent
           childPermissionMode,
           resolvedModel,
           worktreeResult,
-          registry,
           config,
           backend,
           config.autoBackgroundMs ?? AUTO_BACKGROUND_THRESHOLD_MS,
           toolCallId,
+          signal,
         );
 
         // Format the result for the parent LLM
@@ -470,15 +470,17 @@ async function executeSync(
   permissionMode: AgentPermissionMode,
   model: Model<any> | undefined,
   worktreeResult: WorktreeSpawnResult | undefined,
-  registry: AgentDefinitionRegistry,
   config: AgentToolConfig,
   backend: InProcessSubAgentBackend,
   autoBackgroundMs: number,
   parentToolCallId?: string,
+  parentSignal?: AbortSignal,
 ): Promise<AgentOutputCompleted | AgentOutputAsync> {
   const abortController = new AbortController();
+  const stop = () => abortController.abort();
+  parentSignal?.throwIfAborted();
+  parentSignal?.addEventListener("abort", stop, { once: true });
   let autoBackgroundTimeout: ReturnType<typeof setTimeout> | undefined;
-  let convertedToBackground = false;
 
   try {
     // Create sub-agent session (CC §8.1)
@@ -500,12 +502,7 @@ async function executeSync(
       },
     };
 
-    const handle = await backend.spawn(spec);
-
-    // Register name if provided (CC §6.2 step 14)
-    if (args.name) {
-      registry.registerAgentName(args.name, agentId);
-    }
+    const handle = await backend.spawn({ ...spec, agentName: args.name });
 
     // === Auto-background race (CC §13.2) ===
     // Race between sub-agent completion and the auto-background timeout.
@@ -521,23 +518,14 @@ async function executeSync(
       ]);
 
       if (raceResult.tag === "timeout") {
-        // Auto-background conversion (CC §13.2)
-        convertedToBackground = true;
-
         // Don't terminate the sub-agent — let it continue running in background.
         // Set up completion handler to write output file when it finishes.
         handle.result().then(async (result) => {
           const bgOutput = buildCompletedOutput(result, agentId, metadata);
           const bgTruncated = truncateResult(bgOutput, MAX_RESULT_SIZE_CHARS);
           emitAgentCompletedForMetadata(bgTruncated, metadata);
-          if (args.name) {
-            registry.unregisterAgentName(args.name);
-          }
           await writeAgentOutputCompleted(agentId, cwd, bgTruncated);
         }).catch(async (error) => {
-          if (args.name) {
-            registry.unregisterAgentName(args.name);
-          }
           await writeAgentOutputFile(agentId, cwd, JSON.stringify({
             agentId,
             agentType: metadata.agentType,
@@ -603,12 +591,9 @@ async function executeSync(
     // === Step 17: Return result ===
     return truncatedOutput;
   } finally {
+    parentSignal?.removeEventListener("abort", stop);
     if (autoBackgroundTimeout) {
       clearTimeout(autoBackgroundTimeout);
-    }
-    // Clean up name registration (skip if converted to background — handled in .then())
-    if (args.name && !convertedToBackground) {
-      registry.unregisterAgentName(args.name);
     }
   }
 }
@@ -625,17 +610,11 @@ async function executeAsync(
   permissionMode: AgentPermissionMode,
   model: Model<any> | undefined,
   worktreeResult: WorktreeSpawnResult | undefined,
-  registry: AgentDefinitionRegistry,
   config: AgentToolConfig,
   backend: InProcessSubAgentBackend,
   parentToolCallId?: string,
 ): Promise<AgentOutputAsync> {
   const abortController = new AbortController();
-
-  // Register name if provided (CC §6.2 step 14)
-  if (args.name) {
-    registry.registerAgentName(args.name, agentId);
-  }
 
   // Launch async execution (CC §6.2 step 14: OU + LS8)
   // Fire-and-forget: spawn the agent, don't await completion
@@ -664,8 +643,8 @@ async function executeAsync(
     },
   };
 
-  // Fire-and-forget: spawn the agent, don't await
-  backend.spawn(spec).catch(async (error) => {
+  // Wait for registration, never for the background turn to finish.
+  await backend.spawn({ ...spec, agentName: args.name }).catch(async (error) => {
     // Write error to output file
     await writeAgentOutputFile(agentId, cwd, JSON.stringify({
       agentId,
@@ -686,6 +665,7 @@ async function executeAsync(
       status: "completed",
       prompt: args.prompt,
     }));
+    throw error;
   });
 
   // Check if parent has Read/Bash tools (for canReadOutputFile)

@@ -237,6 +237,8 @@ The complete file-level member list for defaults lives in `extensions/builtin/AG
 
 `team-orchestrator.ts`: Leader planning, mention parsing, utterance formatting, and handoff execution
 
+`workflow-template.ts`: Local /workflow templates with checked dependencies, role models, spend limits by assignment count and time, and confirmed team launch
+
 `team-parser.ts`: Team command parsing
 
 `team-types.ts`: Team-specific types

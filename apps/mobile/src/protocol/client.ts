@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides RemoteClient, remoteClient singleton, ConnectionStatus
+ * [WHO]: Provides RemoteClient with socket generation guards, remoteClient singleton, ConnectionStatus
  * [FROM]: Depends on src/protocol/types (type-only), global WebSocket
  * [TO]: Consumed by src/state/wiring.ts, src/state/session-store.ts (status via wiring)
  * [HERE]: apps/mobile/src/protocol/client.ts - WebSocket transport for the Catui RPC protocol: one JSON object per text frame (commands up, responses/events down), id correlation, multi-endpoint fallback rotation (initial pairing), exponential backoff reconnect (1s -> 30s), status transitions for store resync
@@ -53,6 +53,7 @@ export class RemoteClient {
 	 * later drops reconnect to the endpoint that worked.
 	 */
 	connect(endpoints: string[], token: string): void {
+		if (this.ws || this.endpoints.length) this.disconnect();
 		this.endpoints = endpoints.filter(Boolean);
 		this.endpointIndex = 0;
 		this.everOpened = false;
@@ -65,6 +66,8 @@ export class RemoteClient {
 	disconnect(): void {
 		this.manualClose = true;
 		this.clearReconnectTimer();
+		this.endpoints = [];
+		this.token = "";
 		for (const entry of this.pending.values()) {
 			entry.reject(new Error("Disconnected"));
 		}
@@ -112,6 +115,7 @@ export class RemoteClient {
 		this.ws = ws;
 
 		ws.onopen = () => {
+			if (this.ws !== ws) return;
 			this.attempts = 0;
 			this.everOpened = true;
 			// Remember the endpoint that worked: move it to the front for reconnects.
@@ -124,6 +128,7 @@ export class RemoteClient {
 		};
 
 		ws.onmessage = (event) => {
+			if (this.ws !== ws) return;
 			let message: RpcServerMessage;
 			try {
 				message = JSON.parse(event.data as string);
@@ -143,6 +148,7 @@ export class RemoteClient {
 		};
 
 		ws.onclose = () => {
+			if (this.ws !== ws) return;
 			for (const entry of this.pending.values()) {
 				entry.reject(new Error("Connection closed"));
 			}

@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides InputSubmitController + InputSubmitContext — editor submit pipeline orchestration
+ * [WHO]: Provides InputSubmitController and InputSubmitContext, attachment metadata and multimodal submit routing
  * [FROM]: Depends on @catui/ai content types, AgentSession prompt options, image pipeline attachment type
  * [TO]: Consumed by modes/interactive/interactive-mode.ts as the default editor onSubmit handler
  * [HERE]: modes/interactive/controllers/input-submit-controller.ts — P5 input-submit slice (UI06, rewrite)
@@ -14,6 +14,7 @@ import * as path from "node:path";
 import type { ImageContent, Model, TextContent } from "@catui/ai/types";
 import type { PromptOptions } from "../../../core/runtime/agent-session.js";
 import type { Attachment } from "./image-pipeline-controller.js";
+import type { PreparedFileImage } from "../../utils/image-resize.js";
 import { extractAtMentionedFiles, buildAtMentionContext } from "../at-mentions.js";
 
 type AnyModel = Model<any>;
@@ -50,7 +51,7 @@ export interface InputSubmitImagePort {
     images: ImageContent[];
   }>;
   takePendingAttachments(): Attachment[];
-  processAttachmentFiles(attachments: Attachment[]): Promise<ImageContent[]>;
+  processAttachmentFiles(attachments: Attachment[]): Promise<PreparedFileImage[]>;
   cleanupClipboardImages(): void;
 }
 
@@ -161,6 +162,26 @@ export class InputSubmitController {
     await this.handleIdleSubmit(text);
   }
 
+  private async preparePrompt(text: string) {
+    const pending = this.ctx.image.takePendingAttachments();
+    const { text: processedText, images } = await this.ctx.image.extractImagesFromText(text);
+    const { text: finalText, mentions } = extractAtMentionedFiles(processedText, this.ctx.session.getCwd());
+    const prefix = [buildAtMentionContext(mentions)];
+    const model = this.ctx.session.getModel();
+    if ((images.length || pending.length) && model && !model.input.includes("image")) {
+      this.ctx.render.showWarning(
+        `Model "${model.name}" does not support image input. Images have been removed from this message.${this.imageSupportSuggestion(model, true)}`,
+      );
+      images.length = 0;
+    } else if (pending.length) {
+      for (const { image, label, dimensions } of await this.ctx.image.processAttachmentFiles(pending)) {
+        images.push(image);
+        prefix.push(`[Image ${images.length}: "${label}"] ${dimensions}`);
+      }
+    }
+    return { finalText, promptText: [...prefix.filter(Boolean), finalText].join("\n\n"), images };
+  }
+
   private async handleStreamingSubmit(text: string): Promise<void> {
     this.ctx.editor.addToHistory(text);
     this.ctx.editor.setText("");
@@ -171,51 +192,10 @@ export class InputSubmitController {
     this.ctx.render.addOptimisticUserMessage(text, displayContent);
     this.ctx.render.requestRender();
 
-    const steerResult = await this.ctx.image.extractImagesFromText(text);
-    const steerImages = steerResult.images;
-    let steerAttachmentPaths: string[] = [];
-    const steerPendingAttachments = this.ctx.image.takePendingAttachments();
-    if (steerPendingAttachments.length > 0) {
-      steerAttachmentPaths = steerPendingAttachments.map((a) => a.path);
-    }
-
-    const steerModel = this.ctx.session.getModel();
-    if (
-      (steerImages.length > 0 || steerAttachmentPaths.length > 0) &&
-      steerModel &&
-      !steerModel.input.includes("image")
-    ) {
-      steerImages.length = 0;
-      steerAttachmentPaths = [];
-      this.ctx.render.showStatus(
-        `Images dropped: ${steerModel.name} does not support images.${this.imageSupportSuggestion(steerModel, false)}`,
-      );
-      this.ctx.render.requestRender();
-    }
-
-    let steerPromptText = steerResult.text;
-
-    // Extract @-mentioned file references (CC §XI)
-    const cwd = this.ctx.session.getCwd();
-    const atMentionResult = extractAtMentionedFiles(steerPromptText, cwd);
-    steerPromptText = atMentionResult.text;
-    const atMentionContext = buildAtMentionContext(atMentionResult.mentions);
-
-    if (steerAttachmentPaths.length > 0) {
-      const refs = steerAttachmentPaths
-        .map((p) => `@${path.relative(cwd, p).replace(/\\/g, "/")}`)
-        .join(" ");
-      steerPromptText = refs + "  " + steerPromptText;
-    }
-
-    // Prepend @-mention file context to the steer prompt (CC §XI)
-    if (atMentionContext) {
-      steerPromptText = atMentionContext + "\n\n" + steerPromptText;
-    }
-
-    await this.ctx.session.promptAfterRender(steerPromptText, {
+    const { promptText, images } = await this.preparePrompt(text);
+    await this.ctx.session.promptAfterRender(promptText, {
       streamingBehavior: "steer",
-      images: steerImages.length > 0 ? steerImages : undefined,
+      images: images.length > 0 ? images : undefined,
     });
     this.ctx.render.updatePendingMessagesDisplay();
     this.ctx.render.requestRender();
@@ -228,31 +208,7 @@ export class InputSubmitController {
     this.ctx.editor.addToHistory(text);
     this.ctx.editor.setText("");
 
-    const { text: processedText, images } =
-      await this.ctx.image.extractImagesFromText(text);
-
-    // Extract @-mentioned file references (CC §XI)
-    const cwd = this.ctx.session.getCwd();
-    const atMentionResult = extractAtMentionedFiles(processedText, cwd);
-    let finalText = atMentionResult.text;
-    const atMentionContext = buildAtMentionContext(atMentionResult.mentions);
-
-    const pendingAttachments = this.ctx.image.takePendingAttachments();
-    if (pendingAttachments.length > 0) {
-      const inlineImages =
-        await this.ctx.image.processAttachmentFiles(pendingAttachments);
-      images.push(...inlineImages);
-    }
-
-    if (images.length > 0) {
-      const currentModel = this.ctx.session.getModel();
-      if (currentModel && !currentModel.input.includes("image")) {
-        this.ctx.render.showWarning(
-          `Model "${currentModel.name}" does not support image input. Images have been removed from this message.${this.imageSupportSuggestion(currentModel, true)}`,
-        );
-        images.length = 0;
-      }
-    }
+    const { finalText, promptText, images } = await this.preparePrompt(text);
 
     // Show the user's input in the chat immediately (optimistic echo).
     const isExtensionCmd = this.ctx.commands.isExtensionCommand(finalText);
@@ -270,14 +226,9 @@ export class InputSubmitController {
       dbg("handleIdleSubmit → skipping optimistic message for extension command");
     }
 
-    // Prepend @-mention file context to the prompt (CC §XI)
-    const promptText = atMentionContext
-      ? atMentionContext + "\n\n" + finalText
-      : finalText;
-
-    // If the main interactive loop is waiting for input (getUserInput),
-    // hand off the model-facing prompt — the loop will call session.prompt() directly.
-    if (this.ctx.editor.handleExternalInput(promptText)) {
+    // The main loop callback carries only text. Send multimodal prompts through the
+    // render-aware session path so their original image bytes reach the model.
+    if (images.length === 0 && this.ctx.editor.handleExternalInput(promptText)) {
       dbg("handleIdleSubmit → handed off to main loop via handleExternalInput");
       return;
     }

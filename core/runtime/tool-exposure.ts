@@ -34,7 +34,7 @@ export class ToolExposure implements AgentToolPolicy {
   }
 
   readonly afterTool: NonNullable<AgentToolPolicy["afterTool"]> = event => {
-    if (event.isError || event.toolName !== "ToolSearch") return;
+    if (event.isError || (event.toolName !== "ToolSearch" && event.toolName !== "mcp_connect")) return;
     const matches = (event.result.details as { matches?: unknown } | undefined)?.matches;
     if (!Array.isArray(matches)) return;
     for (const name of matches) {
@@ -52,7 +52,7 @@ export class ToolExposure implements AgentToolPolicy {
     const budget = Math.min(49152, window * 0.6);
     const defer = unique.some(t => t.name === "ToolSearch") &&
       (this.mode === "deferred" || (this.mode === "auto" && size > budget));
-    const loaded = (tool: Tool) => primary.has(tool.name) || this.selected.has(tool.name) ||
+    const loaded = (tool: Tool) => primary.has(tool.name) || tool.name === "mcp_connect" || this.selected.has(tool.name) ||
       (hasAlias && tool.name === "Agent" && this.selected.has("Task"));
     const visible = defer ? unique.filter(loaded) : unique;
     const hidden = defer ? unique.filter(t => !loaded(t)) : [];

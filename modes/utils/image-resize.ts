@@ -1,10 +1,11 @@
 /**
- * [WHO]: ImageResizeOptions, ResizedImage, resizeImage(), formatDimensionNote()
- * [FROM]: Depends on ai, utils/photon
- * [TO]: Consumed by core/tools/read.ts, cli/file-processor.ts, modes/interactive/interactive-mode.ts
+ * [WHO]: ImageResizeOptions, ResizedImage, PreparedFileImage, resizeImage(), formatDimensionNote(), prepareFileImage()
+ * [FROM]: Depends on ai, tui image header parsing, node:path, utils/photon
+ * [TO]: Consumed by core/tools/read.ts, cli/file-processor.ts and the interactive image pipeline
  * [HERE]: modes/utils/image-resize.ts - image resizing for terminal display
  */
 import type { ImageContent } from "@catui/ai/types";
+import { basename, isAbsolute, relative, sep } from "node:path";
 import { loadPhoton } from "../../utils/photon.js";
 
 export interface ImageResizeOptions {
@@ -106,11 +107,11 @@ export async function resizeImage(img: ImageContent, options?: ImageResizeOption
 		let targetHeight = originalHeight;
 
 		if (targetWidth > opts.maxWidth) {
-			targetHeight = Math.round((targetHeight * opts.maxWidth) / targetWidth);
+			targetHeight = Math.max(1, Math.round((targetHeight * opts.maxWidth) / targetWidth));
 			targetWidth = opts.maxWidth;
 		}
 		if (targetHeight > opts.maxHeight) {
-			targetWidth = Math.round((targetWidth * opts.maxHeight) / targetHeight);
+			targetWidth = Math.max(1, Math.round((targetWidth * opts.maxHeight) / targetHeight));
 			targetHeight = opts.maxHeight;
 		}
 
@@ -177,12 +178,13 @@ export async function resizeImage(img: ImageContent, options?: ImageResizeOption
 
 		// Still too large - reduce dimensions progressively
 		for (const scale of scaleSteps) {
-			finalWidth = Math.round(targetWidth * scale);
-			finalHeight = Math.round(targetHeight * scale);
-
-			if (finalWidth < 100 || finalHeight < 100) {
+			const width = Math.round(targetWidth * scale);
+			const height = Math.round(targetHeight * scale);
+			if (width < 100 || height < 100) {
 				break;
 			}
+			finalWidth = width;
+			finalHeight = height;
 
 			for (const quality of qualitySteps) {
 				best = tryBothFormats(finalWidth, finalHeight, quality);
@@ -240,4 +242,36 @@ export function formatDimensionNote(result: ResizedImage): string | undefined {
 
 	const scale = result.originalWidth / result.width;
 	return `[Image: original ${result.originalWidth}x${result.originalHeight}, displayed at ${result.width}x${result.height}. Multiply coordinates by ${scale.toFixed(2)} to map to original image.]`;
+}
+
+export interface PreparedFileImage {
+	image: ImageContent;
+	label: string;
+	dimensions: string;
+}
+
+/** Keep metadata paired with the exact bytes returned, including when resizing is disabled. */
+export async function prepareFileImage(
+	input: ImageContent, absolutePath: string, cwd: string, autoResize: boolean,
+): Promise<PreparedFileImage> {
+	const local = relative(cwd, absolutePath);
+	const name = isAbsolute(local) || local === ".." || local.startsWith(".." + sep)
+		? basename(absolutePath) : local.split(sep).join("/");
+	// Keep a filename on one line and safe inside a quoted attachment attribute.
+	const label = name.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069"<>&]/g,
+		ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
+	const result = autoResize ? await resizeImage(input) : undefined;
+	const image: ImageContent = result
+		? { type: "image", data: result.data, mimeType: result.mimeType } : input;
+	let width = result?.width;
+	let height = result?.height;
+	if (!width || !height) {
+		const { getImageDimensions } = await import("@catui/tui");
+		const size = getImageDimensions(image.data, image.mimeType);
+		width = size?.widthPx;
+		height = size?.heightPx;
+	}
+	const dimensions = result?.wasResized ? formatDimensionNote(result)! :
+		width && height ? `[Image: original ${width}x${height}]` : "[Image dimensions unavailable]";
+	return { image, label, dimensions };
 }

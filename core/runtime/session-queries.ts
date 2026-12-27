@@ -5,6 +5,7 @@
  * [HERE]: core/runtime/session-queries.ts - pure snapshot queries
  */
 import type { AgentMessage } from "@catui/agent-core";
+import { dirname } from "node:path";
 import type { AssistantMessage, Model } from "@catui/ai/types";
 import type { ContextUsage } from "../extensions-host/index.js";
 import { getLatestCompactionEntry, type SessionEntry } from "../session/session-manager.js";
@@ -81,7 +82,10 @@ export function getSessionStats(messages: AgentMessage[], sessionFile: string | 
 
 interface RequestBudget {
   systemPrompt: string;
-  project: readonly { path: string; content: string }[];
+  project: readonly { path: string; content: string; persona?: boolean }[];
+  shadowed?: readonly { path: string; winner: string }[];
+  cwd?: string;
+  agentDir?: string;
   additions?: ReadonlyMap<string, number>;
   schemas: { visible: readonly unknown[]; deferred: number; toolTokens: number; hint: string };
 }
@@ -127,8 +131,18 @@ export function getContextUsage(messages: AgentMessage[], model: Model<any> | un
   if (input) {
     const { schemas, systemPrompt, project } = input;
     const fixed = Math.ceil(Buffer.byteLength(systemPrompt + schemas.hint) / 4);
-    const projectBytes = project.reduce((sum, file) =>
-      sum + (systemPrompt.includes(`## ${file.path}\n\n`) ? Buffer.byteLength(file.content) : 0), 0);
+    let projectBytes = 0;
+    const sources = project.map(file => {
+      const included = systemPrompt.includes(file.persona ? file.content : `## ${file.path}\n\n${file.content}`);
+      const scope = file.persona ? "persona" : dirname(file.path) === input.agentDir ? "profile" :
+        dirname(file.path) === input.cwd ? "project" : "inherited";
+      const bytes = included ? Buffer.byteLength(file.content) : 0;
+      if (!file.persona) projectBytes += bytes;
+      return { path: file.path, scope, tokens: Math.ceil(bytes / 4), skipped: included ? undefined : "replaced" };
+    });
+    for (const row of input.shadowed ?? []) {
+      sources.push({ path: row.path, scope: "rule", tokens: 0, skipped: "shadowed by " + row.winner });
+    }
     const projectTokens = Math.min(fixed, Math.ceil(projectBytes / 4));
     let system = fixed - projectTokens;
     const extensions: Record<string, number> = Object.create(null);
@@ -143,7 +157,7 @@ export function getContextUsage(messages: AgentMessage[], model: Model<any> | un
     const tokens = estimate.tokens + (measured ? 0 : fixed + schemas.toolTokens);
     const output = Math.min(32000, model.maxTokens, contextWindow);
     return { tokens, contextWindow, percent: 100 * tokens / contextWindow, budget: {
-      system, project: projectTokens, extensions, tools: schemas.toolTokens,
+      system, project: projectTokens, sources, extensions, tools: schemas.toolTokens,
       visible: schemas.visible.length, deferred: schemas.deferred,
       history: Math.max(0, tokens - fixed - schemas.toolTokens),
       output, available: Math.max(0, contextWindow - tokens - output), measured,

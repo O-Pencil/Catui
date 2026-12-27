@@ -1,6 +1,6 @@
 /**
- * [WHO]: SessionSelectorComponent
- * [FROM]: Depends on node:child_process, node:fs, node:fs/promises, node:os, ../../../core/platform/keybindings.js
+ * [WHO]: SessionSelectorComponent, local listings and full-text history lookup
+ * [FROM]: Depends on node:child_process, node:fs, node:fs/promises, node:os, session-file leases, keybindings and SessionHistorySearch
  * [TO]: Consumed by modes/interactive/components/index.ts
  * [HERE]: modes/interactive/components/session-selector.ts -
  */
@@ -22,11 +22,13 @@ import {
 	visibleWidth,
 } from "@catui/tui";
 import { KeybindingsManager } from "../../../core/platform/keybindings.js";
+import { diskRevision, SessionWriter } from "../../../core/session/session-file.js";
 import type { SessionInfo, SessionListProgress } from "../../../core/session/session-manager.js";
 import { theme } from "../theme/theme.js";
 import { DynamicBorder } from "./dynamic-border.js";
 import { appKey, appKeyHint, keyHint } from "./keybinding-hints.js";
 import { filterAndSortSessions, hasSessionName, type NameFilter, type SortMode } from "./session-selector-search.js";
+import { SessionHistorySearch } from "./session-history-search.js";
 
 type SessionScope = "current" | "all";
 
@@ -176,7 +178,7 @@ class SessionSelectorHeader implements Component {
 		} else {
 			const pathState = this.showPath ? "(on)" : "(off)";
 			const sep = theme.fg("muted", " · ");
-			const hint1 = keyHint("tab", "scope") + sep + theme.fg("muted", 're:<pattern> regex · "phrase" exact');
+			const hint1 = keyHint("tab", "scope") + sep + theme.fg("muted", 'Ctrl+F full text · re:<pattern> regex · "phrase" exact');
 			const hint2Parts = [
 				keyHint("toggleSessionSort", "sort"),
 				appKeyHint(this.keybindings, "toggleSessionNamedFilter", "named"),
@@ -282,6 +284,8 @@ class SessionList implements Component, Focusable {
 	private filteredSessions: FlatSessionNode[] = [];
 	private selectedIndex: number = 0;
 	private searchInput: Input;
+	private history?: SessionHistorySearch;
+	public requestRender: () => void = () => {};
 	private showCwd = false;
 	private sortMode: SortMode = "threaded";
 	private nameFilter: NameFilter = "all";
@@ -297,7 +301,8 @@ class SessionList implements Component, Focusable {
 	public onToggleNameFilter?: () => void;
 	public onTogglePath?: (showPath: boolean) => void;
 	public onDeleteConfirmationChange?: (path: string | null) => void;
-	public onDeleteSession?: (sessionPath: string) => Promise<void>;
+	private deleteEdition?: string;
+	public onDeleteSession?: (sessionPath: string, edition: string) => Promise<void>;
 	public onRenameSession?: (sessionPath: string) => void;
 	public onError?: (message: string) => void;
 	private maxVisible: number = 10; // Max sessions visible (one line each)
@@ -352,6 +357,8 @@ class SessionList implements Component, Focusable {
 	}
 
 	setSessions(sessions: SessionInfo[], showCwd: boolean): void {
+		this.history?.stop();
+		this.history = undefined;
 		this.allSessions = sessions;
 		this.showCwd = showCwd;
 		this.filterSessions(this.searchInput.getValue());
@@ -394,7 +401,13 @@ class SessionList implements Component, Focusable {
 			return;
 		}
 
-		this.setConfirmingDeletePath(selected.session.path);
+		try {
+			this.deleteEdition = diskRevision(selected.session.path);
+			if (!this.deleteEdition) return this.onError?.("The session file is no longer available.");
+			this.setConfirmingDeletePath(selected.session.path);
+		} catch (error) {
+			this.onError?.(String(error));
+		}
 	}
 
 	invalidate(): void {}
@@ -405,6 +418,7 @@ class SessionList implements Component, Focusable {
 		// Render search input
 		lines.push(...this.searchInput.render(width));
 		lines.push(""); // Blank line after search
+		if (this.history) return [...lines, ...this.history.render(width)];
 
 		if (this.filteredSessions.length === 0) {
 			let emptyMessage: string;
@@ -525,7 +539,7 @@ class SessionList implements Component, Focusable {
 			if (kb.matches(keyData, "selectConfirm")) {
 				const pathToDelete = this.confirmingDeletePath;
 				this.setConfirmingDeletePath(null);
-				void this.onDeleteSession?.(pathToDelete);
+				if (this.deleteEdition) void this.onDeleteSession?.(pathToDelete, this.deleteEdition);
 				return;
 			}
 			// Allow both Escape and Ctrl+C to cancel (consistent with Catui UX)
@@ -534,6 +548,22 @@ class SessionList implements Component, Focusable {
 				return;
 			}
 			// Ignore all other keys while confirming
+			return;
+		}
+
+		const history = this.history;
+		if (history) {
+			if (!history.input(keyData, path => this.onSelect?.(path))) {
+				history.stop();
+				this.history = undefined;
+			}
+			return;
+		}
+		if (matchesKey(keyData, "ctrl+f")) {
+			const query = this.searchInput.getValue().trim();
+			if (!query) return this.onError?.("Type text first, then press Ctrl+F.");
+			const sessions = this.nameFilter === "all" ? this.allSessions : this.allSessions.filter(hasSessionName);
+			this.history = new SessionHistorySearch(sessions, query, this.requestRender);
 			return;
 		}
 
@@ -778,6 +808,7 @@ export class SessionSelectorComponent extends Container implements Focusable {
 			currentSessionFilePath,
 		);
 
+		this.sessionList.requestRender = requestRender;
 		this.buildBaseLayout(this.sessionList);
 
 		this.renameInput.onSubmit = (value) => {
@@ -826,8 +857,9 @@ export class SessionSelectorComponent extends Container implements Focusable {
 		};
 
 		// Handle session deletion
-		this.sessionList.onDeleteSession = async (sessionPath: string) => {
-			const result = await deleteSessionFile(sessionPath);
+		this.sessionList.onDeleteSession = async (sessionPath: string, edition: string) => {
+			const result = await SessionWriter.withRemoval(sessionPath, edition, () => deleteSessionFile(sessionPath))
+				.catch(error => ({ ok: false, method: "unlink", error: String(error) }));
 
 			if (result.ok) {
 				if (this.currentSessions) {
@@ -905,6 +937,8 @@ export class SessionSelectorComponent extends Container implements Focusable {
 		try {
 			await renameSession(target, next);
 			await this.refreshSessionsAfterMutation();
+		} catch (error) {
+			this.sessionList.onError?.(error instanceof Error ? error.message : String(error));
 		} finally {
 			this.exitRenameMode();
 		}

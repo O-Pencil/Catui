@@ -1,5 +1,5 @@
 /**
- * [WHO]: extractAtMentionedFiles — @-mention file reference parser for user input
+ * [WHO]: extractAtMentionedFiles, buildAtMentionContext — quoted and literal @-mention paths
  * [FROM]: Depends on node:fs, node:path for file reading and path resolution
  * [TO]: Consumed by controllers/input-submit-controller.ts (idle + streaming submit paths)
  * [HERE]: modes/interactive/at-mentions.ts — input @-mention processing per CC §XI
@@ -54,10 +54,10 @@ export interface AtMentionResult {
  * - @filename:10 — single line
  * - @filename:10-20 — line range
  *
- * Pattern: word boundary or start, @, path (non-whitespace, non-colon),
- * optional :N or :N-M line range, followed by word boundary or end.
+ * A second @ is literal. Completion quotes file names that contain whitespace.
+ * Keep Unicode spaces in unquoted paths too, including pasted CJK file names.
  */
-const AT_MENTION_REGEX = /(^|\s)@([\w./\\\-]+)(?::(\d+)(?:-(\d+))?)?(?=\s|$)/g;
+const AT_MENTION_REGEX = /(^|\s)@(?:"([^"\r\n]+)"|([^ \t\r\n:"<>]+))(?::(\d+)(?:-(\d+))?)?(?=[ \t\r\n]|$)/g;
 
 /**
  * Extract @-mentioned files from user input text.
@@ -86,7 +86,8 @@ export function extractAtMentionedFiles(
   let match: RegExpExecArray | null;
   const regex = new RegExp(AT_MENTION_REGEX.source, "g");
   while ((match = regex.exec(text)) !== null) {
-    const [, prefix, filePath, startStr, endStr] = match;
+    const [, prefix, quoted, bare, startStr, endStr] = match;
+    const filePath = quoted ?? bare;
     if (!filePath) continue;
 
     matches.push({
@@ -158,7 +159,7 @@ export function buildAtMentionContext(mentions: AtMentionResult["mentions"]): st
 
   const blocks = mentions.map((m) => {
     return [
-      `### @${m.path} (${m.range})`,
+      `### File ${JSON.stringify(m.path)} (${m.range})`,
       "```",
       m.content,
       "```",

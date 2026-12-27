@@ -1,5 +1,5 @@
 /**
- * [WHO]: TEAM_MESSAGE_TYPE, team message rendering, status/list formatting, dashboard/observer helpers
+ * [WHO]: TEAM_MESSAGE_TYPE, team message rendering, permission rows, status/list formatting, dashboard/observer helpers
  * [FROM]: Depends on @catui/tui, core/extensions-host/types, theme colors, team runtime/types/dashboard/harness/orchestrator helpers
  * [TO]: Consumed by extensions/builtin/team/index.ts
  * [HERE]: extensions/builtin/team/team-ui.ts - UI and text formatting boundary for AgentTeam
@@ -16,6 +16,20 @@ import type { PersistedTeammate, TeamTask, TeamUtterance } from "./team-types.js
 import { formatPsycheWeights } from "./team-psyche.js";
 
 export const TEAM_MESSAGE_TYPE = "team";
+
+/** Approval remains an explicit /team:approve operation, local task actions can decline it. */
+export function teamPermissionRows(runtime: TeamRuntime) {
+	return runtime.getPermissionStore().listPending().map(request => ({
+		id: "permission-" + request.id,
+		title: request.teammateName + " · " + request.action,
+		status: "waiting for approval",
+		elapsedMs: Date.now() - request.createdAt,
+		detail: request.detail + "\nReview before granting with /team:approve " + request.id,
+		actions: { deny: () => {
+			if (!runtime.denyPermission(request.id)) throw new Error("Permission request has expired.");
+		} },
+	}));
+}
 
 interface TeamMessageDetails {
 	variant: "utterance";

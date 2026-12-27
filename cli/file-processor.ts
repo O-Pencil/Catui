@@ -1,5 +1,5 @@
 /**
- * [WHO]: ProcessedFiles, processFileArguments()
+ * [WHO]: ProcessedFiles, processFileArguments(), indexed image labels and dimensions
  * [FROM]: Depends on node:fs/promises, ai, chalk, core/tools/path-utils, modes/utils
  * [TO]: Consumed by main.ts, cli/session-start.ts (prepareInitialMessage)
  * [HERE]: cli/file-processor.ts - process @file CLI arguments into content
@@ -9,7 +9,7 @@ import type { ImageContent } from "@catui/ai/types";
 import chalk from "chalk";
 import { resolve } from "path";
 import { resolveReadPath } from "../core/tools/path-utils.js";
-import { formatDimensionNote, resizeImage } from "../modes/utils/image-resize.js";
+import { prepareFileImage } from "../modes/utils/image-resize.js";
 import { detectSupportedImageMimeTypeFromFile } from "../utils/mime.js";
 
 export interface ProcessedFiles {
@@ -18,6 +18,8 @@ export interface ProcessedFiles {
 }
 
 export interface ProcessFileOptions {
+	/** Workspace root for resolving arguments and labeling images. */
+	cwd?: string;
 	/** Whether to auto-resize images to 2000x2000 max. Default: true */
 	autoResizeImages?: boolean;
 }
@@ -25,12 +27,13 @@ export interface ProcessFileOptions {
 /** Process @file arguments into text content and image attachments */
 export async function processFileArguments(fileArgs: string[], options?: ProcessFileOptions): Promise<ProcessedFiles> {
 	const autoResizeImages = options?.autoResizeImages ?? true;
+	const cwd = resolve(options?.cwd ?? process.cwd());
 	let text = "";
 	const images: ImageContent[] = [];
 
 	for (const fileArg of fileArgs) {
 		// Expand and resolve path (handles ~ expansion and macOS screenshot Unicode spaces)
-		const absolutePath = resolve(resolveReadPath(fileArg, process.cwd()));
+		const absolutePath = resolve(resolveReadPath(fileArg, cwd));
 
 		// Check if file exists
 		try {
@@ -54,33 +57,11 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 			const content = await readFile(absolutePath);
 			const base64Content = content.toString("base64");
 
-			let attachment: ImageContent;
-			let dimensionNote: string | undefined;
-
-			if (autoResizeImages) {
-				const resized = await resizeImage({ type: "image", data: base64Content, mimeType });
-				dimensionNote = formatDimensionNote(resized);
-				attachment = {
-					type: "image",
-					mimeType: resized.mimeType,
-					data: resized.data,
-				};
-			} else {
-				attachment = {
-					type: "image",
-					mimeType,
-					data: base64Content,
-				};
-			}
-
-			images.push(attachment);
-
-			// Add text reference to image with optional dimension note
-			if (dimensionNote) {
-				text += `<file name="${absolutePath}">${dimensionNote}</file>\n`;
-			} else {
-				text += `<file name="${absolutePath}"></file>\n`;
-			}
+			const { image, label, dimensions } = await prepareFileImage(
+				{ type: "image", data: base64Content, mimeType }, absolutePath, cwd, autoResizeImages,
+			);
+			images.push(image);
+			text += `<file name="${label}" image="${images.length}">${dimensions}</file>\n`;
 		} else {
 			// Handle text file
 			try {

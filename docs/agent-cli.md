@@ -12,13 +12,15 @@ catui --permission ask
 | --- | --- |
 | `read-only` | `read`, `grep`, `find`, `ls` and `time` |
 | `workspace-write` | The inspection tools plus workspace `edit` and `write` |
-| `ask` | The same tools plus `bash`. Every edit, write and shell command requires approval. |
+| `ask` | The same tools plus `bash`. Writes require approval or a matching profile grant. Shell commands require individual approval. |
 
 These profiles are opt-in. `--tools` selects base tools and can narrow a profile. By itself it leaves extensions, delegation and configured MCP available. The SDK accepts `toolPermission` and `toolLoading` in `createAgentSession`.
 
 An explicit profile limits startup, reload and the tools installed in the session. It disables executable extensions (including the built-in commands below), package discovery, custom tool overrides, delegation and MCP. Explicit `-e` paths are rejected. Search uses already installed `rg` and `fd`. Plain, single-link project-root instructions and trusted agent instructions can still enter the prompt. Automatic project system-prompt overrides are disabled. Review any instructions and files you explicitly supply.
 
-Tool paths must stay under the chosen working directory. Paths through symlinks are rejected. Edits also exclude hard-linked and special files and the `.git`, `.catui` and `.codex` directories. The session checks the write target again after approval. In `ask`, print mode and unattended ACP cannot grant approval. Interactive RPC clients can supply decisions. Approved commands use a system shell, bypassing project shell configuration. On Windows this requires Git Bash in a standard Program Files location.
+Tool paths must stay under the chosen working directory. Paths through symlinks are rejected. Edits also exclude hard-linked and special files and the `.git`, `.catui` and `.codex` directories. The session checks the write target again after approval. In `ask`, print mode and unattended ACP cannot grant interactive approval. Interactive RPC clients can supply decisions. Approved commands use a system shell, bypassing project shell configuration. On Windows this requires Git Bash in a standard Program Files location.
+
+See [session controls](session-controls.md) for automatic file approval, explicit denial, saved permission limits and the local reset command.
 
 **An approved shell can run with all your operating-system privileges.** These are application-level controls. They assume a trusted Catui installation, user configuration, executable search path and host. Use an OS sandbox for hostile programs or concurrent filesystem manipulation. The selected provider receives the prompt and the data returned to the model. A read-only run can still initialize user configuration, save credentials you provide and write session files under the agent profile. Use `--no-session` for ephemeral conversations. Explicit session paths, exports and other user-requested outputs are separate from model tool permissions. Run traces stay in memory under explicit profiles.
 
@@ -38,6 +40,8 @@ catui --tool-loading deferred
 Selecting tools may add a model round trip. Search cannot grant execution rights. To compare the payload and number of requests on isolated coding tasks, run `npm run eval:models`. Live measurements require an explicit target and `--live`.
 
 In a normal interactive session, `/context` shows the system and project instructions, estimated contributions from append-only hooks, tools, history, reserved output and remaining capacity. Rows use approximate token counts. A valid provider total already includes fixed input costs, so Catui adds only newer messages to it. After compaction, the breakdown waits for fresh usage. The preflight compaction check includes the next expanded user message and estimated image cost. The fixed prompt includes a local date. The `time` tool provides current time when available.
+
+Use `/context sources` to inspect instruction paths, scope, prompt order and skipped candidates without printing the contents. Counts exclude headings. The persona contribution is included in the system total. Extension additions are estimates grouped by the owning hook.
 
 ## Supervise work
 
@@ -70,6 +74,32 @@ For work requiring human judgment, start with `/grub Draft the release notes --m
 
 ## Monitor configured MCP tools
 
+Catui starts up to four configured servers at a time. Each server publishes
+its tools as soon as discovery finishes. Use `--mcp-startup lazy` to wait
+until the model requests a specific server with `mcp_connect`, or connect it
+yourself from `/tasks`. The model can reuse a connection or retry a failed
+startup. It cannot force a running server to restart.
+
+In an idle interactive session, inspect `/tasks list` and choose **Resume**
+on a server, for example `/tasks mcp/server-filesystem resume`. This connects
+or restarts that server alone. A server with an active operation must finish
+first. Reconnection removes the old tools until discovery succeeds. Use
+`/reload` when editing the server configuration.
+
 The working line shows server-reported progress while tool traces are hidden. JSON mode includes `tool_execution_update` events. In text mode, `--print-transcript` emits `tool_progress` records on stderr. Progress depends on the server. Interrupting a call requests cancellation where supported. Verify remote state before trying a write again, even if cancellation succeeded.
 
 File-configured servers can specify `toolTimeout` per request (default 20,000 ms) and `taskTimeout` for the overall operation (default 1,800,000 ms). When both server and tool advertise task support, Catui reports the task ID and polls for its result. Keep that ID. Ask Catui to check it with the server's `mcp_<server>_resume_task` tool if the connection is interrupted. Recovery requires the original server to retain the task and allow access. This checks an existing ID without reissuing the original operation. Catui never automatically replays a failed `tools/call` on an expired HTTP session.
+
+Choose **Resume** on an MCP task in `/tasks` to check it locally. Stopping a
+resumed check ends the local wait and leaves the remote task running. Catui
+keeps up to 100 task references per project and session in the agent's
+`mcp-tasks` directory. Entries include the server, tool, task ID, status and
+a configuration and credential fingerprint. Keep these files private.
+Arguments, progress messages, results and credentials are excluded. An
+in-memory session keeps references only while the MCP manager is active.
+
+Recovery requires the original session and configured server, matching
+credentials and permission for the source and recovery tools. Rotated tokens
+or shell-resolved credentials can make a task unavailable. Use the server's
+own interface to inspect it in that case. Local MCP controls are unavailable
+under SDK plan mode or custom tool authorization callbacks.

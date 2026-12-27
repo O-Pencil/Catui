@@ -45,6 +45,12 @@ See [permissions and task controls](docs/agent-cli.md), [review and undo](docs/t
 and [CLI automation](docs/cli-automation.md). Turn history can retain complete file
 contents locally. An explicit `/review` sends a separate request to the selected model.
 
+Use `/parallel` to work in a second session and `/quit` to return.
+`/context sources` explains which instructions entered the prompt.
+For long-running work, see [session controls](docs/session-controls.md),
+[recovery and search](docs/session-recovery.md), [background jobs](docs/task-supervision.md)
+and [workflow templates](docs/workflows.md).
+
 The terminal UI is the primary interface. The repository also includes a remote
 server and a separate mobile web/Capacitor client; see [remote mode](docs/remote.md).
 The root build does not build the mobile app.

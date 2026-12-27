@@ -21,6 +21,7 @@ import { streamSimple } from "@catui/ai/stream";
 import { createLocalModelStream } from "./local-model-budget.js";
 import { getAgentDir, getDocsPath } from "../../config.js";
 import { AgentSession } from "./agent-session.js";
+import { resolveRoleModel } from "./model-routing.js";
 import type { Theme as ThemeContract } from "../theme-contract.js";
 import { AuthStorage } from "../platform/config/auth-storage.js";
 import { DEFAULT_THINKING_LEVEL } from "../platform/config/defaults.js";
@@ -177,6 +178,8 @@ export interface CreateAgentSessionOptions extends SoulOptionsContract {
   customTools?: ToolDefinition[];
   /** Enable MCP (Model Context Protocol) tools. Default: false */
   enableMCP?: boolean;
+  /** Lazy discovery exposes mcp_connect and waits only for the requested service. */
+  mcpStartup?: "lazy" | "eager";
   /**
    * Defer MCP tool loading off the startup critical path. When true,
    * createAgentSession does NOT block on MCP server spawn/handshake; the caller
@@ -539,6 +542,9 @@ export async function createAgentSession(
     agentCtx,
   );
 
+  const approvalRules = access && settingsManager.getGlobalSettings?.().fileApprovalRules;
+  if (approvalRules?.length) access!.setApprovalRules(approvalRules);
+
   // Initialize i18n with locale from settings (or default to English)
   const locale = settingsManager.getSettings().locale ?? "en";
   const { setLocale } = await import("../platform/i18n/index.js");
@@ -590,6 +596,10 @@ export async function createAgentSession(
     if (!model) {
       modelFallbackMessage = `Could not restore model ${existingSession.model.provider}/${existingSession.model.modelId}`;
     }
+  }
+
+  if (!model && !hasExistingSession && !options.scopedModels?.length) {
+    model = resolveRoleModel("coding", settingsManager.getGlobalSettings?.(), modelRegistry);
   }
 
   // If still no model, use findInitialModel (checks settings default, then provider defaults)
@@ -779,7 +789,8 @@ export async function createAgentSession(
   let currentMcpManager: MCPManager | undefined;
   const initialMcpTools: ToolDefinition[] = [];
   const staticCustomTools = options.customTools ?? [];
-  let mcpToolsFactory: (() => Promise<ToolDefinition[]>) | undefined;
+  let mcpToolsFactory: ((publish: (tools: ToolDefinition[], removed?: ToolDefinition[]) => void) => Promise<ToolDefinition[]>) | undefined;
+  const boundMcpTasks = new WeakSet<object>();
   const disposeMcp = () => {
     process.off("exit", disposeMcp);
     currentMcpManager?.dispose();
@@ -788,7 +799,7 @@ export async function createAgentSession(
   if (options.enableMCP) {
     process.once("exit", disposeMcp);
 
-    mcpToolsFactory = async () => {
+    mcpToolsFactory = async publish => {
       try {
         // Stop old MCP servers before re-initializing with updated env/config.
         currentMcpManager?.dispose();
@@ -797,10 +808,23 @@ export async function createAgentSession(
       }
       // Login and logout commands can update the same backend through another instance.
       authStorage.reload();
-      currentMcpManager = new MCPManager({ mcpConfigPath: options.mcpConfigPath, agentDir, authStorage });
-      const manager = currentMcpManager;
+      const manager: MCPManager = new MCPManager({
+        mcpConfigPath: options.mcpConfigPath, agentDir, authStorage,
+        permits: name => exposure.permits(name),
+        localControl: options.permissionMode !== "plan" && !options.canUseTool && !options.toolPolicies?.length,
+        session: () => ({ cwd, session: sessionManager.getSessionId(), persist: sessionManager.isPersisted() }),
+        publish: (tools, removed) => {
+          if (manager === currentMcpManager) publish(tools, removed);
+        },
+      });
+      currentMcpManager = manager;
+      const registry = resourceLoader!.getExtensions().runtime.supervision;
+      if (registry && !boundMcpTasks.has(registry)) {
+        boundMcpTasks.add(registry);
+        registry.registerTaskSource("mcp", ctx => currentMcpManager?.tasks(ctx) ?? []);
+      }
       manager.setWorkingDir(cwd);
-      await manager.initialize();
+      await manager.initialize(options.mcpStartup === "lazy");
       if (manager !== currentMcpManager) {
         manager.dispose();
         throw new Error("MCP initialization cancelled");

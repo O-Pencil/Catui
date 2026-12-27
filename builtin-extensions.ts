@@ -134,16 +134,23 @@ function resolveOrdinaryEntry(root: BuiltinEntryRoot, dir: string): string | und
  * NanoMem ships as a package rather than an extension directory, so it keeps its own
  * precedence chain: dist bundle, workspace source, then node_modules resolution.
  */
+// Older standalone packages do not implement the policy. Never load them in a limited session.
+function compatibleMemoryEntry(path: string): string | undefined {
+	const limited = (process.env.CATUI_MEMORY_MODE ?? "auto") !== "auto" || process.env.CATUI_MEMORY_SCOPE === "project";
+	if (limited && !existsSync(join(dirname(path), "memory-policy.js"))) return undefined;
+	return path;
+}
+
 function resolveNanomemEntry(): string | undefined {
 	const bundled = join(__dirname, "packages", "mem-core", "extension.js");
-	if (existsSync(bundled)) return bundled;
+	if (existsSync(bundled)) return compatibleMemoryEntry(bundled);
 
 	const workspaceSource = join(__dirname, "packages", "mem-core", "src", "extension.ts");
 	if (existsSync(workspaceSource)) return workspaceSource;
 
 	try {
-		const resolved = require.resolve("catui-mem/extension.js");
-		if (existsSync(resolved)) return resolved;
+		const resolved = require.resolve("catui-mem/extension");
+		if (existsSync(resolved)) return compatibleMemoryEntry(resolved);
 	} catch {
 		// Fall through to the package-root lookup below.
 	}
@@ -151,7 +158,7 @@ function resolveNanomemEntry(): string | undefined {
 	const packageRoot = findPackageRoot(__dirname);
 	if (!packageRoot) return undefined;
 	const nodeModulesCandidate = join(packageRoot, "node_modules", "catui-mem", "dist", "extension.js");
-	return existsSync(nodeModulesCandidate) ? nodeModulesCandidate : undefined;
+	return existsSync(nodeModulesCandidate) ? compatibleMemoryEntry(nodeModulesCandidate) : undefined;
 }
 
 /** Find package root from current module location (containing package.json with catui-agent related name) */

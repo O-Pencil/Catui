@@ -7,6 +7,7 @@
 import type { ToolDefinition } from "../extensions-host/index.js";
 import type { MCPClient } from "./mcp-client.js";
 import type { Progress } from "./operations.js";
+import type { McpTaskJournal } from "./task-journal.js";
 import type { MCPTool } from "./mcp-types.js";
 import { formatGuidanceMessage, getAPIKeyGuidance } from "./mcp-guidance.js";
 import { getMcpServerHint } from "./mcp-server-hints.js";
@@ -87,6 +88,7 @@ export function createMCPTool(
   mcpClient: MCPClient,
   mcpTool: MCPTool,
   resume = false,
+  journal?: McpTaskJournal,
 ): ToolDefinition {
   const rawToolName = mcpTool.name; // Full name like "filesystem/read"
   const toolName = toSafeToolName(rawToolName);
@@ -118,13 +120,15 @@ export function createMCPTool(
       ctx: any,
     ) {
       try {
-        const onProgress = onUpdate ? (p: Progress) => {
+        const record = resume ? journal?.recovery(serverId, params.taskId) : journal?.observer(serverId, toolName);
+        const onProgress = onUpdate || record ? (p: Progress) => {
+          record?.(p);
           const text = [
             p.taskId && `Task ${p.taskId}`, p.status,
             p.progress === undefined ? "" : `${p.progress}${p.total === undefined ? "" : "/" + p.total}`,
             p.message,
           ].filter(Boolean).join(" ");
-          onUpdate({ content: [{ type: "text", text }], details: { mcpProgress: p } });
+          onUpdate?.({ content: [{ type: "text", text }], details: { mcpProgress: p } });
         } : undefined;
         const result = resume
           ? await mcpClient.resumeTask(serverId, params.taskId, { signal, onProgress })
@@ -203,10 +207,12 @@ export function createMCPTool(
  */
 export async function loadMCPTools(
   mcpClient: MCPClient,
+  server?: string,
+  journal?: McpTaskJournal,
 ): Promise<ToolDefinition[]> {
-  const mcpTools = await mcpClient.listTools();
+  const mcpTools = await mcpClient.listTools(server);
 
-  const tools = mcpTools.map((tool) => createMCPTool(mcpClient, tool));
+  const tools = mcpTools.map((tool) => createMCPTool(mcpClient, tool, false, journal));
   for (const serverId of new Set(mcpTools.map(t => t.serverId))) {
     if (!mcpClient.supportsTasks(serverId)) continue;
     const name = `${serverId}/resume_task`;
@@ -218,7 +224,7 @@ export async function loadMCPTools(
         type: "object", properties: { taskId: { type: "string", minLength: 1 } },
         required: ["taskId"], additionalProperties: false,
       },
-    }, true));
+    }, true, journal));
   }
   return tools;
 }

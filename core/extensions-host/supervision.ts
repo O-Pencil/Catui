@@ -9,10 +9,18 @@ import type { ExtensionCommandContext, ExtensionContext, RegisteredCommand } fro
 
 export interface TaskRow {
   id: string;
+  parentId?: string;
   title: string;
   status: string;
   detail?: string;
-  actions?: Partial<Record<"inspect" | "pause" | "resume" | "stop" | "diff" | "verify", () => void | Promise<void>>>;
+  elapsedMs?: number;
+  model?: string;
+  tokens?: number;
+  cost?: number;
+  exitCode?: number | null;
+  output?: () => string;
+  send?: (mode: "steer" | "followUp" | "notify", message: string) => Promise<{ id: string; status: string }>;
+  actions?: Partial<Record<"inspect" | "pause" | "resume" | "stop" | "diff" | "verify" | "deny", () => void | Promise<void>>>;
 }
 type TaskSource = (ctx: ExtensionCommandContext) => TaskRow[] | Promise<TaskRow[]>;
 
@@ -47,22 +55,31 @@ interface Host {
 export class SessionSupervision {
   private host?: Host;
   private taskSources = new Map<string, TaskSource>();
+  private readRuntime?: (ctx: ExtensionContext) => TaskRow[];
+  /** Root process tasks are distinct from extension-owned sources. Rebind on tool rebuild. */
+  bindRuntimeTasks(read: (ctx: ExtensionContext) => TaskRow[]): void { this.readRuntime = read; }
+  runtimeTask(ctx: ExtensionContext, id: string): TaskRow | undefined {
+    return this.readRuntime?.(ctx).find(row => row.id === id);
+  }
   /** Local controls are never included in the bridge catalog or serialized snapshots. */
   registerTaskSource(name: string, read: TaskSource): void {
-    if (!/^[a-z][a-z0-9-]*$/.test(name) || this.taskSources.has(name)) {
+    if (!/^[a-z][a-z0-9-]*$/.test(name) || this.taskSources.has(name) || ["agent", "shell"].includes(name)) {
       throw new Error(`Invalid or duplicate task source: ${name}`);
     }
     this.taskSources.set(name, read);
   }
-  async localTasks(ctx: ExtensionCommandContext): Promise<TaskRow[]> {
-    const rows: TaskRow[] = [];
+  async localTasks(ctx = this.host?.context(), owners?: readonly string[]): Promise<TaskRow[]> {
+    if (!ctx) return [];
+    const rows: TaskRow[] = owners ? [] : this.readRuntime?.(ctx) ?? [];
     for (const [owner, read] of this.taskSources) {
+      if (owners && !owners.includes(owner)) continue;
       try {
         const items = await read(ctx);
         if (items.some(row => !row.id || /\s/.test(row.id)) || new Set(items.map(row => row.id)).size !== items.length) {
           throw new Error("Invalid task identifiers");
         }
-        rows.push(...items.map(row => ({ ...row, id: `${owner}/${row.id}` })));
+        rows.push(...items.map(row => ({ ...row, id: `${owner}/${row.id}`,
+          ...(row.parentId && { parentId: `${owner}/${row.parentId}` }) })));
       } catch {
         rows.push({ id: `${owner}/error`, title: owner, status: "unavailable" });
       }

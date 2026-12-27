@@ -285,6 +285,10 @@ export default async function debugExtension(api: ExtensionAPI): Promise<void> {
 				return;
 			}
 
+			if ((process.env.CATUI_MEMORY_MODE ?? "auto") !== "auto" || process.env.CATUI_MEMORY_SCOPE === "project") {
+				ctx.ui.notify("Profile memory changes are disabled. Set locale in /settings.", "warning");
+				return;
+			}
 			// Get memory directory
 			const os = await import("node:os");
 			const fs = await import("node:fs");

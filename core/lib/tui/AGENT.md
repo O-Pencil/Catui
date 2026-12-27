@@ -5,7 +5,7 @@
 Member List
 stdin-buffer.ts: StdinBuffer class, stdin buffering for escape sequences, accumulates partial input chunks
 terminal-image.ts: ImageProtocol, TerminalCapabilities, CellDimensions, terminal image protocol support for kitty/iterm2
-autocomplete.ts: AutocompleteItem, SlashCommand, AutocompleteProvider, CombinedAutocompleteProvider, autocomplete engine with fuzzy matching
+autocomplete.ts: AutocompleteItem, SlashCommand, AutocompleteProvider, CombinedAutocompleteProvider, fuzzy matching with quoted whitespace in file mentions
 tui.ts: Component, Focusable, TUI class, minimal TUI implementation with differential rendering
 undo-stack.ts: UndoStack class, generic undo stack with clone-on-push semantics, stores deep clones of state snapshots
 kill-ring.ts: KillRing class, Emacs-style kill/yank operations, ring buffer for killed text entries
@@ -18,7 +18,7 @@ index.ts: tui barrel exports, entry point for package, exports legacy components
 fuzzy.ts: FuzzyMatch, fuzzyMatch, fuzzyFilter, fuzzy matching utilities for ordered character matching
 components/cancellable-loader.ts: CancellableLoader class, interruptible loading indicator with AbortSignal support
 components/image.ts: ImageTheme, ImageOptions, Image class, image component using terminal protocols
-components/editor.ts: TextChunk, EditorTheme, Editor class, full-featured text editor with autocomplete and undo
+components/editor.ts: TextChunk, EditorTheme, Editor class, text editor with autocomplete, undo and one shared per-width wrapping index for drawing and navigation
 components/text.ts: Text class, multi-line text display with word wrapping and ANSI support
 components/input.ts: Input class, single-line input field with undo and kill-ring support
 components/markdown.ts: DefaultTextStyle, MarkdownTheme, Markdown class, markdown renderer using marked library

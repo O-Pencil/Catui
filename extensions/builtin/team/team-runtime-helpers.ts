@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides TeamRuntime helper functions for prompts, harness turns, live events, tools, labels, roles, and path guards
+ * [WHO]: Provides TeamRuntime helpers for prompts, harness turns, live events, tools, labels, role model routing and path guards
  * [FROM]: Depends on core tools/sub-agent events, team-harness, team-psyche, team-mailbox, team-types
  * [TO]: Consumed by team-runtime.ts to keep TeamRuntime focused on lifecycle, persistence, and send queues
  * [HERE]: extensions/builtin/team/team-runtime-helpers.ts - stateless runtime support boundary
@@ -7,6 +7,7 @@
 
 import { isAbsolute, resolve } from "node:path";
 import type { SubAgentEvent } from "../../../core/sub-agent/index.js";
+import type { ExtensionContext } from "../../../core/extensions-host/types.js";
 import {
 	createBashTool,
 	createCodingTools,
@@ -42,6 +43,12 @@ export function ensureLiveView(view: AgentLiveView | undefined, identity: Teamma
 		blockedOn: view?.blockedOn,
 		progress: view?.progress,
 	};
+}
+
+export function teammateModel(ctx: ExtensionContext, role?: TeammateRole) {
+	if (!role || role === "generic") return ctx.model;
+	const usage = isBuilderRole(role) ? "coding" : getDefaultModeForRole(role) === "review" ? "review" : "planning";
+	return ctx.modelForRole?.(usage) ?? ctx.model;
 }
 
 export function getDefaultModeForRole(role: TeammateRole): TeammateMode {

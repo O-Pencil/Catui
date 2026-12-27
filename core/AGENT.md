@@ -144,11 +144,11 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 ### Configuration (`core/platform/config/`)
 
-`settings-manager.ts`: Two-tier settings (global + project-local), merge logic, agent loop defaults
+`settings-manager.ts`: Two-tier settings (global + project-local), merge logic, agent loop defaults, agent-only model routes and explicit file rules
 
-`resource-loader.ts`: Discovers and loads extensions, skills, prompts, themes or restricted text instructions without package resolution
+`resource-loader.ts`: Discovers and loads extensions, skills, prompts, themes or restricted text instructions without package resolution. Tracks loaded and shadowed instruction sources
 
-`auth-storage.ts`: Secure API key storage and retrieval
+`auth-storage.ts`: Secure API key storage, retrieval and non-interactive credential fingerprints for local task recovery
 
 `resolve-config-value.ts`: Config value resolution with precedence
 
@@ -191,7 +191,7 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 `skills.ts`: Skill definitions and registry
 
-`slash-commands.ts`: Built-in slash command implementations
+`slash-commands.ts`: Built-in slash command implementations. NanoMem registers its policy-specific memory command dynamically.
 
 `package-manager.ts`: Package source installation, update, removal, and resource discovery for npm/git/local packages
 

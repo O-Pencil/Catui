@@ -8,7 +8,7 @@
  * Extracted from AgentSession (AS08/AS11). Owns the new/switch/fork choreography: before/after extension
  * hooks, agent disconnect/abort/reset, pending-queue clearing, session-manager transition, message
  * rebuild, and (on resume) model/thinking restoration delegated through the context to
- * ModelController. Behavior is identical to the former AgentSession methods.
+ * ModelController. Resume validates its destination before interrupting the current session.
  */
 
 import type { ThinkingLevel } from "@catui/agent-core";
@@ -54,23 +54,21 @@ export class SessionLifecycleController {
     }
 
     this.ctx.disconnectFromAgent();
-    await this.ctx.abortAgent();
-    this.ctx.resetAgent();
-    this.ctx.sessionNewSession(options?.parentSession);
-    this.ctx.syncAgentSessionId();
-    this.ctx.clearPendingQueues();
-
-    this.ctx.appendThinkingLevelChange(this.ctx.getThinkingLevel());
-
-    // Run setup callback if provided (e.g., to append initial messages)
-    if (options?.setup) {
-      await this.ctx.runSetup(options.setup);
-      // Sync agent state with session manager after setup
-      const sessionContext = this.ctx.buildSessionContext();
-      this.ctx.replaceAgentMessages(sessionContext.messages);
+    try {
+      await this.ctx.abortAgent();
+      this.ctx.sessionNewSession(options?.parentSession);
+      this.ctx.resetAgent();
+      this.ctx.syncAgentSessionId();
+      this.ctx.clearPendingQueues();
+      this.ctx.appendThinkingLevelChange(this.ctx.getThinkingLevel());
+      if (options?.setup) {
+        await this.ctx.runSetup(options.setup);
+        const sessionContext = this.ctx.buildSessionContext();
+        this.ctx.replaceAgentMessages(sessionContext.messages);
+      }
+    } finally {
+      this.ctx.reconnectToAgent();
     }
-
-    this.ctx.reconnectToAgent();
 
     // Emit session_switch event with reason "new" to extensions
     if (runner) {
@@ -105,15 +103,22 @@ export class SessionLifecycleController {
       }
     }
 
+    const commit = this.ctx.prepareSessionFile(sessionPath);
     this.ctx.disconnectFromAgent();
-    await this.ctx.abortAgent();
-    this.ctx.clearPendingQueues();
+    try {
+      await this.ctx.abortAgent();
+      commit();
+      this.ctx.clearPendingQueues();
+      this.ctx.syncAgentSessionId();
+      await this.restore(previousSessionFile);
+      return true;
+    } finally {
+      this.ctx.reconnectToAgent();
+    }
+  }
 
-    // Set new session
-    this.ctx.sessionSetFile(sessionPath);
-    this.ctx.syncAgentSessionId();
-
-    // Reload messages
+  private async restore(previousSessionFile: string | undefined): Promise<void> {
+    const runner = this.ctx.getExtensionRunner();
     const sessionContext = this.ctx.buildSessionContext();
 
     // Emit session_switch event to extensions
@@ -145,8 +150,6 @@ export class SessionLifecycleController {
       defaultThinkingLevel: this.ctx.getDefaultThinkingLevel(),
     });
 
-    this.ctx.reconnectToAgent();
-    return true;
   }
 
   /**
@@ -183,13 +186,12 @@ export class SessionLifecycleController {
       skipConversationRestore = result?.skipConversationRestore ?? false;
     }
 
-    this.ctx.clearPendingNextTurnMessages();
-
     if (!selectedEntry.parentId) {
       this.ctx.sessionNewSession(previousSessionFile);
     } else {
       this.ctx.sessionCreateBranchedSession(selectedEntry.parentId);
     }
+    this.ctx.clearPendingNextTurnMessages();
     this.ctx.syncAgentSessionId();
 
     const sessionContext = this.ctx.buildSessionContext();

@@ -1,5 +1,5 @@
 /**
- * [WHO]: resolveReadPath(), resolveToCwd(), path utilities
+ * [WHO]: resolveReadPath(), resolveToCwd(), literal tool paths with home expansion
  * [FROM]: Depends on node:fs, node:os, node:path
  * [TO]: Consumed by core/tools/read.ts, core/tools/edit.ts, core/tools/write.ts, core/tools/grep.ts, core/tools/find.ts, core/tools/ls.ts, core/tools/edit-diff.ts, cli/file-processor.ts
  * [HERE]: core/tools/path-utils.ts - path manipulation utilities for tools
@@ -8,11 +8,7 @@ import { accessSync, constants } from "node:fs";
 import * as os from "node:os";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 
-const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 const NARROW_NO_BREAK_SPACE = "\u202F";
-function normalizeUnicodeSpaces(str: string): string {
-	return str.replace(UNICODE_SPACES, " ");
-}
 
 function tryMacOSScreenshotPath(filePath: string): string {
 	return filePath.replace(/ (AM|PM)\./g, `${NARROW_NO_BREAK_SPACE}$1.`);
@@ -38,19 +34,15 @@ function fileExists(filePath: string): boolean {
 	}
 }
 
-function normalizeAtPrefix(filePath: string): string {
-	return filePath.startsWith("@") ? filePath.slice(1) : filePath;
-}
-
+/** Attachment callers consume their own @ marker. All remaining characters belong to the file name. */
 export function expandPath(filePath: string): string {
-	const normalized = normalizeUnicodeSpaces(normalizeAtPrefix(filePath));
-	if (normalized === "~") {
+	if (filePath === "~") {
 		return os.homedir();
 	}
-	if (normalized.startsWith("~/")) {
-		return os.homedir() + normalized.slice(1);
+	if (filePath.startsWith("~/")) {
+		return os.homedir() + filePath.slice(1);
 	}
-	return normalized;
+	return filePath;
 }
 
 /**

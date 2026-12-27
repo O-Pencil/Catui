@@ -1,5 +1,5 @@
 /**
- * [WHO]: default export (Extension), nanomem extension for Catui integration, explicit remember/recall/search/alignment tools
+ * [WHO]: NanoMem lifecycle, policy-aware recall, memory diagnostics and tools
  * [FROM]: Depends on node:fs, node:fs/promises, node:path, @sinclair/typebox, catui-protocol
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/extension.ts - thin adapter bridging Catui events to host-agnostic NanoMemEngine
@@ -10,7 +10,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI, ExtensionContext } from "catui-protocol";
-import { NanoMemEngine } from "./engine.js";
+import type { NanoMemEngine } from "./engine.js";
+import { memoryPolicy } from "./memory-policy.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { readDreamLockMtimeMs, rollbackDreamLock, tryAcquireDreamLock } from "./dream-lock.js";
 import { renderFullInsightsHtml } from "./full-insights-html.js";
@@ -21,12 +22,12 @@ import type { Episode, Meta, MemoryEntry, WorkEntry } from "./types.js";
 import { loadEntries, loadMeta } from "./store.js";
 
 type LlmCapableContext = ExtensionContext & {
-	completeSimple?: (systemPrompt: string, userMessage: string) => Promise<string | undefined>;
+	completeSimple?: (systemPrompt: string, userMessage: string, role?: "memory") => Promise<string | undefined>;
 	completeJson?: (
 		systemPrompt: string,
 		userMessage: string,
 		schema: Record<string, unknown>,
-		options?: { toolName?: string; resultKey?: string },
+		options?: { toolName?: string; resultKey?: string; role?: "memory" },
 	) => Promise<string | undefined>;
 };
 
@@ -154,8 +155,8 @@ function withJsonOnlyReminder(systemPrompt: string): string {
 		: systemPrompt;
 }
 
-function getProject(): string {
-	const parts = process.cwd().split("/").filter(Boolean);
+function getProject(cwd: string): string {
+	const parts = cwd.split(/[\\/]/).filter(Boolean);
 	return parts.length >= 2
 		? `${parts[parts.length - 2]}/${parts[parts.length - 1]}`
 		: parts[parts.length - 1] || "default";
@@ -317,6 +318,7 @@ async function buildMemoryRecallInjection(
 	engine: NanoMemEngine,
 	project: string,
 	userPrompt: string,
+	reasons: string[],
 ): Promise<string | undefined> {
 	if (!isMemoryRecallPrompt(userPrompt)) return undefined;
 
@@ -348,6 +350,9 @@ async function buildMemoryRecallInjection(
 		"If you are only partially sure, say so briefly, but still use the recalled facts that are present.",
 	];
 
+	for (const entry of identityEntries) reasons.push(`${entry.type} ${entry.id} · explicit recall`);
+	for (const entry of recentWork) reasons.push(`work ${entry.id} · explicit recall`);
+	if (recentEpisodes.length) reasons.push(`${recentEpisodes.length} recent episodes · explicit recall`);
 	if (identityEntries.length > 0) {
 		lines.push("", "### What You Already Know About This User");
 		lines.push(...identityEntries.map(formatMemoryLine));
@@ -439,10 +444,12 @@ function formatDreamResult(
 	return lines.join("\n");
 }
 
-export default function nanomemExtension(api: ExtensionAPI) {
-	const project = getProject();
-	const ctxTags = extractTags(process.cwd());
-	const engine = new NanoMemEngine();
+export default function nanomemExtension(host: ExtensionAPI) {
+	const policy = memoryPolicy(host);
+	if (!policy) return;
+	const { api, root, engine, state, track } = policy;
+	const project = getProject(root);
+	const ctxTags = extractTags(root);
 	const memoryDir = engine.cfg.memoryDir;
 	const lockPath = join(memoryDir, ".dream-lock");
 	let dreamTask: DreamTaskState = { status: "idle" };
@@ -456,7 +463,7 @@ export default function nanomemExtension(api: ExtensionAPI) {
 	let sessionId = `nm-${Date.now()}`;
 	let sessionGoal: string | undefined;
 	let sessionStartedAt = getSystemTimeSnapshot();
-	let cachedInjection: string | undefined;
+	let cachedInjection: { text: string; reasons: string[]; generation: number } | undefined;
 	let lastInjectionAt = 0;
 	let injectionRefreshInFlight: Promise<void> | undefined;
 	const bindLlm = (ctx: ExtensionContext) => {
@@ -472,12 +479,13 @@ export default function nanomemExtension(api: ExtensionAPI) {
 				if (contract) {
 					usedStructuredContract = true;
 					out = await completeJson(systemPrompt, userMessage, contract.schema, {
+						role: "memory",
 						toolName: contract.toolName,
 						resultKey: "resultKey" in contract ? contract.resultKey : undefined,
 					});
 				}
 			}
-			if (out === undefined && !usedStructuredContract) out = await completeSimple(withJsonOnlyReminder(systemPrompt), userMessage);
+			if (out === undefined && !usedStructuredContract) out = await completeSimple(withJsonOnlyReminder(systemPrompt), userMessage, "memory");
 			const text = out ?? "";
 			if (text && expectsJsonOutput(systemPrompt) && !looksLikeJson(text)) {
 				const source = inferDiagnosticSource(systemPrompt);
@@ -498,20 +506,21 @@ export default function nanomemExtension(api: ExtensionAPI) {
 		});
 	};
 
-	const refreshInjection = async () => {
-		if (injectionRefreshInFlight) return;
-		injectionRefreshInFlight = (async () => {
-			try {
-				const injection = await engine.getMemoryInjection(project, ctxTags);
-				cachedInjection = injection || undefined;
-				lastInjectionAt = Date.now();
-			} catch {
-				// keep previous cache
-			} finally {
-				injectionRefreshInFlight = undefined;
-			}
-		})();
-		await injectionRefreshInFlight;
+	const loadInjection = async () => {
+		const generation = state.generation;
+		let reasons: string[] = [];
+		const text = await engine.getMemoryInjection(project, ctxTags, undefined, {
+			readOnly: state.readOnly, onSelection: lines => { reasons = lines; },
+		});
+		if (generation !== state.generation || !text) return;
+		lastInjectionAt = Date.now();
+		return cachedInjection = { text, reasons, generation };
+	};
+	const refreshInjection = () => {
+		if (injectionRefreshInFlight || state.paused || state.readOnly) return;
+		injectionRefreshInFlight = track(loadInjection()).then(() => {}, () => {}).finally(() => {
+			injectionRefreshInFlight = undefined;
+		});
 	};
 
 	api.on("session_start", async (_event, ctx) => {
@@ -653,27 +662,16 @@ export default function nanomemExtension(api: ExtensionAPI) {
 
 	api.on("before_agent_start", async (event) => {
 		if (sessionGoal === undefined && event.prompt?.trim()) sessionGoal = event.prompt.trim().slice(0, 300);
-		const cacheFresh = cachedInjection && Date.now() - lastInjectionAt < 30_000;
-		const recallInjection = await withTimeout(
-			buildMemoryRecallInjection(engine, project, event.prompt ?? ""),
-			250,
-		);
-		if (cacheFresh) {
-			void refreshInjection();
-			const additions = [cachedInjection, recallInjection].filter(Boolean).join("\n\n");
-			return additions ? { appendSystemPrompt: additions } : undefined;
-		}
-
-		const freshInjection = await withTimeout(engine.getMemoryInjection(project, ctxTags), 600);
-		if (freshInjection) {
-			cachedInjection = freshInjection;
-			lastInjectionAt = Date.now();
-			const additions = [freshInjection, recallInjection].filter(Boolean).join("\n\n");
-			return { appendSystemPrompt: additions };
-		}
-
-		void refreshInjection();
-		return recallInjection ? { appendSystemPrompt: recallInjection } : undefined;
+		const generation = state.generation;
+		const reasons: string[] = [];
+		const immediate = await withTimeout(buildMemoryRecallInjection(engine, project, event.prompt ?? "", reasons), 250);
+		const cached = cachedInjection?.generation === generation && Date.now() - lastInjectionAt < 30_000;
+		const selected = cached ? cachedInjection : await withTimeout(track(loadInjection()), 600);
+		if (generation !== state.generation) return;
+		if (cached) refreshInjection();
+		state.explanation = [...(selected?.reasons ?? []), ...(immediate ? reasons : [])];
+		const additions = [selected?.text, immediate].filter(Boolean).join("\n\n");
+		return additions ? { appendSystemPrompt: additions } : undefined;
 	});
 
 	api.on("tool_execution_start", async (event) => {
@@ -694,11 +692,15 @@ export default function nanomemExtension(api: ExtensionAPI) {
 	api.on("agent_end", async (event, ctx) => {
 		bindLlm(ctx);
 
-		const transcript = buildTranscript(event.messages, getSystemTimeSnapshot());
+		// Never re-learn the transcript from the interval where memory was paused.
+		const messages = event.messages as Array<{ role: string; content?: unknown }>;
+		const lastUser = state.resumed ? messages.map(m => m.role).lastIndexOf("user") : 0;
+		if (lastUser < 0) return;
+		const transcript = buildTranscript(messages.slice(lastUser), getSystemTimeSnapshot());
 		if (!transcript.trim()) return;
 
 		// Avoid blocking the main turn lifecycle (which delays next user message rendering).
-		void (async () => {
+		void track((async () => {
 			await engine.extractAndStore(transcript, project);
 			// Always try to extract work if there's meaningful conversation
 			// (not just tool activity)
@@ -707,7 +709,7 @@ export default function nanomemExtension(api: ExtensionAPI) {
 			if (hadActivity || hasSubstantialConversation) {
 				await engine.extractAndStoreWork(transcript, project, sessionGoal);
 			}
-		})().catch(() => {
+		})()).catch(() => {
 			/* silent */
 		});
 	});
@@ -854,7 +856,7 @@ export default function nanomemExtension(api: ExtensionAPI) {
 	api.registerCommand("mem-search", {
 		description: "Search NanoMem memories",
 		handler: async (query, ctx) => {
-			const results = await engine.searchEntries(query || project);
+			const results = state.readOnly ? await engine.searchAllEntries(query || project) : await engine.searchEntries(query || project);
 			if (!results.length) {
 				ctx.ui.notify("NanoMem: no matching memories found", "info");
 				return;
@@ -1088,7 +1090,7 @@ export default function nanomemExtension(api: ExtensionAPI) {
 			}
 
 			// Reinforce the entry (spaced repetition: bump accessCount, lastAccessed, strength)
-			await engine.reinforceEntryById(params.id);
+			if (!state.readOnly) await engine.reinforceEntryById(params.id);
 
 			const name = entry.name || "Untitled";
 			const summary = entry.summary || "";

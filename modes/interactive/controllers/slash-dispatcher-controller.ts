@@ -97,7 +97,7 @@ export class SlashDispatcherController {
 
     const spaceIdx = text.indexOf(" ");
     const cmd = spaceIdx === -1 ? text : text.slice(0, spaceIdx);
-    if (cmd === "/browser" && this.ctx.commands.isExtensionCommand(text)) {
+    if ((cmd === "/browser" || cmd === "/memory") && this.ctx.commands.isExtensionCommand(text)) {
       return false;
     }
     const handler = this.builtinSlashCommands[cmd];

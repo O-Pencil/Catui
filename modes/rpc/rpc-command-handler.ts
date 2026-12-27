@@ -1,10 +1,11 @@
 ﻿/**
  * [WHO]: Provides RpcCommandHandler, RpcServerMessage, buildRpcSlashCommands(), buildRpcSessionState(), buildRpcLoopPolicyOptions()
- * [FROM]: Depends on node:crypto, core/runtime/agent-session, core/runtime/session-events, core/extensions-host, core/session/session-manager, modes/interactive/theme/theme, modes/rpc/rpc-types
+ * [FROM]: Depends on node:crypto, core/runtime, core/extensions-host, core/session, interactive theme, rpc-types and RpcRecovery
  * [TO]: Consumed by modes/rpc/rpc-mode.ts (stdio transport) and modes/remote/remote-server.ts (WebSocket transport)
  * [HERE]: modes/rpc/rpc-command-handler.ts - transport-agnostic RPC protocol core shared by all RPC transports
  */
 import * as crypto from "node:crypto";
+import { RpcRecovery } from "./rpc-recovery.js";
 import type { AgentSession } from "../../core/runtime/agent-session.js";
 import type { AgentSessionEvent } from "../../core/runtime/session-events.js";
 import { SessionManager } from "../../core/session/session-manager.js";
@@ -17,6 +18,8 @@ import { inferSlashCommandCategory, type SlashCommandInfo } from "../../core/sla
 import { type Theme, theme } from "../interactive/theme/theme.js";
 import type {
 	RpcCommand,
+	RpcDialog,
+	RpcRecoveryEvent,
 	RpcExtensionUIRequest,
 	RpcExtensionUIResponse,
 	RpcResponse,
@@ -49,6 +52,7 @@ type RpcStateSession = Pick<
 /** Every message a Catui RPC server pushes to a connected client (one JSON object per transport frame). */
 export type RpcServerMessage =
 	| RpcResponse
+	| RpcRecoveryEvent
 	| RpcExtensionUIRequest
 	| AgentSessionEvent
 	| { type: "extension_error"; extensionPath: string; event: string; error: string };
@@ -143,6 +147,8 @@ export function buildRpcLoopPolicyOptions(policy: RpcLoopPolicyOptions): Partial
 
 export interface RpcCommandHandlerOptions {
 	session: AgentSession;
+	/** Enable process-local recovery snapshots for authenticated reconnecting transports. */
+	reconnect?: boolean;
 	/**
 	 * Default sink for session events, extension UI requests, and extension errors.
 	 * stdio transport: stdout. Remote transport: fan-out to all connected clients.
@@ -158,16 +164,31 @@ export interface RpcCommandHandlerOptions {
 export class RpcCommandHandler {
 	private readonly session: AgentSession;
 	private readonly output: (message: RpcServerMessage) => void;
-	private readonly pendingExtensionRequests = new Map<
-		string,
-		{ resolve: (value: any) => void; reject: (error: Error) => void }
-	>();
+	private readonly recovery: RpcRecovery;
+	private readonly reconnect: boolean;
+	private unsubscribe?: () => void;
 	private _shutdownRequested = false;
 	private _bound = false;
 
 	constructor(options: RpcCommandHandlerOptions) {
 		this.session = options.session;
 		this.output = options.send;
+		this.reconnect = options.reconnect === true;
+		this.recovery = new RpcRecovery(this.scope(), this.reconnect ? this.output : undefined);
+	}
+
+	private scope(): string {
+		return JSON.stringify([this.session.cwd, this.session.sessionId, this.session.sessionFile]);
+	}
+
+	private syncScope(): void {
+		this.recovery.sync(this.scope(), this.session.sessionId);
+	}
+
+	close(): void {
+		this.unsubscribe?.();
+		this.unsubscribe = undefined;
+		this.recovery.clear();
 	}
 
 	get shutdownRequested(): boolean {
@@ -205,10 +226,12 @@ export class RpcCommandHandler {
 				newSession: async (options) => {
 					// Delegate to AgentSession (handles setup + agent state sync)
 					const success = await this.session.newSession(options);
+					this.syncScope();
 					return { cancelled: !success };
 				},
 				fork: async (entryId) => {
 					const result = await this.session.fork(entryId);
+					this.syncScope();
 					return { cancelled: result.cancelled };
 				},
 				navigateTree: async (targetId, options) => {
@@ -222,6 +245,7 @@ export class RpcCommandHandler {
 				},
 				switchSession: async (sessionPath) => {
 					const success = await this.session.switchSession(sessionPath);
+					this.syncScope();
 					return { cancelled: !success };
 				},
 				reload: async () => {
@@ -237,7 +261,8 @@ export class RpcCommandHandler {
 		});
 
 		// Forward all agent events
-		this.session.subscribe((event) => {
+		this.unsubscribe = this.session.subscribe((event) => {
+			this.syncScope();
 			this.output(event);
 		});
 	}
@@ -251,37 +276,40 @@ export class RpcCommandHandler {
 	): Promise<T> {
 		if (opts?.signal?.aborted) return Promise.resolve(defaultValue);
 
+		this.syncScope();
 		const id = crypto.randomUUID();
-		return new Promise((resolve, reject) => {
+		const dialog = { type: "extension_ui_request", id, ...request } as RpcDialog;
+		return new Promise((resolve) => {
 			let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
-			const cleanup = () => {
+			const cleanup = (reason: "answered" | "expired" | "cancelled") => {
 				if (timeoutId) clearTimeout(timeoutId);
 				opts?.signal?.removeEventListener("abort", onAbort);
-				this.pendingExtensionRequests.delete(id);
+				this.recovery.close(id, reason);
 			};
 
 			const onAbort = () => {
-				cleanup();
+				cleanup("cancelled");
 				resolve(defaultValue);
 			};
 			opts?.signal?.addEventListener("abort", onAbort, { once: true });
 
 			if (opts?.timeout) {
 				timeoutId = setTimeout(() => {
-					cleanup();
+					cleanup("expired");
 					resolve(defaultValue);
 				}, opts.timeout);
 			}
 
-			this.pendingExtensionRequests.set(id, {
+			this.recovery.add({
+				request: dialog,
 				resolve: (response: RpcExtensionUIResponse) => {
-					cleanup();
+					cleanup("answered");
 					resolve(parseResponse(response));
 				},
-				reject,
+				cancel: onAbort,
 			});
-			this.output({ type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest);
+			this.output(dialog);
 		});
 	}
 
@@ -291,7 +319,6 @@ export class RpcCommandHandler {
 	private createExtensionUIContext(): ExtensionUIContext {
 		// Closure aliases so object-literal methods see the handler, not the literal
 		const output = this.output;
-		const pendingExtensionRequests = this.pendingExtensionRequests;
 		return {
 			select: (title, options, opts) =>
 				this.createDialogPromise(opts, undefined, { method: "select", title, options, timeout: opts?.timeout }, (r) =>
@@ -398,37 +425,13 @@ export class RpcCommandHandler {
 				return "";
 			},
 
-			async editor(title: string, prefill?: string): Promise<string | undefined> {
-				const id = crypto.randomUUID();
-				return new Promise((resolve, reject) => {
-					pendingExtensionRequests.set(id, {
-						resolve: (response: RpcExtensionUIResponse) => {
-							if ("cancelled" in response && response.cancelled) {
-								resolve(undefined);
-							} else if ("value" in response) {
-								resolve(response.value);
-							} else {
-								resolve(undefined);
-							}
-						},
-						reject,
-					});
-					output({ type: "extension_ui_request", id, method: "editor", title, prefill } as RpcExtensionUIRequest);
-				});
-			},
+			editor: (title, prefill) =>
+				this.createDialogPromise(undefined, undefined, { method: "editor", title, prefill },
+					response => "value" in response ? response.value : undefined),
 
-			async openExternalEditor(filePath: string, title?: string): Promise<boolean> {
-				const id = crypto.randomUUID();
-				return new Promise((resolve, reject) => {
-					pendingExtensionRequests.set(id, {
-						resolve: (response: RpcExtensionUIResponse) => {
-							resolve("confirmed" in response ? response.confirmed : false);
-						},
-						reject,
-					});
-					output({ type: "extension_ui_request", id, method: "openExternalEditor", title, filePath } as RpcExtensionUIRequest);
-				});
-			},
+			openExternalEditor: (filePath, title) =>
+				this.createDialogPromise(undefined, false, { method: "openExternalEditor", title, filePath },
+					response => "confirmed" in response && response.confirmed),
 
 			setEditorComponent(): void {
 				// Custom editor components not supported in RPC mode
@@ -467,11 +470,8 @@ export class RpcCommandHandler {
 	 * Returns false for unknown or already-resolved request ids.
 	 */
 	handleExtensionUIResponse(response: RpcExtensionUIResponse): boolean {
-		const pending = this.pendingExtensionRequests.get(response.id);
-		if (!pending) return false;
-		this.pendingExtensionRequests.delete(response.id);
-		pending.resolve(response);
-		return true;
+		this.syncScope();
+		return this.recovery.answer(response);
 	}
 
 	/**
@@ -480,6 +480,7 @@ export class RpcCommandHandler {
 	 * route back to the requesting client instead of the broadcast sink.
 	 */
 	async handleCommand(command: RpcCommand, send?: (message: RpcServerMessage) => void): Promise<RpcResponse> {
+		this.syncScope();
 		const id = command.id;
 		const replySink = send ?? this.output;
 		const { session } = this;
@@ -489,28 +490,38 @@ export class RpcCommandHandler {
 			// Prompting
 			// =================================================================
 
-			case "prompt": {
-				// Don't await - events will stream
-				// Extension commands are executed immediately, file prompt templates are expanded
-				// If streaming and streamingBehavior specified, queues via steer/followUp
-				session
-					.prompt(command.message, {
-						images: command.images,
-						streamingBehavior: command.streamingBehavior,
-						source: "rpc",
-					})
-					.catch((e) => replySink(this.error(id, "prompt", e.message)));
-				return this.success(id, "prompt");
-			}
-
-			case "steer": {
-				await session.steer(command.message, command.images);
-				return this.success(id, "steer");
-			}
-
+			case "prompt":
+			case "steer":
 			case "follow_up": {
-				await session.followUp(command.message, command.images);
-				return this.success(id, "follow_up");
+				const kind = command.type;
+				try {
+					const claim = command.input === undefined ? undefined : this.recovery.claim(command);
+					const receipt = claim?.receipt;
+					const ack = () => this.success(id, kind, receipt && { inputId: receipt.inputId, status: receipt.status });
+					if (claim?.duplicate) return ack();
+
+					const dispatch = async () => {
+						if (kind === "prompt") {
+							await session.prompt(command.message, {
+								images: command.images, streamingBehavior: command.streamingBehavior, source: "rpc",
+							});
+						} else if (kind === "steer") await session.steer(command.message, command.images);
+						else await session.followUp(command.message, command.images);
+					};
+					const work = dispatch().then(
+						() => { if (receipt) this.recovery.settle(receipt, "accepted"); },
+						error => {
+							if (receipt) this.recovery.settle(receipt, "failed");
+							throw error;
+						},
+					);
+					// A prompt streams after admission. Its receipt stays pending until the turn settles.
+					if (kind === "prompt") void work.catch(e => replySink(this.error(id, kind, String(e?.message ?? e))));
+					else await work;
+					return ack();
+				} catch (e) {
+					return this.error(id, kind, e instanceof Error ? e.message : String(e));
+				}
 			}
 
 			case "abort": {
@@ -521,6 +532,7 @@ export class RpcCommandHandler {
 			case "new_session": {
 				const options = command.parentSession ? { parentSession: command.parentSession } : undefined;
 				const cancelled = !(await session.newSession(options));
+				this.syncScope();
 				return this.success(id, "new_session", { cancelled });
 			}
 
@@ -529,7 +541,9 @@ export class RpcCommandHandler {
 			// =================================================================
 
 			case "get_state": {
-				return this.success(id, "get_state", buildRpcSessionState(session));
+				const state = buildRpcSessionState(session);
+				if (this.reconnect) state.recovery = this.recovery.snapshot();
+				return this.success(id, "get_state", state);
 			}
 
 			// =================================================================
@@ -662,6 +676,7 @@ export class RpcCommandHandler {
 
 			case "switch_session": {
 				const cancelled = !(await session.switchSession(command.sessionPath));
+				this.syncScope();
 				return this.success(id, "switch_session", { cancelled });
 			}
 
@@ -684,6 +699,7 @@ export class RpcCommandHandler {
 
 			case "fork": {
 				const result = await session.fork(command.entryId);
+				this.syncScope();
 				return this.success(id, "fork", { text: result.selectedText, cancelled: result.cancelled });
 			}
 

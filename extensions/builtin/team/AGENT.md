@@ -7,10 +7,11 @@ Member List
 - team-types.ts: TeammateRole/TeammateMode/TeammateStatus/TeamTask/HarnessState/PsycheWeights/TeamUtterance/Handoff/LeaderPlan/AgentLiveView/TeammateIdentity/PersistedTeammate/TeamSpawnSpec/TeamSendResult types
 - team-state-store.ts: TeamStateStore, teamProject and workspaceIdentity scope teammates to their checkout. listLegacyTeammates reads only safe identity fields from unbound files.
 - team-parser.ts: Team command parser - parseTeamCommand/buildTeamHelp for /team:* subcommands
-- team-runtime.ts: TeamRuntime class - teammate registry, stable internal labels plus visible teammate names, per-teammate send queue, lifecycle, durable tasks, mailbox + permission + transcript wiring; uses SubAgentRuntime for agent spawning
-- team-runtime-helpers.ts: TeamRuntime helper boundary - teammate prompt construction, harness turn preparation, live event projection, tool selection, path guards, label/role/text helpers
-- team-ui.ts: Team message renderer, list/status/task formatting, dashboard visibility/timer ownership, realtime observer, and speaker-stream emission helpers used by index.ts
+- team-runtime.ts: TeamRuntime owns checkout membership, profile-bound and cancellable sends, durable tasks, transcripts, mail and permissions
+- team-runtime-helpers.ts: Teammate prompts, model role routing, harness turns, live events, tool selection, path guards, labels and text helpers
+- team-ui.ts: Team message rendering, pending permission rows, list/status/task formatting, dashboard and live observer helpers
 - team-orchestrator.ts: Leader plans, dependency validation, bounded harness cycles, @mention handoffs and completion checks
+- workflow-template.ts: /workflow list, init, show and run for profile-local JSON templates with explicit confirmation, deadlines and task control
 - team-task-store.ts: TeamTaskStore class - durable shared task list in <storageDir>/tasks.json with claim/status updates
 - team-harness.ts: Assignment-specific progress, phase instructions, checkpoints, feature validation and code-bound test receipts
 - team-presets.ts: Preset definitions and executor - solo/duo/squad spawning, model-assisted auto team selection, heuristic fallback

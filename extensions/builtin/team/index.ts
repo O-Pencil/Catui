@@ -1,5 +1,5 @@
 /**
- * [WHO]: AgentTeam extension, registers project-scoped /team commands, task controls and dashboard
+ * [WHO]: AgentTeam extension, registers project-scoped /team commands, /workflow templates, task controls and dashboard
  * [FROM]: Depends on @catui/tui, core/extensions-host/types, ./team-runtime, ./team-parser, ./team-types, ./team-harness, ./team-presets, ./team-dashboard
  * [TO]: Consumed by builtin-extensions.ts as default extension
  * [HERE]: extensions/builtin/team/index.ts - AgentTeam extension entry point
@@ -30,7 +30,8 @@ import { TeamRuntime } from "./team-runtime.js";
 import { listLegacyTeammates, teamProject } from "./team-state-store.js";
 import { buildTeamHelp, getTeamArgumentCompletions, parseTeamCommand, VALID_ROLES } from "./team-parser.js";
 import type { PersistedTeammate } from "./team-types.js";
-import { executePreset, formatPresetResult } from "./team-presets.js";
+import { executePreset, formatPresetResult, PRESETS } from "./team-presets.js";
+import { teammateModel } from "./team-runtime-helpers.js";
 import { formatHarnessProgress } from "./team-harness.js";
 import { formatPsycheWeights } from "./team-psyche.js";
 import { createTeamUtterance, parseTeamMentions, runLeaderOrchestration } from "./team-orchestrator.js";
@@ -45,12 +46,14 @@ import {
 	formatTeammateList,
 	formatTeammateStatus,
 	setTeamActivity,
+	teamPermissionRows,
 	toggleTeamDashboard,
 	truncateForStatus,
 	updateTeamUi,
 } from "./team-ui.js";
 import { createTeamCreateTool } from "./team-tools/team-create-tool.js";
 import { createTeamDeleteTool } from "./team-tools/team-delete-tool.js";
+import { registerWorkflows } from "./workflow-template.js";
 
 export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 	const projects = new Map<string, Promise<TeamRuntime>>();
@@ -58,7 +61,9 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 		const project = teamProject(cwd);
 		let loaded = projects.get(project.id);
 		if (!loaded) {
-			const runtime = new TeamRuntime({ projectRoot: project.root, storageDir: api.agentDir && join(api.agentDir, "teams") });
+			const runtime = new TeamRuntime({
+				projectRoot: project.root, agentDir: api.agentDir, storageDir: api.agentDir && join(api.agentDir, "teams"),
+			});
 			loaded = runtime.load().then(() => runtime, error => {
 				projects.delete(project.id);
 				throw error;
@@ -95,11 +100,13 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 	// Register LLM-callable tools
 	api.registerTool(createTeamCreateTool(getRuntime));
 	api.registerTool(createTeamDeleteTool(getRuntime));
+	registerWorkflows(api, getRuntime);
 	api.supervision?.registerTaskSource?.("team", async ctx => {
 		const runtime = await getRuntime(ctx.cwd);
 		const tasks = await runtime.listTasks();
 		const show = (lines: string[]) => api.sendMessage({ customType: TEAM_MESSAGE_TYPE, content: lines.join("\n"), display: true });
 		return [
+			...teamPermissionRows(runtime),
 			...runtime.getAllTeammates().map(member => ({
 				id: member.identity.id.slice(0, 12),
 				title: member.identity.name,
@@ -115,7 +122,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 				},
 			})),
 			...tasks.map(task => ({
-				id: `task-${task.id.slice(0, 12)}`, title: task.title, status: task.status, detail: task.ownerName,
+				id: `task-${task.id.slice(0, 12)}`, parentId: task.ownerId?.slice(0, 12), title: task.title, status: task.status, detail: task.ownerName,
 				actions: {
 					inspect: () => show(formatTaskList([task])),
 					...(!["cancelled", "done"].includes(task.status) && { stop: async () => {
@@ -226,12 +233,17 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 
 						try {
 							const observer = createTeamObserver(api, ctx, teamRuntime);
+							// Fail before model selection errors could trigger a heuristic fallback.
+							ctx.modelForRole?.("classification");
+							ctx.modelForRole?.("planning");
 							await runLeaderOrchestration(teamRuntime, {
 								taskDescription: parsed.taskDescription,
 								baseCwd: ctx.cwd,
 								model: ctx.model,
 								onRuntimeEvent: observer.onEvent,
-								completeSimple: ctx.completeSimple,
+								classify: (system, task) => ctx.completeSimple(system, task, "classification"),
+								completeSimple: (system, task) => ctx.completeSimple(system, task, "planning"),
+								modelForTeammate: role => teammateModel(ctx, role),
 								emitUtterance: (utterance, options) => emitTeamUtterance(api, utterance, options),
 							});
 							observer.flush();
@@ -308,8 +320,6 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							return;
 						}
 
-						const model = ctx.model;
-
 						setTeamActivity(ctx, [`Team: sending task to ${parsed.target}...`]);
 						const targetTeammate = teamRuntime.getTeammate(parsed.target);
 						emitTeamUtterance(
@@ -327,7 +337,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 
 						try {
 							const observer = createTeamObserver(api, ctx, teamRuntime);
-							const result = await teamRuntime.send(parsed.target, parsed.message, model, {
+							const result = await teamRuntime.send(parsed.target, parsed.message, teammateModel(ctx, targetTeammate?.identity.role), {
 								onEvent: observer.onEvent,
 							});
 							observer.flush();
@@ -365,7 +375,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 									const handoffResult = await teamRuntime.send(
 										handoffTarget.identity.name,
 										`Handoff from ${teammate ? formatSpeakerName(teammate) : result.teammateName}: ${mention.task}`,
-										model,
+										teammateModel(ctx, handoffTarget.identity.role),
 										{ onEvent: observer.onEvent },
 									);
 									emitTeamUtterance(
@@ -568,7 +578,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 								parsed.presetName,
 								parsed.taskDescription,
 								ctx.cwd,
-								ctx.model,
+								teammateModel(ctx, PRESETS[parsed.presetName].autoStart ? PRESETS[parsed.presetName].teammates[0]?.role : undefined),
 								observer.onEvent,
 							);
 							observer.flush();
