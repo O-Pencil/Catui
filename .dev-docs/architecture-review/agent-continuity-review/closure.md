@@ -1,0 +1,29 @@
+# Implementation and acceptance
+
+[Design and placement](README.md) started at 3ef0416. No new default extension, published dependency or remote service is required.
+
+| Finding | Implementation and user path | Verification |
+| --- | --- | --- |
+| CT01 | SessionManager validates the journal, guards writes and deletions, and copies a recoverable prefix into a new file. The CLI restores profile-local limits before discovery. Attachment syntax stays at input boundaries. Live agents own delivery receipts. | Session header, picker, CLI policy, path and task supervision tests. Built CLI tested with damaged files and a project extension sentinel on restricted resume. |
+| CT02 | The editor reuses wrapped lines and the mode groups streaming renders. Prompt assembly reports effective instruction sources and skipped candidates. MCP starts up to four connections at a time and supports opt-in lazy discovery and local reconnect. | Editor layout equivalence, timing, stream redraw, CLI runtime provenance, fast/slow MCP, cancellation and reload tests. |
+| CT03 | The task center displays child and shell handles and surfaces recoverable Git previews and MCP tasks. Search visits older branches on demand. The terminal can transfer input to a second session. RPC owns reconnect receipts and pending dialogs. | Worktree, session listing, PTY, two-client WebSocket and mobile state tests. See [recovery](../../../docs/session-recovery.md), [task actions](../../../docs/task-supervision.md) and [remote scope](../../../docs/remote-recovery.md). |
+| CT04 | NanoMem owns storage, hook and command policies. Trusted profile settings select role models and workspace-specific grants. Team owns confirmed JSON workflows and assignment budgets. | Read-only directory snapshots, dual-write deletion, cross-checkout separation, command dispatch, scripted model calls, file denials and workflow tests. See [controls](../../../docs/session-controls.md) and [workflow templates](../../../docs/workflows.md). |
+
+## PR checks
+
+- Module maps and production headers are synchronized. The baseline is unchanged. The structure gate reports 37 known oversize files. No new entry was allowed.
+- `npm run verify:full` passed. The test invocations reported 1,158 passes and no skips or failures. Suites can overlap. All 16 harness cases passed with zero policy violations, replay divergences or unpaired tool calls. After the final completion-key fix, the five gates, structure, dist boundary, contract, 28 memory package cases and 22 command/runtime cases were rerun successfully.
+- The memory package is compiled independently. Its policy adapter uses the existing extension protocol. The host exposes optional model roles, request sources, lazy MCP startup, task metadata, session controls, child permission limits and RPC recovery fields. Existing callers can omit the new options. Session file validation is intentionally stricter. The memory command is now registered by NanoMem, with a terminal fallback when unavailable.
+- Compared named TypeScript exports against 3ef0416 using the compiler API. All nine public entry points retain their 220 entry/name pairs. This checks names only. The type and behavior changes above still affect downstream callers.
+- All 30 scripted model cases passed. Aggregate request counts (109), schema bytes (734,753) and prompt bytes (204,558) matched the local offline baseline on those fixtures. These measurements exclude the default interactive extension set. Choosing a workflow, review, follow-up or lazy discovery can add requests. No per-turn routing classifier was added.
+- The 1,000-line benchmark measured Up plus rendering after warm-up at 100 columns. The final short and wrapped P95s were 0.34 ms and 0.32 ms. A concurrent build run reached 6.39 ms and 1.13 ms. Both were within the 16 ms target. This excludes terminal writes and the initial layout. Three isolated startup samples per phase and profile completed. Hardware and concurrent load affect timing.
+- Supplementary checks included the 28-case memory package suite and 172 editor, input, stream, remote and mobile tests. The strict mobile build passed with a Vite warning for a main bundle around 534 kB. Actual hardware, external providers and Windows terminal behavior were not exercised.
+- Offline smoke used disposable profiles with a scripted provider. It covered startup and resume, preserving corrupted input, no storage for disabled or read-only memory with an empty store, command availability in three RPC modes and foreground handoff through a pseudo-terminal. The built terminal accepted `/memory explain`, pause and resume, `/context sources` and `/workflow list` in a read-only memory session.
+
+## Release and recovery boundaries
+
+Publish the updated standalone `catui-mem` before distributing the host, then verify the installed package resolves the new controls. A limited session skips an older memory package that lacks the policy adapter. No npm version or tag is created by these changes.
+
+Reopen CT01 for a stale write, authority gain on resume or unintended target path. Reopen CT02 if the editor exceeds the timing budget or a disposed server can republish tools. Reopen CT03 on replay, cross-session delivery or an apply without verified evidence. Reopen CT04 for memory mutation in a limited mode, a project-supplied grant or routing override, or unconfirmed workflow execution.
+
+Recovery is intentionally bounded. Git previews require the retained worktree and evidence. Remote tasks require the original server, account, allowed tool and retained task. Chat receipts are scoped to the running server and session epoch. Shell processes, temporary snapshots and incomplete workers are never restarted automatically. The [terminal handoff](../../../docs/parallel-sessions.md) shares the workspace and suspends the original UI until return.

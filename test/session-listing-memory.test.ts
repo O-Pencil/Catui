@@ -1,6 +1,6 @@
 /**
- * [WHO]: SessionManager.listAll() bounded search-index regression coverage
- * [FROM]: Depends on core/session/session-manager.ts and temporary JSONL fixtures
+ * [WHO]: SessionManager.listAll() bounded search-index and full-text picker coverage
+ * [FROM]: Depends on SessionManager, session-search, SessionSelectorComponent and temporary JSONL fixtures
  * [TO]: None (test-only)
  * [HERE]: test/session-listing-memory.test.ts - prevents session history scans from retaining unbounded message text
  */
@@ -11,8 +11,73 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { SessionManager } from "../core/session/session-manager.js";
+import { forkSearchHit, searchSessionText } from "../core/session/session-search.js";
 
 const MAX_SEARCH_TEXT_CHARS = 8 * 1024;
+
+test("full text finds a middle message and forks only that branch, even after a sibling was started", async t => {
+	const root = mkdtempSync(join(tmpdir(), "catui-find-session-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const session = SessionManager.create(root, root);
+	const first = session.appendMessage({ role: "user", timestamp: 1, content: "a".repeat(6000) });
+	const target = session.appendMessage({ role: "user", timestamp: 2, content: "Find 本文 inside 🐱" });
+	session.branch(first);
+	const other = session.appendMessage({ role: "user", timestamp: 3, content: "b".repeat(6000) });
+	session.appendCustomEntry("private", { title: "Find 本文 inside" });
+	const sessions = await SessionManager.list(root, root);
+	assert.equal(sessions[0].allMessagesText.length, MAX_SEARCH_TEXT_CHARS);
+	assert.doesNotMatch(sessions[0].allMessagesText, /本文/);
+	const controller = new AbortController();
+	const { hits } = await searchSessionText(sessions, "FIND 本文", controller.signal);
+	assert.equal(hits.length, 1);
+	assert.equal(hits[0].entryId, target);
+	assert.equal(hits[0].parentId, first);
+	assert.match(hits[0].snippet, /🐱/);
+	const copy = SessionManager.open(forkSearchHit(hits[0]));
+	assert.equal(copy.getHeader()?.parentSession, session.getSessionFile());
+	assert.equal(copy.getLeafId(), target);
+	assert.deepEqual(copy.getEntries().map(e => e.id), [first, target]);
+	assert.ok(session.getEntry(other));
+	session.appendSessionInfo("changed");
+	assert.throws(() => forkSearchHit(hits[0]), /changed/);
+	session.releaseSessionFile();
+	const scan = searchSessionText(sessions, "find", controller.signal);
+	controller.abort();
+	await assert.rejects(scan, {name: "AbortError"});
+});
+
+test("the picker can fork at a matched entry across labels without leaving dangling parents", async t => {
+	const { initTheme } = await import("../modes/interactive/theme/theme.js");
+	const { SessionSelectorComponent } = await import("../modes/interactive/components/session-selector.js");
+	initTheme("dark");
+	const root = mkdtempSync(join(tmpdir(), "catui-picker-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const session = SessionManager.create(root, root);
+	const first = session.appendMessage({ role: "user", timestamp: 1, content: "start" });
+	session.appendLabelChange(first, "bookmark");
+	const target = session.appendMessage({ role: "user", timestamp: 2, content: "needle" });
+	const last = session.appendMessage({ role: "user", timestamp: 3, content: "after" });
+	session.releaseSessionFile();
+	const rows = await SessionManager.list(root, root);
+	let chosen: string | undefined;
+	const noop = () => {};
+	const picker = new SessionSelectorComponent(async () => rows, async () => [], path => { chosen = path; }, noop, noop, noop);
+	await new Promise<void>(resolve => setImmediate(resolve));
+	for (const c of "needle") picker.handleInput(c);
+	picker.handleInput("\x06");
+	for (let i = 0; i < 100 && !picker.render(120).join("\n").includes("Branch"); i++) {
+		await new Promise(resolve => setTimeout(resolve, 5));
+	}
+	assert.match(picker.render(120).join("\n"), /Enter to fork here/);
+	picker.handleInput("\r");
+	assert.ok(chosen);
+	assert.notEqual(chosen, session.getSessionFile());
+	const copy = SessionManager.open(chosen);
+	assert.equal(copy.getLabel(first), "bookmark");
+	assert.equal(copy.getEntry(target)?.parentId, first);
+	assert.equal(copy.getEntry(last), undefined);
+	assert.equal(SessionManager.open(session.getSessionFile()!).getLeafId(), last);
+});
 
 test("session listing keeps a bounded head-and-tail search index for large histories", async () => {
 	const agentDir = mkdtempSync(join(tmpdir(), "catui-session-listing-"));

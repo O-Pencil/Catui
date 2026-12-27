@@ -22,6 +22,7 @@ export interface BuildSystemPromptOptions {
   cwd?: string;
   /** Preloaded context files. */
   contextFiles?: Array<{ path: string; content: string }>;
+  onInstructions?: (files: Array<{ path: string; content: string; persona: boolean }>) => void;
   /** Preloaded skills. */
   skills?: Skill[];
   /** Soul injection text (AI personality) */
@@ -90,6 +91,7 @@ export function buildSystemPrompt(
   };
   const personaFiles = contextFiles.filter(isPersonaFile);
   const projectFiles = contextFiles.filter((f) => !isPersonaFile(f));
+  options.onInstructions?.([...personaFiles, ...projectFiles].map(f => ({ ...f, persona: isPersonaFile(f) })));
 
   if (customPrompt) {
     let prompt = customPrompt;

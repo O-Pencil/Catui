@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides createTeamUtterance(), buildLeaderPlan(), parseTeamMentions(), bounded runLeaderOrchestration() with verified outcomes
+ * [WHO]: Provides createTeamUtterance(), buildLeaderPlan(), dependencyError(), parseTeamMentions(), bounded runLeaderOrchestration() with verified outcomes
  * [FROM]: Team types, presets, runtime and shared check receipts
  * [TO]: Consumed by index.ts for structured speaker-stream rendering and leader-led team orchestration
  * [HERE]: extensions/builtin/team/team-orchestrator.ts - leader planning, mention parsing, and handoff execution
@@ -28,6 +28,8 @@ export interface LeaderOrchestrationOptions extends TeamStreamEmitter {
 	baseCwd: string;
 	maxTurns?: number;
 	model?: Model<any>;
+	modelForTeammate?: (role: PersistedTeammate["identity"]["role"]) => Model<any> | undefined;
+	classify?: LeaderOrchestrationOptions["completeSimple"];
 	onRuntimeEvent?: (event: TeamRuntimeEvent) => void;
 	completeSimple?: (systemPrompt: string, userMessage: string) => Promise<string | undefined>;
 }
@@ -115,7 +117,7 @@ export async function runLeaderOrchestration(
 	runtime: TeamRuntime,
 	options: LeaderOrchestrationOptions,
 ): Promise<LeaderOrchestrationResult> {
-	const autoPlan = await selectAutoTeamPlan(options.taskDescription, options.completeSimple);
+	const autoPlan = await selectAutoTeamPlan(options.taskDescription, options.classify ?? options.completeSimple);
 	const presetResult = await executePreset(
 		runtime,
 		autoPlan.presetName,
@@ -207,7 +209,8 @@ export async function runLeaderOrchestration(
 		const target = assignment.target.identity.name;
 		const assignmentId = assignment.subtaskId ?? assignment.handoff?.id;
 		const sendResult = await runtime.send(target,
-			buildAssignmentPrompt(options.taskDescription, assignment, leaderPlan, teammates), options.model,
+			buildAssignmentPrompt(options.taskDescription, assignment, leaderPlan, teammates),
+			options.modelForTeammate?.(assignment.target.identity.role) ?? options.model,
 			{ onEvent: options.onRuntimeEvent, assignmentId })
 			.catch((error: unknown) => ({ success: false, error: String(error), response: "" }));
 		const replyText = sendResult.response || sendResult.error || "No response.";
@@ -502,7 +505,7 @@ function buildLeaderPlanHeuristic(userGoal: string, teammates: PersistedTeammate
 	return finalizePlan(userGoal, subtasks);
 }
 
-function dependencyError(subtasks: LeaderSubtask[]): string | undefined {
+export function dependencyError(subtasks: Pick<LeaderSubtask, "id" | "dependsOn">[]): string | undefined {
 	if (!subtasks.length) return "No actionable assignments were planned.";
 	const remaining = new Set(subtasks.map(step => step.id));
 	if (subtasks.some(step => step.dependsOn.some(id => !remaining.has(id)))) return "Unknown or ambiguous dependency.";

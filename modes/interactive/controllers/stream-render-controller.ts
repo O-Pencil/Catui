@@ -1,6 +1,6 @@
 /**
  * [WHO]: Provides StreamRenderController + StreamRenderContext (state/layout/loaders/toolTrace/runtime/
- *        escape/surface ports) and temporary MCP progress even when tool traces are hidden
+ *        escape/surface ports), coalesced streaming frames and temporary MCP progress
  * [FROM]: Depends on interactive-state (shared render fields), tui (Container/Text/Spacer/TUI/MarkdownTheme),
  *         components (Assistant/Tool/CatuiLoader), theme, agent-session (AgentSessionEvent), ai (Message),
  *         agent-core (AgentMessage), extensions-host (ToolDefinition), buddy pet-sprites (BuddyState)
@@ -158,9 +158,31 @@ export class StreamRenderController {
 
   constructor(private readonly ctx: StreamRenderContext) {}
 
+  private nextStreamFrame = 0;
+  private delayedFrame?: ReturnType<typeof setTimeout>;
+
+  // Update every message immediately, but spend at most one frame per 16ms
+  // on partial output. User input and completion still request a render directly.
+  private requestStreamFrame(): void {
+    if (this.delayedFrame) return;
+    const draw = () => {
+      this.delayedFrame = undefined;
+      this.nextStreamFrame = performance.now() + 16;
+      this.ctx.layout.requestRender();
+    };
+    const delay = this.nextStreamFrame - performance.now();
+    if (delay <= 0) draw();
+    else this.delayedFrame = setTimeout(draw, Math.ceil(delay));
+  }
+
   async handle(event: AgentSessionEvent): Promise<void> {
     dbg(`handle event: ${event.type}`);
     await this.ctx.surface.ensureInitialized();
+    if (event.type === "message_end" || event.type === "agent_end" || event.type === "agent_start") {
+      clearTimeout(this.delayedFrame);
+      this.delayedFrame = undefined;
+      this.nextStreamFrame = 0;
+    }
 
     this.ctx.layout.invalidateFooter();
 
@@ -285,7 +307,7 @@ export class StreamRenderController {
               }
             }
           }
-          this.ctx.layout.requestRender();
+          this.requestStreamFrame();
         }
         break;
 
@@ -377,7 +399,7 @@ export class StreamRenderController {
             true,
           );
           chatContainer.markDirty(component);
-          this.ctx.layout.requestRender();
+          this.requestStreamFrame();
         }
         break;
       }

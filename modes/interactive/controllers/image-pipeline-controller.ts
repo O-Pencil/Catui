@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides ImagePipelineController, ImagePipelineContext, Attachment — clipboard/attachment/image handling
+ * [WHO]: Provides ImagePipelineController, ImagePipelineContext, Attachment, clipboard images with source metadata
  * [FROM]: Depends on @catui/tui (Container/Component/matchesKey), @catui/ai (ImageContent),
  *         modes/utils (clipboard-image, image-resize), utils/mime, components/attachments-bar, theme
  * [TO]: Consumed by modes/interactive/interactive-mode.ts (constructs one, delegates paste/attachment/image methods)
@@ -7,15 +7,14 @@
  *
  * Extracted from InteractiveMode (P5 image-pipeline). Owns clipboard image paste, the attachments
  * bar state, attachment key navigation, and text→image extraction. Reads the editor-shell layout and
- * mount capabilities through a narrow ImagePipelineContext (no InteractiveMode reference). Behavior is
- * identical to the former InteractiveMode methods.
+ * mount capabilities through a narrow ImagePipelineContext.
  */
 
 import type { ImageContent } from "@catui/ai/types";
 import { type Component, Container, matchesKey } from "@catui/tui";
 import { detectSupportedImageMimeTypeFromFile } from "../../../utils/mime.js";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.js";
-import { formatDimensionNote, resizeImage } from "../../utils/image-resize.js";
+import { prepareFileImage, type PreparedFileImage } from "../../utils/image-resize.js";
 import { AttachmentsBarComponent } from "../components/attachments-bar.js";
 import { getThemeByName } from "../theme/theme.js";
 import * as fs from "node:fs";
@@ -32,6 +31,7 @@ export interface Attachment {
 export interface ImagePipelineContext {
   /** Current working directory (where clipboard images are written). */
   getCwd(): string;
+  getAutoResizeImages(): boolean;
   /** Request a TUI re-render. */
   requestRender(): void;
   /** Show a transient status line. */
@@ -174,10 +174,10 @@ export class ImagePipelineController {
   }
 
   /**
-   * Convert attachment files to ImageContent array for sending to the model.
+   * Pair the exact attachment bytes with the source label and dimensions.
    * Prefers in-memory bytes (clipboard) then falls back to disk read.
    */
-  async processAttachmentFiles(attachments: Attachment[]): Promise<ImageContent[]> {
+  async processAttachmentFiles(attachments: Attachment[]): Promise<PreparedFileImage[]> {
     const supportedMime = new Set([
       "image/png",
       "image/jpeg",
@@ -190,7 +190,7 @@ export class ImagePipelineController {
       return supportedMime.has(base) ? base : null;
     };
 
-    const result: ImageContent[] = [];
+    const result: PreparedFileImage[] = [];
     for (const attachment of attachments) {
       try {
         let mimeType = normalizedMime(attachment.mimeType);
@@ -214,16 +214,10 @@ export class ImagePipelineController {
 
         if (!mimeType) continue;
 
-        const resized = await resizeImage({
-          type: "image",
-          data: base64Content,
-          mimeType,
-        });
-        result.push({
-          type: "image",
-          mimeType: resized.mimeType,
-          data: resized.data,
-        });
+        result.push(await prepareFileImage(
+          { type: "image", data: base64Content, mimeType }, attachment.path,
+          this.ctx.getCwd(), this.ctx.getAutoResizeImages(),
+        ));
       } catch (error: unknown) {
         // Skip unreadable attachment files but log the error for debugging
         const errorMessage = error instanceof Error ? error.message : "Unknown error";
@@ -266,23 +260,12 @@ export class ImagePipelineController {
         const content = fs.readFileSync(filePath);
         const base64Content = content.toString("base64");
 
-        const resized = await resizeImage({
-          type: "image",
-          data: base64Content,
-          mimeType,
-        });
-        const dimensionNote = formatDimensionNote(resized);
-
-        images.push({
-          type: "image",
-          mimeType: resized.mimeType,
-          data: resized.data,
-        });
-
-        // Replace file path in text with a reference
-        const ref = dimensionNote
-          ? `[image: ${path.basename(filePath)}] ${dimensionNote}`
-          : `[image: ${path.basename(filePath)}]`;
+        const { image, label, dimensions } = await prepareFileImage(
+          { type: "image", data: base64Content, mimeType }, filePath,
+          this.ctx.getCwd(), this.ctx.getAutoResizeImages(),
+        );
+        images.push(image);
+        const ref = `[Image ${images.length}: "${label}"] ${dimensions}`;
         cleanedText = cleanedText.replace(filePath, ref);
       } catch {
         // Skip files that can't be read

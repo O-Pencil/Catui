@@ -222,20 +222,14 @@ export class ExtensionRunner {
 	private modelRegistry: ModelRegistry;
 	private errorListeners: Set<ExtensionErrorListener> = new Set();
 	private getModel: () => Model<any> | undefined = () => undefined;
-	private completeSimpleFn: (systemPrompt: string, userMessage: string) => Promise<string | undefined> = async () =>
+	private modelForRole: ExtensionContextActions["modelForRole"];
+	private completeSimpleFn: ExtensionContextActions["completeSimple"] = async () =>
 		undefined;
 	private completeSimpleWithUsageFn: (
 		systemPrompt: string,
 		userMessage: string,
 	) => Promise<CompletionResult | undefined> = async () => undefined;
-	private completeJsonFn:
-		| ((
-				systemPrompt: string,
-				userMessage: string,
-				schema: Record<string, unknown>,
-				options?: { toolName?: string; resultKey?: string },
-		  ) => Promise<string | undefined>)
-		| undefined;
+	private completeJsonFn: ExtensionContextActions["completeJson"];
 	private isIdleFn: () => boolean = () => true;
 	private waitForIdleFn: () => Promise<void> = async () => {};
 	private abortFn: () => void = () => {};
@@ -343,6 +337,7 @@ export class ExtensionRunner {
 
 		// Context actions (required)
 		this.getModel = contextActions.getModel;
+		this.modelForRole = contextActions.modelForRole;
 		this.completeSimpleFn = contextActions.completeSimple;
 		this.completeSimpleWithUsageFn = contextActions.completeSimpleWithUsage;
 		this.completeJsonFn = contextActions.completeJson;
@@ -818,8 +813,8 @@ export class ExtensionRunner {
 			get model() {
 				return getModel();
 			},
-			completeSimple: (systemPrompt: string, userMessage: string) =>
-				this.completeSimpleFn(systemPrompt, userMessage),
+			modelForRole: this.modelForRole,
+			completeSimple: (systemPrompt, userMessage, role) => this.completeSimpleFn(systemPrompt, userMessage, role),
 			completeSimpleWithUsage: (systemPrompt: string, userMessage: string) =>
 				this.completeSimpleWithUsageFn(systemPrompt, userMessage),
 			completeJson: this.completeJsonFn

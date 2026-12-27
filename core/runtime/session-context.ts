@@ -162,7 +162,8 @@ export interface SessionLifecycleControllerContext {
   /** Clear only the next-turn queue when forking; steering/follow-up queues are not part of fork behavior. */
   clearPendingNextTurnMessages(): void;
   sessionNewSession(parentSession: string | undefined): void;
-  sessionSetFile(path: string): void;
+  /** Validate before stopping the current turn and recheck on commit. */
+  prepareSessionFile(path: string): () => void;
   sessionCreateBranchedSession(parentId: string): void;
   getEntry(entryId: string): SessionEntry | undefined;
   buildSessionContext(): SessionContext;

@@ -1,5 +1,5 @@
 /**
- * [WHO]: SettingsManager class, two-tier settings (global + project-local), agent loop defaults
+ * [WHO]: SettingsManager, profile-only file rules and model roles, two-tier settings and agent loop defaults
  * [FROM]: Depends on ai, node:fs, proper-lockfile, config.ts
  * [TO]: Consumed by index.ts, main.ts, core/runtime/sdk.ts, cli/config-selector.ts, extensions/builtin/team/index.ts, modes/interactive/components/model-selector.ts, modes/interactive/components/config-selector.ts, and test files
  * [HERE]: core/platform/config/settings-manager.ts - user preferences aggregation
@@ -92,7 +92,21 @@ export type PackageSource =
 			themes?: string[];
 	  };
 
+export type ModelRole = "planning" | "coding" | "classification" | "memory" | "review";
+
+export interface FileApprovalRule {
+  workspace: string;
+  operation: "edit" | "write";
+  /** Exact relative file or a directory prefix ending in '/'. */
+  path: string;
+  decision: "allow" | "deny";
+}
+
 export interface Settings {
+	/** Only profile-level rules are trusted. Workspace settings cannot grant access. */
+	fileApprovalRules?: FileApprovalRule[];
+	/** Role overrides from the agent profile, using provider/model IDs. */
+	routing?: Partial<Record<ModelRole, string>>;
 	locale?: "en" | "zh"; // Language setting
 	lastChangelogVersion?: string;
 	defaultProvider?: string;

@@ -1,5 +1,5 @@
 /**
- * [WHO]: AutocompleteItem, SlashCommand, AutocompleteProvider, CombinedAutocompleteProvider
+ * [WHO]: AutocompleteItem, SlashCommand, AutocompleteProvider, CombinedAutocompleteProvider including quoted file references
  * [FROM]: Depends on child_process, fs, os, path, ./fuzzy.js
  * [TO]: Consumed by core/lib/tui/src/index.ts
  * [HERE]: core/lib/tui/src/autocomplete.ts -
@@ -100,7 +100,7 @@ function buildCompletionValue(
 	path: string,
 	options: { isDirectory: boolean; isAtPrefix: boolean; isQuotedPrefix: boolean },
 ): string {
-	const needsQuotes = options.isQuotedPrefix || path.includes(" ");
+	const needsQuotes = options.isQuotedPrefix || /\s/.test(path);
 	const prefix = options.isAtPrefix ? "@" : "";
 
 	if (!needsQuotes) {

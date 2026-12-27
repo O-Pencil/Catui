@@ -16,7 +16,7 @@ import { buildSessionOptions } from "./cli/session-options.js";
 import { selectSession } from "./cli/session-picker.js";
 import { applyPipedInput, createSessionManager, prepareInitialMessage } from "./cli/session-start.js";
 import { handleConfigCommand, handleMigrateCommand, reportSettingsErrors } from "./cli/subcommands.js";
-import { APP_NAME, PACKAGE_NAME, resolveAgentDirContext, VERSION } from "./config.js";
+import { APP_NAME, resolveAgentDirContext, VERSION } from "./config.js";
 import { ensureAgentMetadata } from "./core/agent-dir/agent-metadata.js";
 import { MigrationManager } from "./core/agent-dir/migration-tool.js";
 import { AuthStorage } from "./core/platform/config/auth-storage.js";
@@ -28,6 +28,7 @@ import { DefaultResourceLoader } from "./core/platform/config/resource-loader.js
 import { createAgentSession } from "./core/runtime/sdk.js";
 import { createDefaultRuntimeTools } from "./core/runtime/default-tools.js";
 import { SessionManager } from "./core/session/session-manager.js";
+import { guardSessionLimits, restoreLimits, resumeArguments } from "./core/runtime/session-policy.js";
 import { SettingsManager } from "./core/platform/config/settings-manager.js";
 
 import { time } from "./core/platform/timings.js";
@@ -61,7 +62,6 @@ import {
 import { getBuiltinExtensionPaths } from "./builtin-extensions.js";
 
 // Check if running in development mode (not production)
-const isDevelopment = process.env.NODE_ENV !== "production";
 const isCatuiProductApp = APP_NAME === "catui" || APP_NAME === "catui";
 
 // Route Node warnings (listener leaks, deprecations) into the diagnostics bus
@@ -119,7 +119,7 @@ export async function main(args: string[]) {
 	const agentDir = agentDirCtx.path;
 	ensureAgentMetadata(agentDirCtx);
 
-	const offlineMode = args.includes("--offline") || isTruthyEnvFlag(process.env.CATUI_OFFLINE);
+	let offlineMode = args.includes("--offline") || isTruthyEnvFlag(process.env.CATUI_OFFLINE);
 	if (offlineMode) {
 		process.env.CATUI_OFFLINE = "1";
 		process.env.CATUI_SKIP_VERSION_CHECK = "1";
@@ -140,6 +140,36 @@ export async function main(args: string[]) {
 
 	// Run migrations (pass cwd for project-local migrations)
 	const cwd = resolveWorkingDirectory(firstPass.cwd);
+	// Resolve the selected policy before migrations, project discovery or executable extensions.
+	let sessionManager: SessionManager | undefined;
+	if (firstPass.resume) {
+		initTheme("warm", false);
+		KeybindingsManager.create(agentDirCtx);
+		const selectedPath = await selectSession(
+			(onProgress) => SessionManager.list(cwd, firstPass.sessionDir, onProgress, agentDirCtx),
+			(onProgress) => SessionManager.listAll(onProgress, agentDirCtx),
+		);
+		if (!selectedPath) return;
+		sessionManager = SessionManager.open(selectedPath, firstPass.sessionDir, agentDirCtx);
+	} else if (!firstPass.export && firstPass.listModels === undefined) {
+		sessionManager = await createSessionManager(firstPass, cwd, agentDirCtx)
+			?? SessionManager.create(cwd, firstPass.sessionDir, agentDirCtx);
+	}
+	const limits = sessionManager
+		? restoreLimits(agentDir, sessionManager, firstPass, firstPass.resetSessionPolicy)
+		: {};
+	Object.assign(firstPass, limits);
+	if (firstPass.offline && !offlineMode) {
+		offlineMode = true;
+		process.env.CATUI_OFFLINE = "1";
+		process.env.CATUI_SKIP_VERSION_CHECK = "1";
+	}
+	// Extension factories run before CLI extension flags are available.
+	process.env.CATUI_MEMORY_MODE = firstPass.memory ?? "auto";
+	process.env.CATUI_MEMORY_SCOPE = firstPass.memoryScope ?? "agent";
+	if (firstPass.permission && firstPass.extensions?.length) {
+		throw new Error("This session's permission profile does not allow executable extensions.");
+	}
 	const { migratedAuthProviders: migratedProviders, deprecationWarnings } = firstPass.permission
 		? { migratedAuthProviders: [], deprecationWarnings: [] }
 		: runMigrations(cwd, agentDirCtx);
@@ -214,20 +244,10 @@ export async function main(args: string[]) {
 	for (const { path, error } of extensionsResult.errors) {
 		console.error(chalk.red(`Failed to load extension "${path}": ${error}`));
 	}
-	if (isCatuiProductApp) {
-		const nanomemLoaded = extensionsResult.extensions.some((e) => e.path.includes("nano-mem"));
-		const nanomemFailed = extensionsResult.errors.some((e) => e.path.includes("nano-mem"));
-		// Only show NanoMem status in development mode (not production)
-		if (isDevelopment) {
-			if (!nanomemLoaded && (defaultExtPaths.length === 0 || nanomemFailed)) {
-				console.error(
-					chalk.dim(`NanoMem (persistent memory) not loaded. Reinstall: npm install -g ${PACKAGE_NAME}`),
-				);
-			} else if (nanomemLoaded) {
-				const nanomemExt = extensionsResult.extensions.find((e) => e.path.includes("nano-mem"));
-				console.error(chalk.dim(`NanoMem extension loaded: ${nanomemExt?.path ?? "nano-mem"}`));
-			}
-		}
+	if (isCatuiProductApp && !firstPass.permission && !firstPass.noExtensions &&
+		(firstPass.memory === "read-only" || firstPass.memoryScope === "project") &&
+		!extensionsResult.extensions.some(ext => ext.commands.has("memory"))) {
+		console.error(chalk.yellow("NanoMem controls unavailable. Memory is disabled. Check your installed catui-mem version."));
 	}
 
 	// Apply pending provider registrations from extensions immediately
@@ -243,9 +263,11 @@ export async function main(args: string[]) {
 
 	// Fire-and-forget: discover remote models from /models endpoints.
 	// Non-blocking — results are cached and merged on next model list access.
-	modelRegistry.refreshWithDiscovery().catch(() => {
-		// Discovery failures are non-fatal; cached/stale data still works
-	});
+	if (!offlineMode) {
+		modelRegistry.refreshWithDiscovery().catch(() => {
+			// Keep cached data available when discovery fails.
+		});
+	}
 
 	const extensionFlags = new Map<string, { type: "boolean" | "string" }>();
 	for (const ext of extensionsResult.extensions) {
@@ -256,7 +278,13 @@ export async function main(args: string[]) {
 
 	// Second pass: parse args with extension flags
 	profileCheckpoint("before_args_parse_2");
-	const parsed = parseArgs(args, extensionFlags);
+	const parsed = Object.assign(parseArgs(args, extensionFlags), limits);
+	if (parsed.session !== firstPass.session || parsed.agent !== firstPass.agent || parsed.cwd !== firstPass.cwd ||
+		parsed.noSession !== firstPass.noSession || parsed.continue !== firstPass.continue ||
+		parsed.resume !== firstPass.resume || parsed.sessionDir !== firstPass.sessionDir ||
+		parsed.permission !== firstPass.permission || parsed.resetSessionPolicy !== firstPass.resetSessionPolicy) {
+		throw new Error("Ambiguous session or permission flags. Specify extension arguments separately.");
+	}
 	profileCheckpoint("args_parsed_2");
 	const parsedCwd = resolveWorkingDirectory(parsed.cwd);
 	profileCheckpoint("cwd_resolved", "args_parsed_2");
@@ -338,26 +366,7 @@ export async function main(args: string[]) {
 		scopedModels = await resolveModelScope(modelPatterns, modelRegistry);
 	}
 
-	// Create session manager based on CLI flags
-	let sessionManager = await createSessionManager(parsed, parsedCwd, agentDirCtx);
-
-	// Handle --resume: show session picker
-	if (parsed.resume) {
-		// Initialize keybindings so session picker respects user config
-		KeybindingsManager.create(agentDirCtx);
-
-		const selectedPath = await selectSession(
-			(onProgress) => SessionManager.list(parsedCwd, parsed.sessionDir, onProgress, agentDirCtx),
-			(onProgress) => SessionManager.listAll(onProgress, agentDirCtx),
-		);
-		if (!selectedPath) {
-			console.log(chalk.dim("No session selected"));
-			stopThemeWatcher();
-			process.exit(0);
-		}
-		sessionManager = SessionManager.open(selectedPath, undefined, agentDirCtx);
-	}
-
+	if (sessionManager) guardSessionLimits(agentDir, sessionManager, parsed, parsed.resetSessionPolicy);
 	const { options: sessionOptions, cliThinkingFromModel } = buildSessionOptions(
 		parsed,
 		scopedModels,
@@ -373,7 +382,8 @@ export async function main(args: string[]) {
 	// prompt is usable immediately instead of blocking on MCP server spawn (the
 	// npx-based default servers measure ~20s). One-shot modes (print/acp/rpc)
 	// keep synchronous MCP load so tools are present before their first turn.
-	sessionOptions.deferMcpInit = isInteractive && !parsed.acp;
+	sessionOptions.deferMcpInit = isInteractive && !parsed.acp && parsed.mcpStartup !== "lazy";
+	sessionOptions.mcpStartup = parsed.mcpStartup;
 	// Reserve stdout for the requested answer, event stream or transport.
 	if (!isInteractive) sessionOptions.logger = { info: console.error, warn: console.warn, error: console.error };
 	sessionOptions.cwd = parsedCwd;
@@ -479,6 +489,7 @@ export async function main(args: string[]) {
 			const workspaceSessionManager = parsed.noSession
 				? SessionManager.inMemory(resolvedWorkspaceCwd, agentDirCtx)
 				: SessionManager.create(resolvedWorkspaceCwd, parsed.sessionDir, agentDirCtx);
+			guardSessionLimits(agentDir, workspaceSessionManager, parsed);
 			const { options: workspaceSessionOptions } = buildSessionOptions(
 				parsed,
 				workspaceScopedModels,
@@ -493,6 +504,7 @@ export async function main(args: string[]) {
 			workspaceSessionOptions.resourceLoader = workspaceResourceLoader;
 			workspaceSessionOptions.settingsManager = workspaceSettingsManager;
 			workspaceSessionOptions.enableMCP = sessionOptions.enableMCP;
+			workspaceSessionOptions.mcpStartup = sessionOptions.mcpStartup;
 			workspaceSessionOptions.enableSoul = sessionOptions.enableSoul;
 
 			const { session: workspaceSession } = await createAgentSession(workspaceSessionOptions);
@@ -532,6 +544,9 @@ export async function main(args: string[]) {
 			initialMessage,
 			initialImages,
 			initialMessages: parsed.messages,
+			resumeArgs: [...resumeArguments(parsed), ...(parsed.agent ? ["--agent", agentDirCtx.id] : []),
+				...(parsed.toolLoading ? ["--tool-loading", parsed.toolLoading] : []),
+				...(parsed.sessionDir ? ["--session-dir", resolve(parsed.sessionDir)] : [])],
 			verbose: parsed.verbose,
 		});
 		await mode.run();

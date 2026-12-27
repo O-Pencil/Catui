@@ -100,11 +100,36 @@ test("idle submit hands processed @-mention prompt to the external main loop inp
 			externalInputs[0] ?? "",
 			/The following files are referenced via @-mentions in the user's message\./,
 		);
-		assert.match(externalInputs[0] ?? "", /### @example\.ts \(entire file\)/);
+		assert.match(externalInputs[0] ?? "", /### File "example\.ts" \(entire file\)/);
 		assert.match(externalInputs[0] ?? "", /1\texport const value = 1;/);
 		assert.match(externalInputs[0] ?? "", /Please review \[file: example\.ts\]$/);
 		assert.doesNotMatch(externalInputs[0] ?? "", /Please review @example\.ts$/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("both idle and steering submissions deliver numbered images through the multimodal path", async () => {
+	for (const streaming of [false, true]) {
+		const { context, externalInputs } = createContext();
+		const images = ["first", "second"].map(data => ({ type: "image" as const, data, mimeType: "image/png" }));
+		context.image.takePendingAttachments = () => [{ path: "second.png" }];
+		context.image.extractImagesFromText = async text => ({ text, images: [images[0]] });
+		context.image.processAttachmentFiles = async () => [
+			{ image: images[1], label: "second.png", dimensions: "[Image: original 12x34]" },
+		];
+		context.session.getModel = () => ({ input: ["text", "image"] }) as never;
+		context.session.isStreaming = () => streaming;
+		let sent = false;
+		context.session.promptAfterRender = async (text, options) => {
+			assert.match(text, /Image 2: "second\.png".*12x34/);
+			assert.ok(text.endsWith("compare"));
+			assert.deepEqual(options?.images, images);
+			assert.equal(options?.streamingBehavior, streaming ? "steer" : undefined);
+			sent = true;
+		};
+		await new InputSubmitController(context).handleSubmit("compare");
+		assert.equal(sent, true);
+		assert.deepEqual(externalInputs, []);
 	}
 });

@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides useSessionStore and the session mirror state/actions (messages, commands, sessions, models, dialogs, widgets, toasts)
+ * [WHO]: Provides useSessionStore, scoped dialog recovery and in-memory review of unconfirmed messages
  * [FROM]: Depends on zustand, src/protocol/client, src/protocol/types
  * [TO]: Consumed by src/state/wiring.ts, src/views/* (ChatView, Transcript, SessionDrawer, ModelSheet, ExtensionDialog, Composer, Toaster)
  * [HERE]: apps/mobile/src/state/session-store.ts - mobile-side mirror of the agent session: hydrated by get_state/get_messages/get_commands snapshots, kept live by the broadcast AgentEvent stream; reconnects resync from snapshots and missed deltas self-heal at message_end/tool_execution_end boundaries (they carry full payloads)
@@ -9,7 +9,8 @@ import { remoteClient, type ConnectionStatus } from "../protocol/client";
 import type {
 	AgentMessage,
 	ModelInfo,
-	RpcExtensionUIRequest,
+	RpcDialog,
+	RpcInputStatus,
 	RpcResponse,
 	RpcServerMessage,
 	RpcSessionListEntry,
@@ -25,10 +26,16 @@ export interface Toast {
 }
 
 /** Dialog requests that need an interactive answer (select/confirm/input/editor). */
-export type PendingDialog = Extract<
-	RpcExtensionUIRequest,
-	{ method: "select" | "confirm" | "input" | "editor" | "openExternalEditor" }
->;
+export type PendingDialog = RpcDialog;
+
+type InputKind = "prompt" | "steer" | "follow_up";
+interface SentInput {
+	id: string;
+	text: string;
+	sessionId: string;
+	epoch?: string;
+	status: "sending" | "checking" | "failed" | "unknown";
+}
 
 /** Per-endpoint pairing probe result (healthz fetch distinguishes network vs token failures). */
 export interface PairingProbe {
@@ -52,6 +59,8 @@ interface SessionStore {
 	sessions: RpcSessionListEntry[];
 	models: ModelInfo[];
 	dialogs: PendingDialog[];
+	synced: boolean;
+	sentInputs: SentInput[];
 	widgets: Record<string, string[] | undefined>;
 	toasts: Toast[];
 	/** Bump to scroll transcript to bottom. */
@@ -67,6 +76,8 @@ interface SessionStore {
 	sendPrompt(text: string): Promise<void>;
 	steer(text: string): Promise<void>;
 	followUp(text: string): Promise<void>;
+	submitInput(kind: InputKind, text: string): Promise<void>;
+	dismissInput(id: string): void;
 	abort(): Promise<void>;
 	switchSession(sessionPath: string): Promise<void>;
 	newSession(): Promise<void>;
@@ -93,6 +104,30 @@ function upsertMessage(messages: AgentMessage[], incoming: AgentMessage): AgentM
 }
 
 let toastId = 1;
+let syncGeneration = 0;
+
+function inputId(): string {
+	return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function settle(inputs: SentInput[], id: string, status: RpcInputStatus | "checking"): SentInput[] {
+	if (status === "accepted") return inputs.filter(input => input.id !== id);
+	return inputs.map(input => input.id === id && input.status !== "failed"
+		? { ...input, status: status === "pending" ? "sending" : status } : input);
+}
+
+function reconcile(inputs: SentInput[], state: RpcSessionState): SentInput[] {
+	const recovery = state.recovery;
+	const receipts = new Map(recovery?.receipts.map(r => [r.inputId, r.status]));
+	return inputs.flatMap<SentInput>(input => {
+		if (input.sessionId !== state.sessionId) return [];
+		const status = input.epoch === recovery?.epoch ? receipts.get(input.id) : undefined;
+		if (status === "accepted") return [];
+		if (status === "failed" || input.status === "failed") return [{ ...input, status: "failed" }];
+		if (status === "pending") return [{ ...input, status: "sending" }];
+		return [{ ...input, status: input.status === "checking" ? "unknown" : input.status }];
+	});
+}
 
 export const useSessionStore = create<SessionStore>()((set, get) => ({
 	status: "idle",
@@ -105,14 +140,37 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 	sessions: [],
 	models: [],
 	dialogs: [],
+	synced: false,
+	sentInputs: [],
 	widgets: {},
 	toasts: [],
 	scrollSignal: 0,
 
-	setStatus: (status, detail) => set({ status, statusDetail: detail }),
+	setStatus: (status, detail) => {
+		syncGeneration++;
+		set(s => ({
+			status, statusDetail: detail, dialogs: [], synced: false,
+			sentInputs: status === "idle" ? [] : s.sentInputs.map(input =>
+				input.status === "sending" ? { ...input, status: "checking" as const } : input),
+			...(status === "idle" ? { state: null, messages: [], commands: [], sessions: [], models: [],
+				widgets: {}, toasts: [], editorPrefill: undefined } : {}),
+		}));
+	},
 
 	handleServerMessage: (message) => {
 		switch (message.type) {
+			case "remote_session_changed":
+				set({ state: null, dialogs: [], synced: false, sentInputs: [], messages: [], widgets: {}, editorPrefill: undefined });
+				void get().resync();
+				return;
+			case "remote_input_settled":
+				if (get().state?.recovery?.epoch === message.epoch) {
+					set(s => ({ sentInputs: settle(s.sentInputs, message.inputId, message.status) }));
+				}
+				return;
+			case "extension_ui_closed":
+				set(s => ({ dialogs: s.dialogs.filter(dialog => dialog.id !== message.id) }));
+				return;
 			case "extension_ui_request": {
 				if (message.method === "notify") {
 					set((s) => ({
@@ -140,7 +198,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 					return;
 				}
 				// Interactive dialogs queue up; oldest renders first (server keeps its own timeout)
-				set((s) => ({ dialogs: [...s.dialogs, message] }));
+				set((s) => s.dialogs.some(dialog => dialog.id === message.id) ? s : { dialogs: [...s.dialogs, message] });
 				return;
 			}
 
@@ -207,32 +265,29 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
 	resync: async () => {
 		if (!remoteClient.connected) return;
-		const [stateResponse, messagesResponse, commandsResponse] = await Promise.allSettled([
-			remoteClient.send({ type: "get_state" }),
-			remoteClient.send({ type: "get_messages" }),
-			remoteClient.send({ type: "get_commands" }),
+		const generation = ++syncGeneration;
+		// Apply dialog state upon receiving its frame. Later answers must win even
+		// while a large transcript is still arriving.
+		await Promise.allSettled([
+			remoteClient.send({ type: "get_state" }).then(response => {
+				if (generation !== syncGeneration || !response.success || !response.data) return;
+				const state = response.data as RpcSessionState;
+				set(s => ({
+					state, synced: true, sentInputs: reconcile(s.sentInputs, state),
+					dialogs: state.recovery?.dialogs ?? (!s.state || s.state.sessionId === state.sessionId ? s.dialogs : []),
+				}));
+			}),
+			remoteClient.send({ type: "get_messages" }).then(response => {
+				if (generation !== syncGeneration || !response.success) return;
+				const data = response.data as { messages?: AgentMessage[] } | undefined;
+				set(s => ({ messages: (data?.messages ?? []).filter(isTranscriptMessage), scrollSignal: s.scrollSignal + 1 }));
+			}),
+			remoteClient.send({ type: "get_commands" }).then(response => {
+				if (generation !== syncGeneration || !response.success) return;
+				const data = response.data as { commands?: RpcSlashCommand[] } | undefined;
+				set({ commands: data?.commands ?? [] });
+			}),
 		]);
-		const patch: {
-			state?: RpcSessionState;
-			messages?: AgentMessage[];
-			commands?: RpcSlashCommand[];
-			scrollSignal?: number;
-		} = {};
-		if (stateResponse.status === "fulfilled" && stateResponse.value.success) {
-			patch.state = (stateResponse.value.data as RpcSessionState | undefined) ?? undefined;
-		}
-		if (messagesResponse.status === "fulfilled" && messagesResponse.value.success) {
-			const data = messagesResponse.value.data as { messages?: AgentMessage[] } | undefined;
-			patch.messages = (data?.messages ?? []).filter(isTranscriptMessage);
-			patch.scrollSignal = get().scrollSignal + 1;
-		}
-		if (commandsResponse.status === "fulfilled" && commandsResponse.value.success) {
-			const data = commandsResponse.value.data as { commands?: RpcSlashCommand[] } | undefined;
-			patch.commands = data?.commands ?? [];
-		}
-		if (Object.keys(patch).length > 0) {
-			set(patch);
-		}
 	},
 
 	refreshSessions: async () => {
@@ -261,29 +316,25 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 		}
 	},
 
-	sendPrompt: async (text) => {
-		try {
-			await remoteClient.send({ type: "prompt", message: text });
-		} catch (e) {
-			set((s) => ({
-				toasts: [...s.toasts, { id: toastId++, message: `Send failed: ${(e as Error).message}`, kind: "error" }],
-			}));
-		}
-	},
+	sendPrompt: text => get().submitInput("prompt", text),
+	steer: text => get().submitInput("steer", text),
+	followUp: text => get().submitInput("follow_up", text),
+	dismissInput: id => set(s => ({ sentInputs: s.sentInputs.filter(input => input.id !== id) })),
 
-	steer: async (text) => {
+	submitInput: async (type, text) => {
+		const { state, synced } = get();
+		if (!state || !synced) return;
+		const epoch = state.recovery?.epoch;
+		const id = inputId();
+		const input = epoch ? { epoch, inputId: id } : undefined;
+		set(s => ({ sentInputs: [...s.sentInputs, { id, text, epoch, sessionId: state.sessionId, status: "sending" }] }));
 		try {
-			await remoteClient.send({ type: "steer", message: text });
+			const response = await remoteClient.send({ type, message: text, input });
+			const receipt = response.success ? response.data as { status?: RpcInputStatus } | undefined : undefined;
+			set(s => ({ sentInputs: settle(s.sentInputs, id, response.success ? receipt?.status ?? "accepted" : "failed") }));
 		} catch {
-			// ignore
-		}
-	},
-
-	followUp: async (text) => {
-		try {
-			await remoteClient.send({ type: "follow_up", message: text });
-		} catch {
-			// ignore
+			set(s => ({ sentInputs: settle(s.sentInputs, id, "checking") }));
+			if (remoteClient.connected) void get().resync();
 		}
 	},
 
@@ -341,6 +392,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 	},
 
 	answerDialog: (id, answer) => {
+		if (!get().synced || !remoteClient.connected || !get().dialogs.some(dialog => dialog.id === id)) return;
 		set((s) => ({ dialogs: s.dialogs.filter((dialog) => dialog.id !== id) }));
 		if (answer.cancelled) {
 			remoteClient.sendRaw({ type: "extension_ui_response", id, cancelled: true });

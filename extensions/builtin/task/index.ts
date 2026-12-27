@@ -45,8 +45,8 @@ export default async function taskExtension(api: ExtensionAPI) {
 	api.registerTool(createTaskGetTool(resolveTaskListId));
 	api.registerTool(createTaskUpdateTool(resolveTaskListId));
 	api.registerTool(createTaskListTool(resolveTaskListId));
-	api.registerTool(createTaskStopTool(resolveTaskListId));
-	api.registerTool(createTaskOutputTool(resolveTaskListId));
+	api.registerTool(createTaskStopTool(resolveTaskListId, api.supervision));
+	api.registerTool(createTaskOutputTool(resolveTaskListId, api.supervision));
 	api.registerTool(createToolSearchTool(() => {
 		const active = new Set(api.getActiveTools());
 		return api.getAllTools().filter(tool => active.has(tool.name));

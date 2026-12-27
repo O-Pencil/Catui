@@ -131,7 +131,9 @@ test("archive-restore: restores archived entries back to active stores", async (
 	}
 });
 
-test("archive-restore: auto revive restores strong archive matches for explicit queries", async () => {
+test("archive-restore: auto revive restores strong archive matches for explicit queries", async t => {
+	// The fixture was archived on April 4. Keep its decay interval fixed as wall time advances.
+	t.mock.method(Date, "now", () => Date.parse("2026-04-06T12:00:00.000Z"));
 	const memoryDir = await mkdtemp(join(tmpdir(), "nanomem-auto-revive-"));
 	const engine = new NanoMemEngine({ memoryDir });
 	const archiveV2Paths = getV2Paths(join(memoryDir, "_archive"));

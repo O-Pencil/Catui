@@ -50,6 +50,8 @@ export interface SubAgentRunState {
  */
 export interface SubAgentRunReport {
   runId: string;
+  /** A restarted session must confirm locally before applying any recovered file. */
+  recovered?: boolean;
   summary: string;
   findings: string[];
   /** Pending files in the current preview. */

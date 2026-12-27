@@ -1,6 +1,6 @@
 /**
  * [WHO]: SubAgentRunner manages scoped workers, frozen patches and conflict-safe write-back
- * [FROM]: Depends on node:fs/promises, node:path, core/sub-agent, core/workspace, core/runtime/sdk, core/tools, ./subagent-types
+ * [FROM]: Depends on node:fs/promises, node:path, core/sub-agent, core/workspace, core/runtime/sdk, core/tools, ./subagent-types and ./pending-work
  * [TO]: Consumed by ./index.ts
  * [HERE]: extensions/builtin/subagent/subagent-runner.ts - SubAgent orchestration logic
  */
@@ -19,6 +19,7 @@ import {
   createWorkspaceWriteGuard,
 } from "../../../core/tools/index.js";
 import type { SubAgentRunReport, SubAgentRunState } from "./subagent-types.js";
+import { PendingWork } from "./pending-work.js";
 
 /**
  * SubAgent Runner - handles spawning and managing SubAgents.
@@ -32,12 +33,51 @@ export class SubAgentRunner {
   private writing = false;
   private activeWorkspace: WorkspacePath | null = null;
   private currentBaseCwd: string | null = null;
+  private readonly receipts?: PendingWork;
 
-  constructor() {
+  constructor(private readonly scope?: { cwd: string; agentDir: string; sessionId: string }) {
+    if (scope) this.receipts = new PendingWork(scope.agentDir, scope.cwd, scope.sessionId);
     this.runtime = new SubAgentRuntime(new InProcessSubAgentBackend(options => createAgentSession({
       ...options, toolPermission: options.tools?.some(tool => tool.name === "write") ? "workspace-write" : "read-only",
     })));
     this.worktreeManager = new WorktreeManager();
+  }
+
+  async recoveries() {
+    return (await this.receipts?.list() ?? []).filter(item => item.runId !== this.currentState?.runId);
+  }
+
+  /** Only recreate a preview. Applying it is a separate, locally confirmed operation. */
+  async recover({ runId, proof }: Awaited<ReturnType<PendingWork["list"]>>[number]) {
+    if (!this.receipts || !this.scope || this.writing || this.abortController || this.activeWorkspace) {
+      throw new Error("Finish the current run or detach its workspace before recovery.");
+    }
+    this.writing = true;
+    const cwd = this.scope.cwd;
+    const patchPath = join(cwd, ".catui", "subagent-runs", `${runId}-${crypto.randomUUID()}.patch`);
+    let workspace: WorkspacePath | undefined;
+    try {
+      await this.receipts.update(runId, proof, async () => {
+        workspace = await this.worktreeManager.recoverGitPreview(proof, cwd, patchPath);
+        return this.worktreeManager.recoveryEvidence(workspace);
+      });
+      if (!workspace) throw new Error("The recovery preview is unavailable.");
+      const report: SubAgentRunReport = {
+        runId, recovered: true, success: true, duration: 0, findings: [],
+        summary: "Rebuilt the preview from the retained Git worktree. Review the new patch before applying.",
+        appliedFiles: proof.applied.map(([path]) => path),
+        changedFiles: this.worktreeManager.reviewedFiles(workspace),
+        workspacePath: workspace.path, patchPath, patchPreview: await this.readPatchPreview(patchPath),
+      };
+      this.currentState = { runId, phase: "done", startTime: Date.now(), workers: [], report };
+      this.currentBaseCwd = cwd;
+      this.activeWorkspace = workspace;
+    } catch (error) {
+      if (workspace) this.worktreeManager.detach(workspace);
+      throw error;
+    } finally {
+      this.writing = false;
+    }
   }
 
   /**
@@ -143,6 +183,9 @@ export class SubAgentRunner {
       }
       this.abortController.signal.throwIfAborted();
       report.reportPath = await this.writeReport(baseCwd, report);
+      if (report.success && report.patchPath && workspace?.type === "worktree" && this.receipts) {
+        await this.receipts.update(runId, undefined, async () => this.worktreeManager.recoveryEvidence(workspace));
+      }
 
       this.currentState.report = report;
       this.currentState.phase = "done";
@@ -170,7 +213,7 @@ export class SubAgentRunner {
       }
       return report;
     } finally {
-      if (this.abortController.signal.aborted) this.detach();
+      if (this.abortController.signal.aborted) await this.detach();
       const shouldKeepWorkspace = !!this.currentState?.report?.workspacePath || this.currentState?.phase === "error";
       if (this.activeWorkspace && !shouldKeepWorkspace) {
         await this.worktreeManager.dispose(this.activeWorkspace);
@@ -201,9 +244,17 @@ export class SubAgentRunner {
     const workspace = this.activeWorkspace;
     this.writing = true;
     try {
-      await action(workspace, cwd, report);
-      report.changedFiles = this.worktreeManager.reviewedFiles(workspace);
-      if (!report.changedFiles.length) report.appliedAt = Date.now();
+      const apply = async () => {
+        await action(workspace, cwd, report);
+        report.changedFiles = this.worktreeManager.reviewedFiles(workspace);
+        if (!report.changedFiles.length) report.appliedAt = Date.now();
+      };
+      if (this.receipts && workspace.type === "worktree") {
+        await this.receipts.update(report.runId, this.worktreeManager.recoveryEvidence(workspace), async () => {
+          await apply();
+          return report.appliedAt ? undefined : this.worktreeManager.recoveryEvidence(workspace);
+        });
+      } else await apply();
       try {
         report.reportPath = await this.writeReport(cwd, report);
       } catch (error) {
@@ -229,15 +280,37 @@ export class SubAgentRunner {
     });
   }
 
-  async applyLatest(selected?: string): Promise<SubAgentRunReport> {
+  async applyLatest(selected?: string, confirm?: (message: string) => Promise<boolean>): Promise<SubAgentRunReport> {
+    const report = this.currentState?.report;
+    if (report?.recovered) {
+      const patch = report.patchPath;
+      const pending = [...report.changedFiles];
+      if (!await confirm?.([patch, ...(selected ? [selected] : pending)].join("\n"))) {
+        throw new Error("Recovered patch was not applied.");
+      }
+      if (this.currentState?.report !== report || report.patchPath !== patch ||
+          JSON.stringify(report.changedFiles) !== JSON.stringify(pending)) {
+        throw new Error("The pending preview changed during confirmation. Review it again.");
+      }
+    }
     return this.writeBack(async (workspace, cwd, report) => {
       const changes = await this.worktreeManager.applyChanges(workspace, cwd, selected);
       report.appliedFiles = [...(report.appliedFiles ?? []), ...changes.map(change => change.path)];
     });
   }
 
-  private detach(): void {
-    if (this.activeWorkspace) this.worktreeManager.detach(this.activeWorkspace);
+  private async detach(): Promise<void> {
+    const workspace = this.activeWorkspace;
+    const report = this.currentState?.report;
+    if (this.receipts && workspace?.type === "worktree" && report?.success && report.patchPath && !report.appliedAt) {
+      this.writing = true;
+      try {
+        await this.receipts.update(report.runId, this.worktreeManager.recoveryEvidence(workspace), async () => undefined);
+      } finally {
+        this.writing = false;
+      }
+    }
+    if (workspace) this.worktreeManager.detach(workspace);
     this.activeWorkspace = null;
     this.currentBaseCwd = null;
     const state = this.currentState;
@@ -255,7 +328,7 @@ export class SubAgentRunner {
   async stop(): Promise<void> {
     if (this.writing) throw new Error("Wait for the current write-back operation to finish.");
     if (!this.abortController) {
-      if (this.activeWorkspace) this.detach();
+      if (this.activeWorkspace) await this.detach();
       return;
     }
     this.abortController.abort();

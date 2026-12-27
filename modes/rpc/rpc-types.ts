@@ -1,5 +1,5 @@
 /**
- * [WHO]: RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand, RpcSessionListEntry types
+ * [WHO]: RPC commands, responses, session state, reconnect receipts, dialog lifecycle and session lists
  * [FROM]: Depends on agent-core, ai, core/runtime, core/platform/exec/bash-executor, core/session/compaction
  * [TO]: Consumed by modes/index.ts, modes/rpc/rpc-client.ts, modes/rpc/rpc-mode.ts, modes/rpc/rpc-command-handler.ts, apps/mobile web client (type-only)
  * [HERE]: modes/rpc/rpc-types.ts - RPC protocol type definitions shared by stdio and WebSocket transports
@@ -21,11 +21,26 @@ type AgentLoopFrameworkInput =
 // RPC Commands (stdin)
 // ============================================================================
 
+export type RpcInputKey = { epoch: string; inputId: string };
+export type RpcInputStatus = "pending" | "accepted" | "failed";
+export type RpcDialog = Extract<RpcExtensionUIRequest, { method: "select" | "confirm" | "input" | "editor" | "openExternalEditor" }>;
+export interface RpcRecoverySnapshot {
+	epoch: string;
+	revision: number;
+	dialogs: RpcDialog[];
+	receipts: Array<{ inputId: string; status: RpcInputStatus }>;
+}
+
+export type RpcRecoveryEvent =
+	| { type: "extension_ui_closed"; id: string; reason: "answered" | "expired" | "cancelled" }
+	| { type: "remote_session_changed"; sessionId: string }
+	| { type: "remote_input_settled"; inputId: string; epoch: string; status: "accepted" | "failed" };
+
 export type RpcCommand =
 	// Prompting
-	| { id?: string; type: "prompt"; message: string; images?: ImageContent[]; streamingBehavior?: "steer" | "followUp" }
-	| { id?: string; type: "steer"; message: string; images?: ImageContent[] }
-	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[] }
+	| { id?: string; type: "prompt"; message: string; images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; input?: RpcInputKey }
+	| { id?: string; type: "steer"; message: string; images?: ImageContent[]; input?: RpcInputKey }
+	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[]; input?: RpcInputKey }
 	| { id?: string; type: "abort" }
 	| { id?: string; type: "new_session"; parentSession?: string }
 
@@ -122,6 +137,7 @@ export interface RpcSlashCommand {
 // ============================================================================
 
 export interface RpcSessionState {
+	recovery?: RpcRecoverySnapshot;
 	model?: Model<any>;
 	thinkingLevel: ThinkingLevel;
 	agentLoopFramework: AgentLoopFramework;
@@ -162,9 +178,9 @@ export interface RpcLoopPolicyOptions {
 // Success responses with data
 export type RpcResponse =
 	// Prompting (async - events follow)
-	| { id?: string; type: "response"; command: "prompt"; success: true }
-	| { id?: string; type: "response"; command: "steer"; success: true }
-	| { id?: string; type: "response"; command: "follow_up"; success: true }
+	| { id?: string; type: "response"; command: "prompt"; success: true; data?: { inputId: string; status: RpcInputStatus } }
+	| { id?: string; type: "response"; command: "steer"; success: true; data?: { inputId: string; status: RpcInputStatus } }
+	| { id?: string; type: "response"; command: "follow_up"; success: true; data?: { inputId: string; status: RpcInputStatus } }
 	| { id?: string; type: "response"; command: "abort"; success: true }
 	| { id?: string; type: "response"; command: "new_session"; success: true; data: { cancelled: boolean } }
 

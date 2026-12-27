@@ -6,7 +6,7 @@
  *
  * Owns interactive session selection overlays only. It delegates reusable session lifecycle behavior to
  * AgentSession and SessionManager; it does not parse or mutate session files directly except the existing
- * rename-session callback through SessionManager.open().
+ * rename-session callback through the active manager or a short-lived writer.
  */
 
 import type { Component, Container, TUI } from "@catui/tui";
@@ -226,7 +226,11 @@ export class TreeOverlayController {
         SessionManager.listAll,
         async (sessionPath) => {
           done();
-          await this.resumeSession(sessionPath);
+          try {
+            await this.resumeSession(sessionPath);
+          } catch (error) {
+            this.ctx.surface.showError(error instanceof Error ? error.message : String(error));
+          }
         },
         () => {
           done();
@@ -243,8 +247,12 @@ export class TreeOverlayController {
           ) => {
             const next = (nextName ?? "").trim();
             if (!next) return;
+            if (sessionFilePath === this.sessionManager.getSessionFile()) {
+              this.sessionManager.appendSessionInfo(next);
+              return;
+            }
             const mgr = SessionManager.open(sessionFilePath);
-            mgr.appendSessionInfo(next);
+            try { mgr.appendSessionInfo(next); } finally { mgr.releaseSessionFile(); }
           },
           showRenameHint: true,
           keybindings: this.ctx.keybindings,
@@ -256,9 +264,8 @@ export class TreeOverlayController {
   }
 
   async resumeSession(sessionPath: string): Promise<void> {
+    if (!(await this.ctx.session.switchSession(sessionPath))) return;
     this.ctx.surface.clearTransientSessionUi();
-
-    await this.ctx.session.switchSession(sessionPath);
 
     this.ctx.surface.clearChat();
     this.ctx.surface.addSessionNavigationBanner("Resumed session");

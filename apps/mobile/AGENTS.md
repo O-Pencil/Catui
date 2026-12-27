@@ -13,17 +13,18 @@ Standalone Vite + React 19 + Tailwind CSS 4 web app that remote-controls a Catui
 | `android/` | Capacitor 7 native project (tracked in git); AndroidManifest carries cleartext + `catui://connect` deep-link intent-filter; build outputs ignored |
 | `index.html` | SPA entry (whitelisted from the root `*.html` gitignore rule) |
 | `src/protocol/types.ts` | Wire-level mirror of modes/rpc/rpc-types.ts (server stays canonical — repo source types can't be imported without pulling the whole repo type graph) |
-| `src/protocol/client.ts` | RemoteClient: WS transport, id correlation, backoff reconnect |
+| `src/protocol/client.ts` | RemoteClient with WS transport, id correlation, stale socket guards and backoff reconnect |
 | `src/connection/connection-store.ts` | Connection target + history (persisted via @capacitor/preferences); deep link + page URL parsing |
 | `src/connection/ConnectScreen.tsx` | QR scan / manual pairing / saved endpoints |
 | `src/connection/QrScanner.tsx` | jsQR camera scanner (APK secure context; browser needs HTTPS) |
-| `src/state/session-store.ts` | Session mirror: snapshot hydration + event reducer + actions |
+| `src/state/session-store.ts` | Session mirror, unanswered dialog snapshots, receipt reconciliation and actions |
 | `src/state/wiring.ts` | Singleton wiring: client <-> stores; deep link handling; connect/disconnect flows |
 | `src/views/ChatView.tsx` | Layout: header, transcript, composer, overlays |
 | `src/views/Transcript.tsx` | Message list; auto-scroll; toolResult index |
 | `src/views/MessageBubble.tsx` | User bubble; assistant markdown + thinking + tool calls |
 | `src/views/ToolCallCard.tsx` | Collapsible tool invocation + result |
-| `src/views/Composer.tsx` | Prompt / steer / follow-up / abort; slash palette |
+| `src/views/Composer.tsx` | Prompt, steer, follow-up, abort, slash palette and explicit restoration of unconfirmed inputs |
+| `test/reconnect.test.ts` | In-memory transport tests for disconnect, receipt and dialog recovery |
 | `src/views/SessionDrawer.tsx` | list_sessions + switch + new session |
 | `src/views/ModelSheet.tsx` | Model picker + thinking level chips |
 | `src/views/ExtensionDialog.tsx` | select/confirm/input/editor/openExternalEditor overlays |

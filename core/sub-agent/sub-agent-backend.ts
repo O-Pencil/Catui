@@ -1,6 +1,6 @@
 /**
- * [WHO]: InProcessSubAgentBackend class - in-process SubAgent backend and paired child tool events
- * [FROM]: Depends on core/runtime/sdk, ./sub-agent-types
+ * [WHO]: InProcessSubAgentBackend class - in-process SubAgent backend, receipts and paired child events
+ * [FROM]: Depends on core/runtime/sdk, ./sub-agent-types and ./live-agents
  * [TO]: Consumed by ./sub-agent-runtime, ./index.ts
  * [HERE]: core/sub-agent/sub-agent-backend.ts - in-process SubAgent implementation
  */
@@ -13,6 +13,7 @@ import type { SubAgentBackend, SubAgentEvent, SubAgentHandle, SubAgentSpec, SubA
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { calculateTotalTokens, calculateTotalToolUseCount, calculateUsage } from "./agent-result-extractor.js";
+import { LiveAgents } from "./live-agents.js";
 
 /**
  * Factory function type for creating an AgentSession.
@@ -28,17 +29,19 @@ export type CreateSessionFn = (
  * Wraps createAgentSession() to run SubAgent in the same process.
  */
 export class InProcessSubAgentBackend implements SubAgentBackend {
-  /** Running sessions indexed by agentId (for SendMessage routing, CC §XI) */
-  private sessions = new Map<string, { session: AgentSession; abort: () => void }>();
+  readonly live: LiveAgents;
 
-  constructor(private createSession: CreateSessionFn) {}
+  constructor(private createSession: CreateSessionFn, scope?: () => string) {
+    this.live = new LiveAgents(scope);
+  }
 
-  async spawn(spec: SubAgentSpec): Promise<SubAgentHandle> {
-    const id = crypto.randomUUID();
-    const prompt = await buildPromptWithContextFiles(spec);
+  async spawn(spec: SubAgentSpec & { agentName?: string }): Promise<SubAgentHandle> {
+    const id = spec.agentId ?? crypto.randomUUID();
+    const agentId = spec.agentId;
 
     // Create an internal AbortController that can be triggered by external signal or timeout
     const internalAbortController = new AbortController();
+    if (agentId) this.live.reserve(agentId, spec.agentName, spec.description || spec.agentType || "Agent", () => internalAbortController.abort());
 
     // Forward external signal abort to internal controller
     const signalHandler = () => {
@@ -47,32 +50,41 @@ export class InProcessSubAgentBackend implements SubAgentBackend {
       }
     };
     spec.signal.addEventListener("abort", signalHandler);
+    if (spec.signal.aborted) signalHandler();
 
     // Create agent session with our internal signal
     const options: CreateAgentSessionOptions = {
       cwd: spec.cwd,
       tools: spec.tools,
+      toolPermission: spec.toolPermission,
       signal: internalAbortController.signal,
       model: spec.model,
     };
 
-    const { session } = await this.createSession(options);
+    let prompt: string;
+    let session: AgentSession;
+    try {
+      prompt = await buildPromptWithContextFiles(spec);
+      internalAbortController.signal.throwIfAborted();
+      ({ session } = await this.createSession(options));
+      if (internalAbortController.signal.aborted) {
+        session.dispose?.();
+        internalAbortController.signal.throwIfAborted();
+      }
+      if (agentId) this.live.ready(agentId, session);
+    } catch (error) {
+      spec.signal.removeEventListener("abort", signalHandler);
+      if (agentId) this.live.finish(agentId, { success: false, error: String(error) }, internalAbortController.signal.aborted);
+      throw error;
+    }
     const unsubscribe = session.subscribe((event) => {
+      if (agentId && event.type === "message_end") this.live.consumed(agentId, event.message);
       const subAgentEvent = toSubAgentEvent(id, event, spec.parentToolCallId);
       if (subAgentEvent) {
         spec.onEvent?.(subAgentEvent);
       }
     });
     const timeoutMs = spec.timeoutMs;
-
-    // Track session for SendMessage routing (CC §XI)
-    const agentId = spec.agentId;
-    if (agentId) {
-      this.sessions.set(agentId, {
-        session,
-        abort: () => internalAbortController.abort(),
-      });
-    }
 
     let status: "running" | "done" | "aborted" | "error" = "running";
     let result: SubAgentResult | undefined;
@@ -102,11 +114,15 @@ export class InProcessSubAgentBackend implements SubAgentBackend {
         await session.prompt(prompt, {
           images: spec.images,
         });
+        internalAbortController.signal.throwIfAborted();
         status = "done";
 
         // Extract the last assistant message as the result
         const assistantMessages = session.messages.filter(isAssistantMessage);
         const lastAssistant = assistantMessages[assistantMessages.length - 1];
+        if (lastAssistant?.stopReason === "error" || lastAssistant?.stopReason === "aborted") {
+          throw new Error(lastAssistant.errorMessage || "Agent response stopped unexpectedly");
+        }
         const responseText = lastAssistant ? extractTextFromContent(lastAssistant.content) : "";
 
         // Compute usage metadata from session messages (CC §11.2)
@@ -150,10 +166,9 @@ export class InProcessSubAgentBackend implements SubAgentBackend {
         // Clean up signal handler
         spec.signal.removeEventListener("abort", signalHandler);
         // Clean up session tracking (CC §XI)
-        if (agentId) {
-          this.sessions.delete(agentId);
-        }
         unsubscribe();
+        if (agentId) this.live.finish(agentId, result, internalAbortController.signal.aborted);
+        else session.dispose?.();
         spec.onEvent?.({
           type: "agent_end",
           subAgentId: id,
@@ -195,7 +210,7 @@ export class InProcessSubAgentBackend implements SubAgentBackend {
    * Returns undefined if the agent is not running or has completed.
    */
   getSession(agentId: string): { session: AgentSession; abort: () => void } | undefined {
-    return this.sessions.get(agentId);
+    return this.live.get(agentId);
   }
 }
 

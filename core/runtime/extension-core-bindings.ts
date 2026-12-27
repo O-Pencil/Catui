@@ -15,7 +15,7 @@ import type {
 import type { TSchema } from "@catui/ai/schema";
 import { completeSimple } from "@catui/ai/stream";
 import { replayRunTrace, type ThinkingLevel } from "@catui/agent-core";
-import type { SettingsManager } from "../platform/config/settings-manager.js";
+import type { ModelRole, SettingsManager } from "../platform/config/settings-manager.js";
 import type { ResourceLoader } from "../platform/config/resource-loader.js";
 import type {
 	ExtensionActions,
@@ -27,6 +27,7 @@ import type { ModelRegistry } from "../model-registry.js";
 import type { PromptTemplate } from "../prompt/prompt-templates.js";
 import type { SessionManager } from "../session/session-manager.js";
 import type { ContextUsage } from "../extensions-host/types.js";
+import { resolveRoleModel } from "./model-routing.js";
 import type { CompactionResult } from "../session/compaction/index.js";
 import { getExtCallerContext, type LlmCallEventInput } from "../platform/telemetry/index.js";
 import { buildExtensionSlashCommands } from "./slash-command-catalog.js";
@@ -145,13 +146,18 @@ function buildLlmCallEvent(args: {
 	};
 }
 
+function modelForRole(host: ExtensionCoreBindingHost, role?: ModelRole) {
+	return role ? resolveRoleModel(role, host.settingsManager.getGlobalSettings?.(), host.modelRegistry, host.model) : host.model;
+}
+
 async function completeTextWithCurrentModel(
 	runner: ExtensionRunner,
 	host: ExtensionCoreBindingHost,
 	systemPrompt: string,
 	userMessage: string,
+	role?: ModelRole,
 ): Promise<string | undefined> {
-	const result = await completeTextWithUsage(runner, host, systemPrompt, userMessage);
+	const result = await completeTextWithUsage(runner, host, systemPrompt, userMessage, role);
 	return result?.text;
 }
 
@@ -160,8 +166,9 @@ async function completeTextWithUsage(
 	host: ExtensionCoreBindingHost,
 	systemPrompt: string,
 	userMessage: string,
+	role?: ModelRole,
 ): Promise<{ text: string; usage: Usage } | undefined> {
-	const model = host.model;
+	const model = modelForRole(host, role);
 	if (!model) return undefined;
 	const apiKey = await host.modelRegistry.getApiKey(model);
 	if (!apiKey) return undefined;
@@ -202,9 +209,9 @@ async function completeJsonWithCurrentModel(
 	systemPrompt: string,
 	userMessage: string,
 	schema: Record<string, unknown>,
-	options?: { toolName?: string; resultKey?: string },
+	options?: { toolName?: string; resultKey?: string; role?: ModelRole },
 ): Promise<string | undefined> {
-	const model = host.model;
+	const model = modelForRole(host, options?.role);
 	if (!model) return undefined;
 	const apiKey = await host.modelRegistry.getApiKey(model);
 	if (!apiKey) return undefined;
@@ -318,8 +325,9 @@ export function bindExtensionCore(runner: ExtensionRunner, host: ExtensionCoreBi
 		},
 		{
 			getModel: () => host.model,
-			completeSimple: (systemPrompt, userMessage) =>
-				completeTextWithCurrentModel(runner, host, systemPrompt, userMessage),
+			modelForRole: (role) => modelForRole(host, role),
+			completeSimple: (systemPrompt, userMessage, role) =>
+				completeTextWithCurrentModel(runner, host, systemPrompt, userMessage, role),
 			completeSimpleWithUsage: (systemPrompt, userMessage) =>
 				completeTextWithUsage(runner, host, systemPrompt, userMessage),
 			completeJson: (systemPrompt, userMessage, schema, options) =>

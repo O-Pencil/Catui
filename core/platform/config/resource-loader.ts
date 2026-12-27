@@ -43,6 +43,7 @@ export interface ResourceLoader {
 	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] };
 	getThemes(): { themes: Theme[]; diagnostics: ResourceDiagnostic[] };
 	getAgentsFiles(): { agentsFiles: Array<{ path: string; content: string }> };
+	getShadowedInstructions?(): ReadonlyArray<{ path: string; winner: string }>;
 	getSystemPrompt(): string | undefined;
 	getAppendSystemPrompt(): string[];
 	getPathMetadata(): Map<string, PathMetadata>;
@@ -270,6 +271,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private themes: Theme[];
 	private themeDiagnostics: ResourceDiagnostic[];
 	private agentsFiles: Array<{ path: string; content: string }>;
+	private shadowed: Array<{ path: string; winner: string }> = [];
+	getShadowedInstructions() { return this.shadowed; }
 	private systemPrompt?: string;
 	private appendSystemPrompt: string[];
 	private pathMetadata: Map<string, PathMetadata>;
@@ -520,6 +523,18 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}) };
 		const resolvedAgentsFiles = this.agentsFilesOverride ? this.agentsFilesOverride(agentsFiles) : agentsFiles;
 		this.agentsFiles = resolvedAgentsFiles.agentsFiles;
+		this.shadowed = [];
+		for (const { path } of agentsFiles.agentsFiles) {
+			const names = ["AGENTS.md", "AGENT.md", "CLAUDE.md"];
+			const name = path.split(sep).pop()!;
+			if (!names.includes(name) || !this.agentsFiles.some(file => file.path === path)) continue;
+			for (const alternate of names.slice(names.indexOf(name) + 1)) {
+				const candidate = resolve(path, "..", alternate);
+				if (regularInstruction(candidate) && !this.agentsFiles.some(file => file.path === candidate)) {
+					this.shadowed.push({ path: candidate, winner: path });
+				}
+			}
+		}
 
 		const baseSystemPrompt = resolvePromptInput(
 			this.systemPromptSource ?? (this.restricted ? undefined : this.discoverSystemPromptFile()),

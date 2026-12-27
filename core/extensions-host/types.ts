@@ -56,6 +56,7 @@ import type { ReadonlyFooterDataProvider } from "../../modes/interactive/footer-
 import type { KeybindingsManager } from "../platform/keybindings.js";
 import type { CustomMessage } from "../messages.js";
 import type { ModelRegistry } from "../model-registry.js";
+import type { ModelRole } from "../platform/config/settings-manager.js";
 import type {
 	BranchSummaryEntry,
 	CompactionEntry,
@@ -263,6 +264,7 @@ export interface ContextUsage {
 	budget?: {
 		system: number;
 		project: number;
+		sources?: Array<{ path: string; scope: string; tokens: number; skipped?: string }>;
 		extensions: Record<string, number>;
 		tools: number;
 		visible: number;
@@ -343,8 +345,10 @@ export interface ExtensionContext {
 	modelRegistry: ModelRegistry;
 	/** Current model (may be undefined) */
 	model: Model<any> | undefined;
-	/** One-shot LLM completion with current model (e.g. for memory extraction). Undefined when no model or no API key. */
-	completeSimple(systemPrompt: string, userMessage: string): Promise<string | undefined>;
+	/** Resolve an optional trusted profile route, defaulting to the session model. */
+	modelForRole?: (role: ModelRole) => Model<any> | undefined;
+	/** One-shot LLM completion with optional explicit role. */
+	completeSimple(systemPrompt: string, userMessage: string, role?: ModelRole): Promise<string | undefined>;
 	/**
 	 * One-shot LLM completion that also returns provider token usage and cost.
 	 * Prefer this over `completeSimple` when the call's cost is surfaced to the
@@ -359,7 +363,7 @@ export interface ExtensionContext {
 		systemPrompt: string,
 		userMessage: string,
 		schema: Record<string, unknown>,
-		options?: { toolName?: string; resultKey?: string },
+		options?: { toolName?: string; resultKey?: string; role?: ModelRole },
 	): Promise<string | undefined>;
 	/** Whether the agent is idle (not streaming) */
 	isIdle(): boolean;
@@ -1455,7 +1459,8 @@ export interface ExtensionActions {
 export interface ExtensionContextActions {
 	getModel: () => Model<any> | undefined;
 	/** One-shot completion with current model for extensions (e.g. memory extraction). Returns undefined if no model or no API key. */
-	completeSimple: (systemPrompt: string, userMessage: string) => Promise<string | undefined>;
+	modelForRole?: ExtensionContext["modelForRole"];
+	completeSimple: ExtensionContext["completeSimple"];
 	/** One-shot completion that also returns provider token usage for cost-aware extensions. Returns undefined if no model or no API key. */
 	completeSimpleWithUsage: (
 		systemPrompt: string,
@@ -1466,7 +1471,7 @@ export interface ExtensionContextActions {
 		systemPrompt: string,
 		userMessage: string,
 		schema: Record<string, unknown>,
-		options?: { toolName?: string; resultKey?: string },
+		options?: { toolName?: string; resultKey?: string; role?: ModelRole },
 	) => Promise<string | undefined>;
 	isIdle: () => boolean;
 	abort: () => void;

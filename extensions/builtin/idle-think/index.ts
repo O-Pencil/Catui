@@ -25,6 +25,8 @@ import { buildInsightInjection, projectKeyFromCwd } from "./insights.js";
 // ── Extension entry ──────────────────────────────────────────────────────────
 
 export default async function idleThinkExtension(api: ExtensionAPI): Promise<void> {
+	// These helpers use separate profile-wide stores. Keep them out of scoped or limited memory sessions.
+	if ((process.env.CATUI_MEMORY_MODE ?? "auto") !== "auto" || process.env.CATUI_MEMORY_SCOPE === "project") return;
 	const state = createState();
 
 	// ── Session lifecycle ─────────────────────────────────────────────────

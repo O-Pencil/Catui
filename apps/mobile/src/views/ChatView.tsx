@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Remote chat view keyed by session and pending dialog
+ * [FROM]: React, connection and session stores, mobile views
+ * [TO]: Mobile application root
+ * [HERE]: apps/mobile/src/views/ChatView.tsx
+ */
 import { useState } from "react";
 import { useConnectionStore } from "../connection/connection-store";
 import { useSessionStore } from "../state/session-store";
@@ -19,6 +25,7 @@ export default function ChatView() {
 	const status = useSessionStore((s) => s.status);
 	const connectFailed = useSessionStore((s) => s.connectFailed);
 	const state = useSessionStore((s) => s.state);
+	const dialogId = useSessionStore((s) => s.synced ? s.dialogs[0]?.id : undefined);
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [modelOpen, setModelOpen] = useState(false);
 	const [diagOpen, setDiagOpen] = useState(false);
@@ -82,11 +89,11 @@ export default function ChatView() {
 
 			<Transcript />
 
-			<Composer />
+			<Composer key={state?.sessionId} />
 
 			<SessionDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
 			<ModelSheet open={modelOpen} onClose={() => setModelOpen(false)} />
-			<ExtensionDialog />
+			{dialogId && <ExtensionDialog key={dialogId} />}
 			{diagOpen && <PairingDiagnostics onClose={() => setDiagOpen(false)} />}
 			<Toaster />
 		</div>

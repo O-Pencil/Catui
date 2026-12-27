@@ -1,5 +1,5 @@
 /**
- * [WHO]: ReadTool, readTool, createReadTool, ReadToolInput
+ * [WHO]: ReadTool, readTool, createReadTool, ReadToolInput, labeled image results with dimensions
  * [FROM]: Depends on agent-core, ai, node:fs, modes/utils/image-resize
  * [TO]: Consumed by core/tools/index.ts
  * [HERE]: core/tools/read.ts - filesystem read boundary; consumed by orchestrator
@@ -10,7 +10,7 @@ import { type Static, Type } from "@sinclair/typebox";
 import { constants } from "fs";
 import { access as fsAccess, readFile as fsReadFile, stat as fsStat } from "fs/promises";
 import { fileStateCache } from "./file-state-cache.js";
-import { formatDimensionNote, resizeImage } from "../../modes/utils/image-resize.js";
+import { prepareFileImage } from "../../modes/utils/image-resize.js";
 import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.js";
 import { validateIntegerWindowOption } from "./input-validation.js";
 import { resolveReadPath } from "./path-utils.js";
@@ -123,27 +123,13 @@ export function createReadTool(cwd: string, options?: ReadToolOptions): AgentToo
 								const buffer = await ops.readFile(absolutePath);
 								const base64 = buffer.toString("base64");
 
-								if (autoResizeImages) {
-									// Resize image if needed
-									const resized = await resizeImage({ type: "image", data: base64, mimeType });
-									const dimensionNote = formatDimensionNote(resized);
-
-									let textNote = `Read image file [${resized.mimeType}]`;
-									if (dimensionNote) {
-										textNote += `\n${dimensionNote}`;
-									}
-
-									content = [
-										{ type: "text", text: textNote },
-										{ type: "image", data: resized.data, mimeType: resized.mimeType },
-									];
-								} else {
-									const textNote = `Read image file [${mimeType}]`;
-									content = [
-										{ type: "text", text: textNote },
-										{ type: "image", data: base64, mimeType },
-									];
-								}
+								const { image, label, dimensions } = await prepareFileImage(
+									{ type: "image", data: base64, mimeType }, absolutePath, cwd, autoResizeImages,
+								);
+								content = [
+									{ type: "text", text: `Read image file [${image.mimeType}] "${label}"\n${dimensions}` },
+									image,
+								];
 							} else if (absolutePath.toLowerCase().endsWith(".pdf")) {
 								// Read as PDF document
 								const buffer = await ops.readFile(absolutePath);

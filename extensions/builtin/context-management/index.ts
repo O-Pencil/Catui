@@ -13,14 +13,22 @@ const result = (data: unknown) => ({ content: [{ type: "text" as const, text: JS
 
 export default function contextManagementExtension(api: ExtensionAPI): void {
   api.registerCommand?.("context", {
-    description: "Show estimated context costs, loaded tools and remaining capacity",
-    async handler(_args, ctx) {
+    description: "Show context costs and remaining capacity. Use /context sources for instruction origins",
+    async handler(args, ctx) {
       const usage = ctx.getContextUsage();
       if (!usage?.budget) {
         ctx.ui.notify("Context breakdown unavailable until the next request.", "info");
         return;
       }
       const b = usage.budget;
+      if (args?.trim() === "sources") {
+        const rows = (b.sources ?? []).map((row, index) =>
+          `${index + 1}. [${row.scope}] ${row.path} · ${row.skipped ?? "~" + row.tokens + " tokens"}`);
+        for (const [owner, tokens] of Object.entries(b.extensions)) rows.push(`[hook] ${owner} · ~${tokens} tokens`);
+        ctx.ui.notify(["Instruction sources in prompt order", ...rows.map(s => s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")),
+          "Content estimates exclude headings. Persona cost is part of System."].join("\n"), "info");
+        return;
+      }
       let memory = 0, other = 0;
       for (const [key, tokens] of Object.entries(b.extensions)) {
         if (/(?:mem-core|catui-mem|nano-?mem)/i.test(key)) memory += tokens;

@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides createRemoteServer(), RemoteServerOptions, RemoteServerHandle
+ * [WHO]: Provides createRemoteServer(), RemoteServerOptions, RemoteServerHandle and authenticated reconnect snapshots
  * [FROM]: Depends on node:http, node:crypto, node:fs, node:path, ws, mime-types, config.ts, modes/rpc/rpc-command-handler, modes/rpc/rpc-types
  * [TO]: Consumed by modes/remote/remote-mode.ts
  * [HERE]: modes/remote/remote-server.ts - HTTP static UI + CORS-open /healthz liveness/token probe + token-authenticated WebSocket transport for remote control
@@ -123,7 +123,7 @@ export async function createRemoteServer(options: RemoteServerOptions): Promise<
 		}
 	};
 
-	const handler = new RpcCommandHandler({ session, send: broadcast });
+	const handler = new RpcCommandHandler({ session, send: broadcast, reconnect: true });
 	await handler.bind();
 
 	// --- HTTP routing --------------------------------------------------------
@@ -286,8 +286,15 @@ export async function createRemoteServer(options: RemoteServerOptions): Promise<
 
 		// Replies route back to the requesting client only
 		const reply = (m: RpcServerMessage): void => send(ws, m);
-		const response = await handler.handleCommand(parsed as RpcCommand, reply);
-		send(ws, response);
+		try {
+			const response = await handler.handleCommand(parsed as RpcCommand, reply);
+			send(ws, response);
+		} catch (error) {
+			send(ws, {
+				type: "response", id: (parsed as RpcCommand | null)?.id, command: message?.type ?? "parse",
+				success: false, error: error instanceof Error ? error.message : String(error),
+			});
+		}
 
 		if (handler.shutdownRequested) {
 			void (async () => {
@@ -334,6 +341,7 @@ export async function createRemoteServer(options: RemoteServerOptions): Promise<
 			if (closed) return;
 			closed = true;
 			clearInterval(heartbeat);
+			handler.close();
 			for (const ws of clients.keys()) {
 				ws.terminate();
 			}

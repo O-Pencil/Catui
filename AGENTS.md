@@ -347,7 +347,7 @@ directory that no longer exists.
 | `btw` | builtin | "By the way" interjections to surface tangential context without losing the main thread |
 | `catail` | builtin | Research-to-publication Skill from framing through human-gated submission readiness |
 | `catpaw` | builtin | Evidence-led UI/UX design craft workflow skill |
-| `context-management` | builtin | `/context`, automatic budget hints, branch-history retrieval, working notes, and safe same-session context handoffs |
+| `context-management` | builtin | `/context` and `/context sources`, automatic budget hints, branch-history retrieval, working notes, and safe same-session context handoffs |
 | `debug` | builtin | Runtime debugging helpers and diagnostics overlays |
 | `diagnostics` | builtin | Self-diagnostic event capture + structured log surface |
 | `discipline` | builtin | Built-in engineering workflow skills, `skill` tool, lightweight skill-use bootstrap. Also the home of the `interview` skill. |
@@ -369,9 +369,9 @@ directory that no longer exists.
 | `security-audit` | builtin | Security vulnerability detection |
 | `skill-tool` | builtin | Direct `Skill` tool exposure for callers that need explicit invocation |
 | `subagent` | builtin | Isolated work, guarded patch application, turn changes, review and undo |
-| `task` | builtin | Task management, local `/tasks` owner actions and ToolSearch |
+| `task` | builtin | Task management, live `/tasks` hierarchy, recovery, agent messaging, background shell logs and ToolSearch |
 | `teach` | builtin | Structured teaching mode — walk a user through a topic step by step |
-| `team` | builtin | Checkout-scoped teammates, shared tasks, mail and verified handoffs |
+| `team` | builtin | Checkout-scoped teammates, shared tasks, mail, verified handoffs and local `/workflow` templates |
 | `typesafe` | builtin | Default decision/tool/evaluation guidance and vendored TypeSafe integration skill |
 | `evolution` | optional | Source evolution: independent review, verified repair, scheduled PR delivery. See below. |
 | `export-html` | optional | Session export to standalone HTML |
@@ -383,7 +383,7 @@ directory that no longer exists.
 
 | Tool | File | Purpose |
 |------|------|---------|
-| bash | `bash.ts` | Shell command execution |
+| bash | `bash.ts` | Foreground and session-owned background shell execution |
 | read | `read.ts` | File reading with truncation options |
 | edit | `edit.ts` | File editing (line-based replacements) |
 | write | `write.ts` | File writing (overwrite or create) |
@@ -404,7 +404,9 @@ directory that no longer exists.
 ### Session Management (`core/session/`)
 
 - Persists conversation history to `.catui/session/*.jsonl`
-- Handles session forking, branching, switching
+- Handles session forking, branching, switching, journal validation, writer leases and explicit history search
+- Applies saved CLI limits before loading project resources
+- Delegation supports per-child tool permissions on SubAgentSpec, run-scoped messaging and role-based model selection
 - Session migration between versions
 
 ### Compaction (`core/session/compaction/`)
@@ -451,8 +453,11 @@ Built-in commands (`core/slash-commands.ts`):
 | `/settings` | Open settings |
 | `/link-world` | Install internet access extension |
 | `/grub` | Start, inspect, resume or stop a harness. Use `--manual` and `/grub verify` for local acceptance |
-| `/tasks` | Inspect local workflow state and dispatch actions through task owners |
-| `/context` | Inspect estimated fixed costs, loaded schemas, history and remaining capacity |
+| `/tasks` | Inspect running work, message named children and manage shell and recoverable tasks |
+| `/context`, `/context sources` | Inspect request costs, history and instruction origin and order |
+| `/parallel [session-id]` | Open a foreground session while the original keeps running |
+| `/workflow` | Initialize, inspect or run local team templates after confirmation |
+| `/memory` | Inspect the memory policy and recall, pause, resume or forget an entry |
 | `/team:legacy` | Inspect older members or rebuild a selected identity in the current checkout |
 | `/changes`, `/diff`, `/review` | Inspect captured changes or request a separate model review |
 | `/checkpoint`, `/undo` | Bookmark turns and restore confirmed file states |
@@ -672,6 +677,13 @@ P3 headers serve as **context budget gatekeepers**:
 
 - [Design principles](./docs/design-principles.md) - Current architecture decisions and provenance
 - [Agent CLI](./docs/agent-cli.md) - Tool permissions and loading, context and task supervision, MCP operations
+- [Session controls](./docs/session-controls.md) - Permission inheritance, memory modes, model roles and file approval rules
+- [Session recovery](./docs/session-recovery.md) - Safe copies, leases and branch-aware search
+- [Parallel sessions](./docs/parallel-sessions.md) - Terminal foreground handoff
+- [Task supervision](./docs/task-supervision.md) and [workflows](./docs/workflows.md) - Local control, models and delegation
+- [Remote recovery](./docs/remote-recovery.md) - WebSocket receipts and mobile reconnect
+- [Editor performance](./docs/editor-performance.md) - Benchmark and literal file references
+- [Agent continuity review](./.dev-docs/architecture-review/agent-continuity-review/README.md) - Scope, layer ownership and acceptance
 - [Turn changes](./docs/turn-changes.md) - Local history, undo and isolated work
 - [CLI automation](./docs/cli-automation.md) - Input, validated output and offline benchmarks
 - [CLI implementation review](./.dev-docs/architecture-review/agent-cli-review/README.md) - Scope, ownership and acceptance

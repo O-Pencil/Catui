@@ -1,6 +1,6 @@
 /**
- * [WHO]: Regression tests for immutable Git and snapshot previews and checked writes
- * [FROM]: Node test, temporary Git repositories and WorktreeManager
+ * [WHO]: Regression tests for immutable Git and snapshot previews, recovery and checked writes
+ * [FROM]: Node test, temporary Git repositories, SubAgentRunner and WorktreeManager
  * [TO]: Workspace reliability suite
  * [HERE]: test/worktree-manager.test.ts - isolated workspace tests
  */
@@ -122,6 +122,66 @@ function fixture(t: import("node:test").TestContext) {
 	git(cwd, "commit", "-qm", "fixture");
 	return { cwd, manager, git, patch: join(cwd, ".catui", "changes.patch") };
 }
+
+test("Git recovery rejects replaced projects, old patch drift, changed sources and edited partial targets", async t => {
+	const { cwd, manager, patch } = fixture(t);
+	const workspace = await manager.createGitWorktree(undefined, cwd);
+	writeFileSync(join(workspace.path, "a.txt"), "first\n");
+	writeFileSync(join(workspace.path, "z.txt"), "last\n");
+	await manager.writePatch(workspace, patch);
+	await manager.applyChanges(workspace, cwd, "a.txt");
+	const proof = manager.recoveryEvidence(workspace);
+	const fresh = new WorktreeManager();
+	const resume = (target = cwd) => fresh.recoverGitPreview(proof, target, patch + ".new");
+	await assert.rejects(resume(fixture(t).cwd), /original Git checkout/);
+	writeFileSync(join(cwd, "a.txt"), "human\n");
+	await assert.rejects(resume(), /previously applied/);
+	writeFileSync(join(cwd, "a.txt"), "first\n");
+	writeFileSync(join(workspace.path, "z.txt"), "other\n");
+	await assert.rejects(resume(), /isolated files changed/);
+	writeFileSync(join(workspace.path, "z.txt"), "last\n");
+	writeFileSync(patch, "tampered\n");
+	await assert.rejects(resume(), /saved patch changed/);
+	assert.equal(existsSync(patch + ".new"), false);
+	assert.equal(readFileSync(join(cwd, "z.txt"), "utf8"), "base\n");
+});
+
+test("restarting an isolated run requires explicit re-preview and local confirmation for each remaining file", async t => {
+	const { SubAgentRunner } = await import("../extensions/builtin/subagent/subagent-runner.js");
+	const { cwd, manager } = fixture(t);
+	const scope = { agentDir: join(cwd, ".catui", "test-config"), cwd, sessionId: "test-session" };
+	const first = new SubAgentRunner(scope);
+	Object.assign(first, { worktreeManager: manager, runtime: {
+		spawn: async (opts: { cwd: string }) => {
+			writeFileSync(join(opts.cwd, "a.txt"), "first\n");
+			writeFileSync(join(opts.cwd, "z.txt"), "last\n");
+			return { result: async () => ({ success: true, response: "updated" }) };
+		},
+	} });
+	const report = await first.run("fake", { cwd, runRole: "implement" });
+	assert.equal(report.success, true, report.summary);
+	const originalPatch = report.patchPath;
+	assert.deepEqual(await new SubAgentRunner({ ...scope, sessionId: "other" }).recoveries(), []);
+	const second = new SubAgentRunner(scope);
+	const third = new SubAgentRunner(scope);
+	const [saved] = await second.recoveries();
+	assert.equal(saved.runId, report.runId);
+	await second.recover(saved);
+	assert.notEqual(second.getState()?.report?.patchPath, originalPatch);
+	await assert.rejects(third.recover(saved), /saved preview changed/);
+	await assert.rejects(second.applyLatest(), /not applied/);
+	await assert.rejects(second.applyLatest("a.txt", async () => false), /not applied/);
+	assert.equal(readFileSync(join(cwd, "a.txt"), "utf8"), "base\n");
+	await second.applyLatest("a.txt", async () => true);
+	const [partial] = await third.recoveries();
+	assert.deepEqual(partial.proof.pending, ["z.txt"]);
+	await third.recover(partial);
+	assert.deepEqual(third.getState()?.report?.appliedFiles, ["a.txt"]);
+	assert.equal(readFileSync(join(cwd, "z.txt"), "utf8"), "base\n");
+	await third.applyLatest(undefined, async () => true);
+	assert.equal(readFileSync(join(cwd, "z.txt"), "utf8"), "last\n");
+	assert.deepEqual(await new SubAgentRunner(scope).recoveries(), []);
+});
 
 test("Git preview exactly covers staged, committed, renamed, deleted, binary and nested untracked changes", async t => {
 	const { cwd, manager, git, patch } = fixture(t);

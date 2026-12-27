@@ -950,6 +950,14 @@ export class MCPClient {
     return this.tasks.get(serverId)?.calls === true;
   }
 
+  hasActiveOperations(serverId: string): boolean {
+    return [...this.operations.values()].some(op => op.serverId === serverId);
+  }
+
+  credentialFingerprint(provider: string): string | undefined {
+    return this.authStorage.credentialFingerprint(provider);
+  }
+
   async resumeTask(serverId: string, taskId: string, op: Operation = {}): Promise<MCPToolResult> {
     return this.execute(serverId, { taskId }, op);
   }
@@ -975,7 +983,8 @@ export class MCPClient {
       let result: Record<string, unknown>;
       if ("taskId" in input) {
         if (!supported) throw new Error("Server does not advertise tool tasks");
-        result = await followTask(input.taskId, undefined, send, op, cancel);
+        // A resumed task may outlive the caller. Cancelling this wait never cancels the original work.
+        result = await followTask(input.taskId, undefined, send, op, false);
       } else {
         const support = this.serverTools.get(serverId)?.find(t => t.name === `${serverId}/${input.name}`)?.taskSupport;
         if (support === "required" && !supported) throw new Error("Required MCP task capability missing");

@@ -15,6 +15,7 @@ import { buildSystemPrompt } from "../prompt/system-prompt.js";
 export interface RuntimeSystemPromptOptions {
   cwd: string;
   resourceLoader: ResourceLoader;
+  onInstructions?: NonNullable<Parameters<typeof buildSystemPrompt>[0]>["onInstructions"];
   toolNames: string[];
   baseToolRegistry: Map<string, AgentTool>;
   /**
@@ -42,6 +43,7 @@ export function buildRuntimeSystemPrompt(
 
   return buildSystemPrompt({
     cwd: options.cwd,
+    onInstructions: options.onInstructions,
     skills: options.resourceLoader.getSkills().skills,
     contextFiles: options.resourceLoader.getAgentsFiles().agentsFiles,
     customPrompt: options.resourceLoader.getSystemPrompt(),

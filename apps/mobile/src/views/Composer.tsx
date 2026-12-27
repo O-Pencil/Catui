@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Mobile composer, steering and explicit review of interrupted inputs
+ * [FROM]: React and session mirror
+ * [TO]: ChatView
+ * [HERE]: apps/mobile/src/views/Composer.tsx
+ */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSessionStore } from "../state/session-store";
 
@@ -13,6 +19,10 @@ export default function Composer() {
 	const steer = useSessionStore((s) => s.steer);
 	const followUp = useSessionStore((s) => s.followUp);
 	const abort = useSessionStore((s) => s.abort);
+	const synced = useSessionStore((s) => s.synced);
+	const interrupted = useSessionStore((s) => s.sentInputs.find(input =>
+		input.status === "unknown" || input.status === "failed"));
+	const dismiss = useSessionStore((s) => s.dismissInput);
 
 	const [text, setText] = useState("");
 	const [queueMode, setQueueMode] = useState<"steer" | "followUp">("steer");
@@ -24,7 +34,7 @@ export default function Composer() {
 	useEffect(() => {
 		const prefill = consumeEditorPrefill();
 		if (prefill !== undefined && inputRef.current) {
-			inputRef.current.value = prefill;
+			setText(prefill);
 			inputRef.current.focus();
 		}
 	}, [editorPrefill, consumeEditorPrefill]);
@@ -37,7 +47,7 @@ export default function Composer() {
 
 	function submit() {
 		const value = text.trim();
-		if (!value) return;
+		if (!value || !synced) return;
 		setText("");
 		if (isStreaming) {
 			if (queueMode === "steer") {
@@ -52,6 +62,22 @@ export default function Composer() {
 
 	return (
 		<div className="safe-bottom border-t border-line bg-panel px-3 pb-2 pt-2">
+			{interrupted && (
+				<div className="mb-2 rounded-lg border border-line bg-panel-2 px-3 py-2 text-sm" role="status">
+					<p className="font-medium text-warning">
+						{interrupted.status === "failed" ? "Input failed" : "Delivery unconfirmed"}
+					</p>
+					<p className="truncate text-ink">{interrupted.text}</p>
+					<p className="text-xs text-muted">Check the transcript before sending again.</p>
+					<div className="mt-1 flex gap-4">
+						<button type="button" className="py-1 text-accent-ink disabled:opacity-40" disabled={!!text}
+							onClick={() => { setText(interrupted.text); dismiss(interrupted.id); inputRef.current?.focus(); }}>
+							Restore to empty draft
+						</button>
+						<button type="button" className="py-1 text-muted" onClick={() => dismiss(interrupted.id)}>Dismiss</button>
+					</div>
+				</div>
+			)}
 			{slashQuery !== null && commandMatches.length > 0 && (
 				<div className="mb-2 max-h-40 overflow-y-auto rounded-xl border border-line bg-panel-2">
 					{commandMatches.map((command) => (
@@ -123,7 +149,7 @@ export default function Composer() {
 				<button
 					type="button"
 					className="h-11 w-11 shrink-0 rounded-xl bg-accent text-lg font-bold text-on-accent active:opacity-70 disabled:opacity-40"
-					disabled={!text.trim()}
+					disabled={!text.trim() || !synced}
 					onClick={submit}
 					aria-label="Send"
 				>

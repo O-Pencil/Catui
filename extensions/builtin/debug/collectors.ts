@@ -371,7 +371,7 @@ export async function collectPreferencesInfo(ctx: ExtensionContext): Promise<Col
 
 		// Try to read from preferences.json
 		const prefsPath = path.join(memoryDir, "preferences.json");
-		if (fs.existsSync(prefsPath)) {
+		if (process.env.CATUI_MEMORY_MODE !== "off" && process.env.CATUI_MEMORY_SCOPE !== "project" && fs.existsSync(prefsPath)) {
 			try {
 				const prefs = JSON.parse(fs.readFileSync(prefsPath, "utf-8"));
 				// Find language-related preferences

@@ -98,7 +98,7 @@ test("additionalAgentDirs is forwarded to DefaultResourceLoader constructor", ()
 
 test("mcpConfigPath is forwarded to MCPManager constructor", () => {
 	assert.ok(
-		sdkSource.includes("new MCPManager({ mcpConfigPath: options.mcpConfigPath, agentDir, authStorage })"),
+		/new MCPManager\(\{\s*mcpConfigPath: options\.mcpConfigPath, agentDir, authStorage[,\s]/.test(sdkSource),
 		"mcpConfigPath should be forwarded to MCPManager",
 	);
 });

@@ -1,5 +1,5 @@
 /**
- * [WHO]: TeamRuntime - teammate registry, lifecycle, persistence, task/mailbox, permission, transcript, and send queue management
+ * [WHO]: TeamRuntime - teammate registry, lifecycle, task/mailbox, permission, transcript and cancellable profiled team sends
  * [FROM]: Project stores, permissions, mailbox, transcript, runtime helpers, shared check receipts, core/sub-agent and workspace
  * [TO]: Consumed by index.ts
  * [HERE]: extensions/builtin/team/team-runtime.ts
@@ -10,7 +10,7 @@ import { createAgentSession } from "../../../core/runtime/sdk.js";
 import type { SubAgentEvent, SubAgentHandle, SubAgentSpec } from "../../../core/sub-agent/index.js";
 import { WorktreeManager } from "../../../core/workspace/index.js";
 import type { WorkspacePath } from "../../../core/workspace/index.js";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import type { Tool } from "../../../core/tools/index.js";
 import type { Model } from "@catui/ai/types";
 import { TeamStateStore, teamProject, workspaceIdentity } from "./team-state-store.js";
@@ -61,11 +61,14 @@ export interface RuntimeTeammate {
 export interface TeamRuntimeOptions {
 	storageDir?: string;
 	projectRoot?: string;
+	agentDir?: string;
 }
 
 export interface TeamSendOptions {
 	onEvent?: (event: TeamRuntimeEvent) => void;
 	assignmentId?: string;
+	signal?: AbortSignal;
+	toolPermission?: SubAgentSpec["toolPermission"];
 }
 
 export type TeamRuntimeEvent =
@@ -93,7 +96,10 @@ export class TeamRuntime {
 	constructor(options: TeamRuntimeOptions = {}) {
 		this.store = new TeamStateStore(teamProject(options.projectRoot ?? process.cwd()), options.storageDir);
 		this.worktreeManager = new WorktreeManager();
-		this.subAgentRuntime = new SubAgentRuntime(new InProcessSubAgentBackend(createAgentSession));
+		const profile = options.agentDir ? { id: basename(options.agentDir), path: options.agentDir } : undefined;
+		this.subAgentRuntime = new SubAgentRuntime(new InProcessSubAgentBackend(
+			args => createAgentSession({ ...args, agentCtx: profile, agentDir: options.agentDir }),
+		));
 		this.permissions = new PermissionStore();
 		this.mailbox = new TeamMailbox(1000, join(this.store.directory, "mailbox.jsonl"));
 		this.tasks = new TeamTaskStore(this.store.directory);
@@ -104,21 +110,12 @@ export class TeamRuntime {
 
 	assertProject(cwd: string): void { this.store.assertProject(cwd); }
 
-	getPermissionStore(): PermissionStore {
-		return this.permissions;
-	}
+	getPermissionStore(): PermissionStore { return this.permissions; }
+	getMailbox(): TeamMailbox { return this.mailbox; }
 
-	getMailbox(): TeamMailbox {
-		return this.mailbox;
-	}
+	getTaskStore(): TeamTaskStore { return this.tasks; }
 
-	getTaskStore(): TeamTaskStore {
-		return this.tasks;
-	}
-
-	setSoulManager(soulManager: unknown | undefined): void {
-		this.soulManager = soulManager;
-	}
+	setSoulManager(soulManager: unknown | undefined): void { this.soulManager = soulManager; }
 
 	async load(): Promise<void> {
 		if (this.loaded) return;
@@ -256,6 +253,7 @@ export class TeamRuntime {
 		}
 
 		const run = (previousTurn ?? Promise.resolve()).catch(() => {}).then(async () => {
+			options.signal?.throwIfAborted();
 			this.store.assertWorkspace(teammate.state);
 			const harness = teammate.state.harness;
 			if (options.assignmentId && harness?.enabled && options.assignmentId !== harness.assignmentId) {
@@ -300,8 +298,10 @@ export class TeamRuntime {
 				content: message,
 			});
 
+			const mode = options.toolPermission === "workspace-write" ? "execute" : teammate.state.mode;
+			if (mode === "execute" && options.toolPermission && !teammate.worktree) throw new Error("Workflow requires an isolated worktree.");
 			const prompt = buildTeammatePrompt({
-				state: teammate.state,
+				state: { ...teammate.state, mode },
 				teammates: this.getAllTeammates(),
 				tasks: await this.tasks.list(),
 				mailboxMessages: this.mailbox.list(teammate.state.identity.id).slice(-12),
@@ -314,7 +314,7 @@ export class TeamRuntime {
 			const fullPrompt = harnessContext
 				? [prompt, harnessContext.psychePrompt, harnessContext.harnessInstructions].join("\n\n")
 				: prompt;
-			const tools = this.selectTools(teammate.state.mode, teammate.state.cwd);
+			const tools = this.selectTools(mode, teammate.state.cwd);
 
 			const checks = teammate.state.harness?.phase === "verify" ? new CheckRecorder(teammate.state.cwd) : undefined;
 			try {
@@ -322,7 +322,8 @@ export class TeamRuntime {
 				prompt: fullPrompt,
 				tools,
 				cwd: teammate.state.cwd,
-				signal: turnAbortController.signal,
+				signal: options.signal ? AbortSignal.any([options.signal, turnAbortController.signal]) : turnAbortController.signal,
+				toolPermission: options.toolPermission,
 				model,
 				contextFiles: harnessContext?.contextFiles,
 				onEvent: (event) => {
@@ -615,8 +616,8 @@ export class TeamRuntime {
 		return this.permissions.deny(requestId);
 	}
 
-	async addTask(title: string): Promise<TeamTask> {
-		const task = await this.tasks.create({ title });
+	async addTask(title: string, dependsOn?: string[]): Promise<TeamTask> {
+		const task = await this.tasks.create({ title, dependsOn });
 		this.mailbox.post({
 			teammateId: "team",
 			teammateName: "team",
@@ -719,9 +720,7 @@ export class TeamRuntime {
 		return result.sort((a, b) => a.identity.createdAt - b.identity.createdAt);
 	}
 
-	getTeammate(name: string): PersistedTeammate | undefined {
-		return this.findByName(name)?.state;
-	}
+	getTeammate(name: string): PersistedTeammate | undefined { return this.findByName(name)?.state; }
 
 	async dispose(): Promise<void> {
 		for (const teammate of this.teammates.values()) {

@@ -1,8 +1,8 @@
 /**
- * [WHO]: ApprovalSelectorComponent, ApprovalDecision, ApprovalChoice, CliApprovalClient, APPROVAL_TIMEOUT_MS
+ * [WHO]: ApprovalSelectorComponent, ApprovalDecision, ApprovalChoice, CliApprovalClient with terminal handoff guard
  * [FROM]: Depends on @catui/tui, ../theme/theme.js, node:process
  * [TO]: Consumed by modes/interactive/interactive-mode.ts (ApprovalSelectorComponent, Layer 2 TUI surface) and
- *   main.ts (CliApprovalClient, Layer 2 runtime wire) — both honor ADR bash-pre-execution-approval-decision.
+ *   main.ts and foreground-session.ts (raw stdin exclusion during terminal handoff).
  * [HERE]: modes/interactive/components/approval-selector.ts - TUI selector + minimal CLI client for
  *   dangerous bash commands. ApprovalSelectorComponent is the polished Layer 3 surface; CliApprovalClient
  *   is the Layer 2 wiring proof-of-life (does not mount to TUI, reads stdin directly + 60s timeout -> deny).
@@ -146,9 +146,18 @@ export { TIMEOUT_MS as APPROVAL_TIMEOUT_MS };
  * Timeout: 60s. Defaults to "deny" (fail-closed).
  */
 export class CliApprovalClient {
-	private approvalPrompted = false;
+	private static reading = false;
+	private static suspended = false;
+
+	/** The process owns a single stdin. Never let a child keystroke authorize a parent command. */
+	static suspendForChild(): () => void {
+		if (this.reading || this.suspended) throw new Error("Finish the pending terminal approval before switching.");
+		this.suspended = true;
+		return () => { this.suspended = false; };
+	}
 
 	async request(decision: ApprovalDecision): Promise<ApprovalChoice> {
+		if (CliApprovalClient.suspended || CliApprovalClient.reading) return "deny";
 		const reason = decision.reason;
 		const commandPreview = decision.command.length > 80
 			? decision.command.slice(0, 77) + "..."
@@ -157,37 +166,30 @@ export class CliApprovalClient {
 			`\n⚠ Dangerous command (${reason}):\n  $ ${commandPreview}\n` +
 			`  [o]nce / [s]ession / [a]lways / [d]eny  (timeout 60s -> deny)\n> `,
 		);
-		this.approvalPrompted = true;
-
-		const choice = await Promise.race([
-			this.readLine(),
-			this.timeout(),
-		]);
-		process.stdout.write("\n");
-		return choice;
+		CliApprovalClient.reading = true;
+		try {
+			return await this.readLine();
+		} finally {
+			CliApprovalClient.reading = false;
+			process.stdout.write("\n");
+		}
 	}
 
 	private readLine(): Promise<ApprovalChoice> {
 		return new Promise((resolve) => {
 			const stdin = process.stdin;
 			stdin.setEncoding("utf8");
-			const onData = (chunk: Buffer | string) => {
+			const finish = (choice: ApprovalChoice) => {
+				clearTimeout(timeout);
 				stdin.removeListener("data", onData);
 				stdin.removeListener("end", onEnd);
-				resolve(this.mapChar(String(chunk).trim()));
+				resolve(choice);
 			};
-			const onEnd = () => {
-				stdin.removeListener("data", onData);
-				resolve("deny");
-			};
+			const onData = (chunk: Buffer | string) => finish(this.mapChar(String(chunk).trim()));
+			const onEnd = () => finish("deny");
+			const timeout = setTimeout(onEnd, TIMEOUT_MS);
 			stdin.once("data", onData);
 			stdin.once("end", onEnd);
-		});
-	}
-
-	private timeout(): Promise<ApprovalChoice> {
-		return new Promise((resolve) => {
-			setTimeout(() => resolve("deny"), TIMEOUT_MS);
 		});
 	}
 

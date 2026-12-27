@@ -5,9 +5,12 @@
  * [HERE]: core/runtime/tool-permission.ts - explicit profiles only
  */
 import type { AgentToolPolicy } from "@catui/agent-core";
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative, sep } from "node:path";
 import { createWorkspaceWriteGuard, type ToolName } from "../tools/index.js";
 import { resolveReadPath, resolveToCwd } from "../tools/path-utils.js";
 import type { ExtensionUIContext } from "../extensions-host/types.js";
+import type { FileApprovalRule } from "../platform/config/settings-manager.js";
 
 export type ToolPermission = "read-only" | "workspace-write" | "ask";
 const view: ToolName[] = ["read", "grep", "find", "ls", "time"];
@@ -18,6 +21,11 @@ const profiles: Record<ToolPermission, ToolName[]> = {
   ask: [...edit, "bash"],
 };
 
+function matchesPath(pattern: string, path: string): boolean {
+  if (!pattern || pattern.startsWith("/") || pattern.includes("\\") || pattern.split("/").some(p => p === ".." || p === ".")) return false;
+  return pattern.endsWith("/") ? path.startsWith(pattern) : pattern === path;
+}
+
 /** Only trusted base tools are installed. There is no portable OS sandbox here. */
 export class ToolAccess implements AgentToolPolicy {
   readonly id = "runtime:permission";
@@ -27,6 +35,20 @@ export class ToolAccess implements AgentToolPolicy {
   private readonly checkPath: (path: string) => Promise<void>;
   private readonly checkWrite: (path: string) => Promise<void>;
   private pending = Promise.resolve();
+
+  private rules: FileApprovalRule[] = [];
+  setApprovalRules(rules: FileApprovalRule[]): void {
+    if (!Array.isArray(rules)) throw new Error("Invalid file approval rules");
+    const root = realpathSync(this.cwd);
+    this.rules = rules.filter(rule => {
+      if (!rule || typeof rule.workspace !== "string" || !isAbsolute(rule.workspace) ||
+        typeof rule.path !== "string" || !matchesPath(rule.path, rule.path) ||
+        !["edit", "write"].includes(rule.operation) || !["allow", "deny"].includes(rule.decision)) {
+        throw new Error("Invalid file approval rule. Specify an absolute workspace, operation, relative path and decision.");
+      }
+      return rule.workspace === root;
+    });
+  }
 
   constructor(readonly profile: ToolPermission, private readonly cwd: string, selected?: readonly string[]) {
     if (!Object.hasOwn(profiles, profile)) throw new Error("Unknown permission profile");
@@ -67,7 +89,12 @@ export class ToolAccess implements AgentToolPolicy {
       if (!writing) await this.checkPath(path);
       else {
         await this.checkWrite(path);
-        if (this.profile === "ask" && !await this.approve(toolName, path)) {
+        const target = relative(this.cwd, path).split(sep).join("/");
+        const matches = this.rules.filter(r => r.operation === toolName && matchesPath(r.path, target));
+        if (matches.some(rule => rule.decision === "deny")) {
+          return { decision: "deny", reason: "File denied by a workspace approval rule" };
+        }
+        if (this.profile === "ask" && matches.length === 0 && !await this.approve(toolName, path)) {
           return { decision: "deny", reason: "Write approval was not granted" };
         }
       }

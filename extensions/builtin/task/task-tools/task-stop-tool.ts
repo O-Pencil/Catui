@@ -1,6 +1,6 @@
 /**
- * [WHO]: TaskStop tool - marks a task as completed (Catui has no background processes)
- * [FROM]: Depends on @sinclair/typebox, ../task-store, ../task-types
+ * [WHO]: TaskStop marks a CRUD task completed or stops an owned shell or agent
+ * [FROM]: Depends on @sinclair/typebox, ../task-store and session supervision
  * [TO]: Consumed by task extension via registerTool()
  * [HERE]: extensions/builtin/task/task-tools/task-stop-tool.ts
  */
@@ -8,12 +8,10 @@
 import { Type } from "@sinclair/typebox";
 import type { Static } from "@sinclair/typebox";
 import type { AgentToolResult } from "@catui/agent-core";
-import type { ExtensionContext } from "../../../../core/extensions-host/types.js";
+import type { ExtensionAPI, ExtensionContext } from "../../../../core/extensions-host/types.js";
 import { Container, Text, type Component } from "@catui/tui";
 import type { Theme } from "../../../../core/theme-contract.js";
 import { getTask, updateTask } from "../task-store.js";
-
-import { killBackgroundTask, getBackgroundTask } from "../../../../core/tools/bash.js";
 
 const taskStopSchema = Type.Object({
 	task_id: Type.String({ description: "The ID of the task to stop/complete" }),
@@ -21,12 +19,12 @@ const taskStopSchema = Type.Object({
 
 export type TaskStopInput = Static<typeof taskStopSchema>;
 
-export function createTaskStopTool(resolveTaskListId: (ctx: ExtensionContext) => string) {
+export function createTaskStopTool(resolveTaskListId: (ctx: ExtensionContext) => string, supervision?: ExtensionAPI["supervision"]) {
 	return {
 		name: "TaskStop",
 		label: "Stop Task",
 		description:
-			"Stop a running task by marking it as completed, or kill a background shell process.",
+			"Complete a task or stop a running shell or child agent in this session.",
 		aliases: ["KillShell"],
 		parameters: taskStopSchema,
 
@@ -70,19 +68,19 @@ export function createTaskStopTool(resolveTaskListId: (ctx: ExtensionContext) =>
 				const taskListId = resolveTaskListId(ctx);
 				const task = await getTask(ctx.agentDir, taskListId, params.task_id);
 				if (!task) {
-					// Fallback: try to kill a background bash task
-					const bgTask = getBackgroundTask(params.task_id);
+					const bgTask = supervision?.runtimeTask(ctx, "shell/" + params.task_id) ??
+						supervision?.runtimeTask(ctx, "agent/" + params.task_id);
 					if (bgTask) {
-						if (bgTask.status !== "running") {
+						if (!bgTask.actions?.stop) {
 							return {
 								content: [{ type: "text", text: `Background task ${params.task_id} is already ${bgTask.status}` }],
-								details: { success: true, task_id: params.task_id, message: `Already ${bgTask.status}` },
+								details: { success: false, task_id: params.task_id, message: `Already ${bgTask.status}` },
 							};
 						}
-						const killed = killBackgroundTask(params.task_id);
+						await bgTask.actions.stop();
 						return {
-							content: [{ type: "text", text: killed ? `Killed background task: ${params.task_id}` : `Failed to kill task: ${params.task_id} (no pid)` }],
-							details: { success: killed, task_id: params.task_id, task_type: "background_shell", command: "bash" },
+							content: [{ type: "text", text: `Requested stop for task: ${params.task_id}` }],
+							details: { success: true, task_id: params.task_id, task_type: bgTask.output ? "background_shell" : "agent" },
 						};
 					}
 					return {

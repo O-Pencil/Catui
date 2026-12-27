@@ -1,6 +1,6 @@
 /**
  * [WHO]: WorktreeManager class - isolated workspaces, frozen previews and conflict-checked write-back
- * [FROM]: Depends on node filesystem and git, file-transactions and worktree-changes
+ * [FROM]: Depends on node filesystem and git, file-transactions, worktree-changes and worktree-recovery
  * [TO]: Consumed by ./index.ts, core/sub-agent/*, extensions/builtin/subagent/*, extensions/builtin/team/*
  * [HERE]: core/workspace/worktree-manager.ts - workspace management for SubAgents
  */
@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createWorkspaceWriteGuard } from "../tools/write-guard.js";
 import { fileTransactions, type FileChange } from "./file-transactions.js";
+import { fingerprint, restorePreview, sealPreview } from "./worktree-recovery.js";
 import { collectChanges, collectSnapshot, dirtyPaths, mergeAgainstTarget, prepareTarget, renderPatch, skipSnapshot, verifySource, type Base } from "./worktree-changes.js";
 
 export interface WorkspacePath {
@@ -31,6 +32,7 @@ interface Preview {
   source: FileChange[];
   changes: FileChange[];
   patch: { path: string; bytes: Buffer };
+  applied: Map<string, string>;
 }
 
 /**
@@ -182,7 +184,8 @@ export class WorktreeManager {
     return true;
   }
 
-  private async publishPreview(workspace: WorkspacePath, outputPath: string, source: FileChange[], changes: FileChange[]) {
+  private async publishPreview(workspace: WorkspacePath, outputPath: string, source: FileChange[], changes: FileChange[],
+      applied = new Map<string, string>()) {
     const base = await this.base(workspace);
     const bytes = await renderPatch(changes);
     await this.files.verify(base);
@@ -190,7 +193,29 @@ export class WorktreeManager {
     await createWorkspaceWriteGuard(base.cwd)(path);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
-    this.previews.set(workspace.path, { source, changes, patch: { path, bytes } });
+    this.previews.set(workspace.path, { source, changes, patch: { path, bytes }, applied });
+  }
+
+  /** Only a frozen Git preview has a reproducible baseline after process exit. */
+  recoveryEvidence(workspace: WorkspacePath) {
+    const base = this.bases.get(workspace.path);
+    if (!base || workspace.type !== "worktree") throw new Error("No Git preview to recover.");
+    return sealPreview(workspace.path, base, this.preview(workspace));
+  }
+
+  async recoverGitPreview(proof: ReturnType<typeof sealPreview>, cwd: string, outputPath: string): Promise<WorkspacePath> {
+    const workspace: WorkspacePath = { type: "worktree", path: proof.worktree };
+    const { base, source, changes, applied } = await restorePreview(cwd, proof);
+    if (this.bases.has(workspace.path)) throw new Error("That worktree already has a live preview.");
+    this.bases.set(workspace.path, base);
+    try {
+      await this.publishPreview(workspace, outputPath, source, changes, applied);
+      this.worktrees.set(workspace.path, cwd);
+      return workspace;
+    } catch (error) {
+      this.detach(workspace);
+      throw error;
+    }
   }
 
   reviewedFiles(workspace: WorkspacePath): string[] {
@@ -220,7 +245,7 @@ export class WorktreeManager {
     const remaining = new Set(preview.changes.map(change => change.path));
     const changes = await mergeAgainstTarget(base, preview.source.filter(change => remaining.has(change.path)));
     if (!changes.length) throw new Error("No changes remain to merge. The workspace is retained.");
-    await this.publishPreview(workspace, outputPath, preview.source, changes);
+    await this.publishPreview(workspace, outputPath, preview.source, changes, preview.applied);
   }
 
   async applyChanges(workspace: WorkspacePath, targetCwd: string, selected?: string): Promise<WorkspaceChange[]> {
@@ -236,6 +261,7 @@ export class WorktreeManager {
       return prepareTarget(base, changes);
     });
     preview.changes = preview.changes.filter(change => !selectedChanges.includes(change));
+    for (const change of prepared) preview.applied.set(change.path, fingerprint(change.after));
     if (!preview.changes.length) this.previews.delete(workspace.path);
     return this.describe(prepared);
   }

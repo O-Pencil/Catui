@@ -37,7 +37,7 @@ export async function prepareInitialMessage(
 		return {};
 	}
 
-	const { text, images } = await processFileArguments(parsed.fileArgs, { autoResizeImages });
+	const { text, images } = await processFileArguments(parsed.fileArgs, { autoResizeImages, cwd: parsed.cwd });
 
 	let initialMessage: string;
 	if (parsed.messages.length > 0) {
@@ -64,25 +64,27 @@ type ResolvedSession =
  * Resolve a session argument to a file path.
  * If it looks like a path, use as-is. Otherwise try to match as session ID prefix.
  */
-async function resolveSessionPath(sessionArg: string, cwd: string, sessionDir?: string): Promise<ResolvedSession> {
+async function resolveSessionPath(sessionArg: string, cwd: string, ctx: AgentDirContext, sessionDir?: string): Promise<ResolvedSession> {
 	// If it looks like a file path, use as-is
 	if (sessionArg.includes("/") || sessionArg.includes("\\") || sessionArg.endsWith(".jsonl")) {
 		return { type: "path", path: sessionArg };
 	}
 
 	// Try to match as session ID in current project first
-	const localSessions = await SessionManager.list(cwd, sessionDir);
+	const localSessions = await SessionManager.list(cwd, sessionDir, undefined, ctx);
 	const localMatches = localSessions.filter((s) => s.id.startsWith(sessionArg));
 
-	if (localMatches.length >= 1) {
+	if (localMatches.length > 1) throw new Error("Ambiguous session ID. Use a longer ID or an exact file path.");
+	if (localMatches.length === 1) {
 		return { type: "local", path: localMatches[0].path };
 	}
 
 	// Try global search across all projects
-	const allSessions = await SessionManager.listAll();
+	const allSessions = await SessionManager.listAll(undefined, ctx);
 	const globalMatches = allSessions.filter((s) => s.id.startsWith(sessionArg));
 
-	if (globalMatches.length >= 1) {
+	if (globalMatches.length > 1) throw new Error("Ambiguous session ID. Use a longer ID or an exact file path.");
+	if (globalMatches.length === 1) {
 		const match = globalMatches[0];
 		return { type: "global", path: match.path, cwd: match.cwd };
 	}
@@ -110,7 +112,7 @@ export async function createSessionManager(parsed: Args, cwd: string, ctx: Agent
 		return SessionManager.inMemory(cwd, ctx);
 	}
 	if (parsed.session) {
-		const resolved = await resolveSessionPath(parsed.session, cwd, parsed.sessionDir);
+		const resolved = await resolveSessionPath(parsed.session, cwd, ctx, parsed.sessionDir);
 
 		switch (resolved.type) {
 			case "path":

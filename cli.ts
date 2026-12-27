@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * [WHO]: CLI entry point, version/help fast paths, source evolution dispatch and adopted-version launch
- * [FROM]: Depends on main.ts, cli/help.ts and lazy source evolution CLI
+ * [WHO]: CLI entry point, version/help and recovery fast paths, source evolution dispatch and adopted-version launch
+ * [FROM]: Depends on main.ts, cli/help.ts, session-file.ts and lazy source evolution CLI
  * [TO]: Consumed by the catui npm binary
  * [HERE]: Entry point; orchestrates argument parsing and mode selection
  */
@@ -15,6 +15,21 @@ import { installOutputDisconnectHandlers } from "./cli/output-disconnect.js";
 installOutputDisconnectHandlers();
 
 const args = process.argv.slice(2);
+
+if (args[0] === "--recover-session") {
+	try {
+		if (args.length !== 3) throw new Error("Usage: catui --recover-session <source> <new.jsonl>");
+		const { recoverSessionCopy } = await import("./core/session/session-file.js");
+		const result = recoverSessionCopy(args[1], args[2]);
+		if (result.damage) console.error(result.damage);
+		console.log(`Copied ${result.count} entries to ${args[2]}. Use --session with the new file to resume.`);
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exitCode = 1;
+	}
+	await Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(done => stream.write("", () => done()))));
+	process.exit(process.exitCode ?? 0);
+}
 
 if (args[0] === "evolve") {
 	try {

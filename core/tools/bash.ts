@@ -1,7 +1,7 @@
 /**
  * [WHO]: BashTool, bashTool, createBashTool, BashToolInput, BashToolDetails, BashOperations,
  *        restrictedBashOperations, isDangerousCommand, DangerousCommandCheck, ApprovalClient, ApprovalChoice, ApprovalDecision
- * [FROM]: Depends on agent-core, node:fs, node:path, node:os, node:child_process
+ * [FROM]: Depends on agent-core, scoped BackgroundShells, node:fs, node:path, node:os, node:child_process
  * [TO]: Consumed by core/tools/index.ts
  * [HERE]: core/tools/bash.ts - shell execution boundary, with completed foreground exit status for verification.
  *   Layer 1: stdio[0] = "pipe" + 30s stdin grace timer (ADR bash-stdin-pipe-decision).
@@ -9,7 +9,8 @@
  *            (ADR bash-pre-execution-approval-decision).
  */
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, readFileSync } from "node:fs";
+import { createWriteStream, existsSync } from "node:fs";
+import { BackgroundShells } from "./background-shells.js";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AgentTool } from "@catui/agent-core";
@@ -29,50 +30,12 @@ function getTempFilePath(): string {
 
 const DEFAULT_TIMEOUT = 120;
 
-interface BackgroundTask {
-	id: string;
-	outputPath: string;
-	status: "running" | "completed" | "failed";
-	exitCode: number | null;
-	startTime: number;
-	endTime?: number;
-	pid?: number;
-}
-
-/** Module-level registry of background tasks */
-const backgroundTasks = new Map<string, BackgroundTask>();
-
-/** Get a background task by ID. */
-export function getBackgroundTask(taskId: string): BackgroundTask | undefined {
-	return backgroundTasks.get(taskId);
-}
-
-/** List all background tasks. */
-export function listBackgroundTasks(): BackgroundTask[] {
-	return Array.from(backgroundTasks.values());
-}
-
-/** Kill a background task's process tree. Returns true if task was found and killed. */
-export function killBackgroundTask(taskId: string): boolean {
-	const task = backgroundTasks.get(taskId);
-	if (!task || task.status !== "running" || !task.pid) return false;
-	killProcessTree(task.pid);
-	task.status = "failed";
-	task.exitCode = -1;
-	task.endTime = Date.now();
-	return true;
-}
-
-/** Read the output of a background task (if finished). */
-export function readBackgroundTaskOutput(taskId: string): string | null {
-	const task = backgroundTasks.get(taskId);
-	if (!task || task.status === "running") return null;
-	try {
-		return readFileSync(task.outputPath, "utf-8");
-	} catch {
-		return null;
-	}
-}
+// Compatibility helpers belong only to the standalone bashTool. Runtime tools own separate stores.
+const standaloneShells = new BackgroundShells();
+export const getBackgroundTask = (id: string) => standaloneShells.get(id);
+export const listBackgroundTasks = () => standaloneShells.list();
+export const killBackgroundTask = (id: string) => standaloneShells.stop(id);
+export const readBackgroundTaskOutput = (id: string) => standaloneShells.output(id);
 
 const bashSchema = Type.Object({
 	command: Type.Optional(Type.String({ description: "Bash command to execute" })),
@@ -174,6 +137,7 @@ export interface BashOperations {
 		cwd: string,
 		options: {
 			onData: (data: Buffer) => void;
+			waitForDrain?: () => Promise<void> | undefined;
 			signal?: AbortSignal;
 			timeout?: number;
 			/**
@@ -200,7 +164,7 @@ export interface BashOperations {
  * Default bash operations using local shell
  */
 const localBashOperations = (restricted: boolean): BashOperations => ({
-	exec: (command, cwd, { onData, signal, timeout, stdinTimeoutMs, env, onSpawn }) => {
+	exec: (command, cwd, { onData, waitForDrain, signal, timeout, stdinTimeoutMs, env, onSpawn }) => {
 		return new Promise((resolve, reject) => {
 			const system = restricted ? getSystemShellConfig() : undefined;
 			const { shell, args } = system ?? getShellConfig();
@@ -250,12 +214,11 @@ const localBashOperations = (restricted: boolean): BashOperations => ({
 			stdinTimer = setTimeout(closeStdin, stdinGraceMs);
 
 			// Stream stdout and stderr
-			if (child.stdout) {
-				child.stdout.on("data", onData);
-			}
-			if (child.stderr) {
-				child.stderr.on("data", onData);
-			}
+			for (const source of [child.stdout, child.stderr]) source.on("data", data => {
+				onData(data);
+				const drain = waitForDrain?.();
+				if (drain) { source.pause(); void drain.then(() => source.resume()); }
+			});
 
 			// Handle shell spawn errors
 			child.on("error", (err) => {
@@ -326,6 +289,8 @@ function resolveSpawnContext(command: string, cwd: string, spawnHook?: BashSpawn
 }
 
 export interface BashToolOptions {
+	/** Per-host registry retained across rebuilds. Standalone tools get their own. */
+	background?: BackgroundShells;
 	/** Custom operations for command execution. Default: local shell */
 	operations?: BashOperations;
 	/** Command prefix prepended to every command (e.g., "shopt -s expand_aliases" for alias support) */
@@ -367,6 +332,7 @@ export interface ApprovalDecision {
 export type ApprovalChoice = "once" | "session" | "always" | "deny";
 
 export function createBashTool(cwd: string, options?: BashToolOptions): AgentTool<typeof bashSchema> {
+	const background = options?.background ?? new BackgroundShells();
 	const ops = options?.operations ?? defaultBashOperations;
 	const commandPrefix = options?.commandPrefix;
 	const spawnHook = options?.spawnHook;
@@ -394,35 +360,15 @@ export function createBashTool(cwd: string, options?: BashToolOptions): AgentToo
 
 			// Handle task_id: check status of a background task
 			if (task_id) {
-				const task = backgroundTasks.get(task_id);
-				if (!task) {
-					throw new Error(`Background task not found: ${task_id}`);
-				}
-
-				if (task.status === "running") {
-					return {
-						content: [{ type: "text", text: `Task ${task_id} is still running.` }],
-						details: undefined,
-					};
-				}
-
-				// Task finished - read output
-				let output = "";
-				try {
-					const { readFileSync } = await import("node:fs");
-					output = readFileSync(task.outputPath, "utf-8");
-				} catch {
-					output = "(output unavailable)";
-				}
-
+				const task = background.get(task_id);
+				if (!task) throw new Error(`Background task not found: ${task_id}`);
+				const tail = background.output(task_id) ?? "";
+				const output = task.status === "completed" ? tail : `Task ${task_id} is ${task.status}.\n${tail}`;
 				const truncation = truncateTail(output);
 				let outputText = truncation.content || "(no output)";
 				if (task.exitCode !== 0 && task.exitCode !== null) {
 					outputText += `\n\nCommand exited with code ${task.exitCode}`;
 				}
-
-				// Clean up
-				backgroundTasks.delete(task_id);
 
 				const details: BashToolDetails | undefined = truncation.truncated ? { truncation } : undefined;
 				if (task.exitCode !== 0 && task.exitCode !== null) {
@@ -439,8 +385,7 @@ export function createBashTool(cwd: string, options?: BashToolOptions): AgentToo
 
 			// Handle run_in_background: start command and return immediately
 			if (run_in_background) {
-				// Layer 2: pre-execution approval gate for background tasks too.
-				// Same fail-closed semantics as the foreground path above.
+				const scope = background.captureScope();
 				if (!skipApproval && approval && command) {
 					const danger = isDangerousCommand(commandPrefix ? `${commandPrefix}\n${command}` : command);
 					if (danger.matched) {
@@ -474,41 +419,10 @@ export function createBashTool(cwd: string, options?: BashToolOptions): AgentToo
 					}
 				}
 
-				const taskId = randomBytes(4).toString("hex");
 				const outputPath = getTempFilePath();
-				const backgroundTask: BackgroundTask = {
-					id: taskId,
-					outputPath,
-					status: "running",
-					exitCode: null,
-					startTime: Date.now(),
-				};
-				backgroundTasks.set(taskId, backgroundTask);
-
-				// Apply command prefix if configured
 				const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
 				const spawnContext = resolveSpawnContext(resolvedCommand, cwd, spawnHook);
-
-				// Start the command asynchronously (fire-and-forget)
-				const fileStream = createWriteStream(outputPath);
-				ops.exec(spawnContext.command, spawnContext.cwd, {
-					onData: (data) => fileStream.write(data),
-					timeout: effectiveTimeout,
-					env: spawnContext.env,
-					onSpawn: (pid) => { backgroundTask.pid = pid; },
-				})
-					.then(({ exitCode }) => {
-						fileStream.end();
-						backgroundTask.status = exitCode === 0 ? "completed" : "failed";
-						backgroundTask.exitCode = exitCode;
-						backgroundTask.endTime = Date.now();
-					})
-					.catch(() => {
-						fileStream.end();
-						backgroundTask.status = "failed";
-						backgroundTask.exitCode = -1;
-						backgroundTask.endTime = Date.now();
-					});
+				const taskId = await background.start(ops, spawnContext, _description || "Background shell", outputPath, effectiveTimeout, signal, scope);
 
 				return {
 					content: [{
@@ -699,7 +613,7 @@ export function createBashTool(cwd: string, options?: BashToolOptions): AgentToo
 }
 
 /** Default bash tool using process.cwd() - for backwards compatibility */
-export const bashTool = createBashTool(process.cwd());
+export const bashTool = createBashTool(process.cwd(), { background: standaloneShells });
 
 /**
  * Patterns that indicate write operations in bash commands.

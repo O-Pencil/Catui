@@ -5,7 +5,9 @@
 Member List
 Task center: goal/index.ts, plan/index.ts and loop/index.ts supply local task rows and owner-specific actions through SessionSupervision.
 task/index.ts: Task tools, active catalog search and /tasks registration
-task/task-center.ts: Local task list, interactive action selection and fresh owner dispatch
+task/task-center.ts: Local task hierarchy, priority, usage, message receipts, log tails and fresh owner dispatch
+task/task-tools/task-output-tool.ts: Read local task output or poll a session-owned child or shell with cancellation
+task/task-tools/task-stop-tool.ts: Stop local tasks, children and shells through their owning session
 task/task-types.ts: Task schema, states, task list ID and path normalization
 task/task-store.ts: Session task files, watchers and fallback handling
 task/task-tools/tool-search-tool.ts: Eligible tool search and next-request selection results
@@ -72,7 +74,8 @@ plan/teammate-approval.ts: Teammate plan approval mailbox integration and approv
 subagent/index.ts: /subagent run, stop, status, report, merge and per-file apply commands, task owner actions and local /changes, /diff, /checkpoint, /undo, /review
 subagent/change-history.ts: ChangeHistory pins edit/write snapshots and session logs to canonical path, device and inode, records shell and MCP limits, lists unattributed Git changes and supports named markers and checked undo
 subagent/subagent-parser.ts: parseSubAgentCommand and buildSubAgentHelp cover slash commands, merge and exact relative path selection
-subagent/subagent-runner.ts: Session-scoped research and isolated implementation with restricted worker tools, three-way merge previews, selected file apply and retained workspaces
+subagent/subagent-runner.ts: Session-scoped research and isolated implementation with restricted worker tools, three-way merge previews, checked recovery, selected file apply and retained workspaces
+subagent/pending-work.ts: PendingWork scopes private Git preview evidence to one checkout and session, checks receipt revisions and serializes local resume and apply
 subagent/subagent-types.ts: SubAgentPhase, SubAgentWorkerInfo, SubAgentRunState and SubAgentRunReport track pending, applied and detached workspaces
 interview/index.ts: Requirement clarification extension entry, /interview and /grill-me commands, interview tool registration, custom message renderers, lightweight before_agent_start hook
 interview/interview-runtime.ts: Interview probe/runtime boundary - synchronous prompt heuristics, workspace context collection, LLM probe coercion, UI follow-up loop, refined intent injection text
@@ -115,13 +118,14 @@ sal/eval/insforge-sink.ts: InsForgeEvalSink — PostgREST adapter, routes run_st
 sal/eval/jsonl-sink.ts: JsonlEvalSink — append-only filesystem adapter, one JSON object per line, accepts file:// URLs or plain paths, auto-creates parent dir, batched writes
 sal/README.md: SAL extension usage, sidecar output layout, weights override, pluggability contract
 team/index.ts: AgentTeam extension entry, task center and /team <task>, /team:legacy/:spawn/:preset/:send/:status/:progress/:psyche/:dashboard/:task/:mail/:allow-path/:stop/:terminate/:approve/:mode command registration and dispatch
-team/team-ui.ts: AgentTeam message renderer, list/status/task formatting, dashboard visibility/timer ownership, realtime observer, speaker-stream emission helpers
+team/team-ui.ts: AgentTeam message renderer, pending permission rows, list/status/task formatting, dashboard visibility/timer ownership, realtime observer, speaker-stream emission helpers
 team/team-types.ts: TeammateRole/TeammateMode/TeammateStatus/TeamTask/HarnessState/PsycheWeights/TeamUtterance/Handoff/LeaderPlan/AgentLiveView/TeammateIdentity/PersistedTeammate/TeamSpawnSpec/TeamSendResult types
 team/team-state-store.ts: TeamStateStore, teamProject and workspaceIdentity scope teammates to <agentDir>/teams/projects/<checkout-id>/. listLegacyTeammates supplies identity-only local review for /team:legacy.
 team/team-parser.ts: Team command parser - parseTeamCommand/buildTeamHelp for /team:* subcommands
-team/team-runtime.ts: TeamRuntime class - teammate registry, stable internal labels plus visible teammate names, per-teammate send queue, lifecycle, durable tasks, mailbox + permission + transcript wiring
-team/team-runtime-helpers.ts: TeamRuntime helper boundary - teammate prompt construction, harness turn preparation, live event projection, tool selection, path guards, label/role/text helpers
+team/team-runtime.ts: TeamRuntime owns checkout membership, profile-bound and cancellable sends, durable tasks, transcripts, mail and permissions
+team/team-runtime-helpers.ts: Teammate prompts, model role routing, harness turns, live events, tool selection, path guards, labels and text helpers
 team/team-orchestrator.ts: Leader plans, dependency validation, bounded harness cycles, @mention handoffs and completion checks
+team/workflow-template.ts: Local /workflow template validation, preview, budgeted dispatch and cancellation via the existing team runtime
 team/team-task-store.ts: TeamTaskStore class - durable shared task list in <storageDir>/tasks.json
 team/team-harness.ts: Assignment-specific progress, phase instructions, checkpoints, feature validation and code-bound test receipts
 team/team-presets.ts: Preset definitions and executor - solo/duo/squad spawning, model-assisted auto team selection, heuristic fallback

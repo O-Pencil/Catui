@@ -7,6 +7,7 @@
 
 import { cp, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { forgetMemory } from "./forget-memory.js";
 import { getConfig, type NanomemConfig } from "./config.js";
 import { consolidateEpisodes } from "./consolidation.js";
 import { consolidateV2Memories } from "./consolidate-v2.js";
@@ -531,8 +532,11 @@ export class NanoMemEngine {
 
 	// ─── Retrieval & Injection (Progressive Recall) ────────────
 
-		async getMemoryInjection(project: string, contextTags: string[], scope?: MemoryScope): Promise<string> {
-			await this.autoReviveRelevantArchive([project, ...contextTags].join(" ").trim(), scope);
+		async getMemoryInjection(project: string, contextTags: string[], scope?: MemoryScope, options?: {
+			readOnly?: boolean;
+			onSelection?: (lines: string[]) => void;
+		}): Promise<string> {
+			if (!options?.readOnly) await this.autoReviveRelevantArchive([project, ...contextTags].join(" ").trim(), scope);
 			const [allKnowledge, allLessons, allEvents, allPrefs, allFacets, allEpisodes, allWork, allV2Episodes, allV2EpisodeFacets, allV2Semantic, allProcedural] = await Promise.all([
 				loadEntries(this.knowledgePath),
 				loadEntries(this.lessonsPath),
@@ -547,7 +551,7 @@ export class NanoMemEngine {
 				loadV2Procedural(this.v2Paths),
 			]);
 
-			const semanticCandidates = await this.querySemanticCandidates(
+			const semanticCandidates = options?.readOnly ? [] : await this.querySemanticCandidates(
 				[project, ...contextTags].join(" ").trim(),
 				project,
 				scope,
@@ -580,7 +584,11 @@ export class NanoMemEngine {
 			});
 
 			// Publish recall snapshot to turn-context bus for eval collection
-			this.publishRecallSnapshot(selection, project, contextTags);
+			this.publishRecallSnapshot(selection, project, contextTags, options?.onSelection);
+			const p = PROMPTS[this.cfg.locale] ?? PROMPTS.en;
+			if (options?.readOnly) {
+				return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p);
+			}
 
 			// Reinforce all recalled entries via spaced repetition
 			await this.reinforceEntries(selection.injectedActiveKnowledge, allKnowledge, this.knowledgePath);
@@ -605,7 +613,6 @@ export class NanoMemEngine {
 				await this.reconsolidateIfNeeded(selection.injectedActiveLessons, contextTags, allLessons);
 			}
 
-			const p = PROMPTS[this.cfg.locale] ?? PROMPTS.en;
 			return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p);
 		}
 
@@ -622,6 +629,7 @@ export class NanoMemEngine {
 		selection: import("./engine-recall-select.js").RecallSelectionResult,
 		project: string,
 		contextTags: string[],
+		onSelection?: (lines: string[]) => void,
 	): void {
 		const sw = this.cfg.structuralWeight;
 		const records: MemoryRecallRecord[] = [];
@@ -726,6 +734,15 @@ export class NanoMemEngine {
 			record.injectRank = injectOrderByMemory.get(`${record.memoryKind}:${record.memoryId}`);
 		}
 
+		if (onSelection) {
+			const lines = injectionOrder.map(({ memoryKind, memoryId }) => {
+				const score = records.find(record => record.memoryId === memoryId && record.memoryKind === memoryKind);
+				const reason = score ? `score ${score.scoreFinal.toFixed(2)}` : "context ranking";
+				return `${memoryKind} ${memoryId} · ${reason}`;
+			});
+			for (const item of selection.cue.work) lines.push(`work ${item.id} · recent work`);
+			onSelection(lines);
+		}
 		setTurnContext("memoryRecallSnapshot", records);
 	}
 
@@ -1572,19 +1589,7 @@ export class NanoMemEngine {
 	}
 
 	async forgetEntry(id: string): Promise<boolean> {
-		const paths = [this.knowledgePath, this.lessonsPath, this.eventsPath, this.preferencesPath, this.facetsPath];
-		for (const path of paths) {
-			const entries = await loadEntries(path);
-			const idx = entries.findIndex((e) => e.id === id);
-			if (idx >= 0) {
-				entries.splice(idx, 1);
-				const hl = this.cfg.halfLife;
-				const ew = this.cfg.evictionWeights;
-				await saveEntries(path, entries, Infinity, (e) => utilityEntry(e, hl, ew));
-				return true;
-			}
-		}
-		return false;
+		return forgetMemory(this.cfg.memoryDir, id);
 	}
 
 	async exportAll(): Promise<{

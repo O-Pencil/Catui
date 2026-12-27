@@ -108,7 +108,7 @@ const DEFAULT_STRUCTURAL_WEIGHT = 0.15;
 
 export function getConfig(overrides?: Partial<NanomemConfig>): NanomemConfig {
 	const tokenBudget = Number(process.env.NANOMEM_TOKEN_BUDGET) || 6000;
-	const memoryDir = process.env.NANOMEM_MEMORY_DIR || overrides?.memoryDir || join(homedir(), ".nanomem", "memory");
+	const memoryDir = overrides?.memoryDir || process.env.NANOMEM_MEMORY_DIR || join(homedir(), ".nanomem", "memory");
 	const locale = (process.env.NANOMEM_LOCALE as "en" | "zh") || overrides?.locale || "en";
 	const embeddingsEnabled = process.env.NANOMEM_EMBEDDINGS_ENABLED;
 	const embeddingsDim = Number(process.env.NANOMEM_EMBEDDINGS_DIM) || DEFAULT_EMBEDDINGS.dim;
