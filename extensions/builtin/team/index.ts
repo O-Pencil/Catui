@@ -1,11 +1,12 @@
 /**
- * [WHO]: AgentTeam extension, registers /team commands for persistent teammates, harness status, psyche status, dashboard widget
+ * [WHO]: AgentTeam extension, registers project-scoped /team commands, task controls and dashboard
  * [FROM]: Depends on @catui/tui, core/extensions-host/types, ./team-runtime, ./team-parser, ./team-types, ./team-harness, ./team-presets, ./team-dashboard
  * [TO]: Consumed by builtin-extensions.ts as default extension
  * [HERE]: extensions/builtin/team/index.ts - AgentTeam extension entry point
  *
  * Commands:
  *   /team                      - List teammates
+ *   /team:legacy [rebuild <id>] - Inspect or recreate an unbound identity after local confirmation
  *   /team <task>               - Auto-select team size/roles and start the task
  *   /team:spawn <role> [--name <id>] [--harness] - Create teammate
  *   /team:preset <solo|duo|squad> <task> - Create preset team
@@ -23,9 +24,11 @@
  *   /team:mode <name> <plan|execute|review> - Switch mode
  */
 
+import { join } from "node:path";
 import type { ExtensionAPI } from "../../../core/extensions-host/types.js";
 import { TeamRuntime } from "./team-runtime.js";
-import { buildTeamHelp, getTeamArgumentCompletions, parseTeamCommand } from "./team-parser.js";
+import { listLegacyTeammates, teamProject } from "./team-state-store.js";
+import { buildTeamHelp, getTeamArgumentCompletions, parseTeamCommand, VALID_ROLES } from "./team-parser.js";
 import type { PersistedTeammate } from "./team-types.js";
 import { executePreset, formatPresetResult } from "./team-presets.js";
 import { formatHarnessProgress } from "./team-harness.js";
@@ -49,26 +52,30 @@ import {
 import { createTeamCreateTool } from "./team-tools/team-create-tool.js";
 import { createTeamDeleteTool } from "./team-tools/team-delete-tool.js";
 
-// Global runtime instance
-let runtime: TeamRuntime | null = null;
-
-function getRuntime(): TeamRuntime {
-	if (!runtime) {
-		runtime = new TeamRuntime();
-	}
-	return runtime;
-}
-
 export default async function teamExtension(api: ExtensionAPI): Promise<void> {
-	const teamRuntime = getRuntime();
-	await teamRuntime.load();
+	const projects = new Map<string, Promise<TeamRuntime>>();
+	const getRuntime = (cwd: string): Promise<TeamRuntime> => {
+		const project = teamProject(cwd);
+		let loaded = projects.get(project.id);
+		if (!loaded) {
+			const runtime = new TeamRuntime({ projectRoot: project.root, storageDir: api.agentDir && join(api.agentDir, "teams") });
+			loaded = runtime.load().then(() => runtime, error => {
+				projects.delete(project.id);
+				throw error;
+			});
+			projects.set(project.id, loaded);
+		}
+		return loaded;
+	};
 
 	api.on("session_shutdown", async () => {
 		clearTeamDashboardTimer();
-		await teamRuntime.dispose();
+		await Promise.all([...projects.values()].map(async entry => (await entry).dispose()));
+		projects.clear();
 	});
 
-	api.on("session_ready", (_event, ctx) => {
+	api.on("session_ready", async (_event, ctx) => {
+		const teamRuntime = await getRuntime(ctx.cwd);
 		teamRuntime.setSoulManager(ctx.getSoulManager());
 		updateTeamUi(ctx, teamRuntime);
 	});
@@ -80,6 +87,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 
 	api.on("session_switch", (_event, ctx) => {
 		ctx.ui.setWidget("team-dashboard", undefined);
+		ctx.ui.setStatus("team", undefined);
 	});
 
 	api.registerMessageRenderer(TEAM_MESSAGE_TYPE, createTeamMessageRenderer());
@@ -87,10 +95,43 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 	// Register LLM-callable tools
 	api.registerTool(createTeamCreateTool(getRuntime));
 	api.registerTool(createTeamDeleteTool(getRuntime));
+	api.supervision?.registerTaskSource?.("team", async ctx => {
+		const runtime = await getRuntime(ctx.cwd);
+		const tasks = await runtime.listTasks();
+		const show = (lines: string[]) => api.sendMessage({ customType: TEAM_MESSAGE_TYPE, content: lines.join("\n"), display: true });
+		return [
+			...runtime.getAllTeammates().map(member => ({
+				id: member.identity.id.slice(0, 12),
+				title: member.identity.name,
+				status: member.status === "idle" ? member.harness?.phase ?? member.status : member.status,
+				detail: member.lastError ?? member.identity.role,
+				actions: {
+					inspect: () => show(formatTeammateStatus(member)),
+					...(member.status === "running" && { stop: async () => {
+						if (runtime.getTeammate(member.identity.name)?.identity.id !== member.identity.id) throw new Error("Teammate changed.");
+						await runtime.stop(member.identity.name);
+						updateTeamUi(ctx, runtime);
+					} }),
+				},
+			})),
+			...tasks.map(task => ({
+				id: `task-${task.id.slice(0, 12)}`, title: task.title, status: task.status, detail: task.ownerName,
+				actions: {
+					inspect: () => show(formatTaskList([task])),
+					...(!["cancelled", "done"].includes(task.status) && { stop: async () => {
+						const current = (await runtime.listTasks()).find(item => item.id === task.id);
+						if (current?.updatedAt !== task.updatedAt) throw new Error("Team task changed.");
+						await runtime.updateTaskStatus(task.id, "cancelled");
+					} }),
+				},
+			})),
+		];
+	});
 
 	// Register commands
 	const commandNames = [
 		"team",
+		"team:legacy",
 		"team:spawn",
 		"team:send",
 		"team:status",
@@ -112,6 +153,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 			description: getCommandDescription(commandName),
 			getArgumentCompletions: (argumentPrefix, context) => getTeamArgumentCompletions(commandName, argumentPrefix, context),
 			handler: async (args: string, ctx) => {
+				const teamRuntime = await getRuntime(ctx.cwd);
 				const parsed = parseTeamCommand(commandName, args);
 
 				if (!parsed) {
@@ -120,6 +162,37 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 				}
 
 				switch (parsed.command) {
+					case "legacy": {
+						if (!ctx.hasUI || ctx.supervised) {
+							ctx.ui.notify("Legacy identities can only be reviewed locally.", "warning");
+							return;
+						}
+						const members = await listLegacyTeammates(api.agentDir, VALID_ROLES);
+						if (!parsed.target) {
+							const lines = members.map(item => `${item.id} · ${item.name} (${item.role})`);
+							lines.push(members.length ? "Create a fresh member with /team:legacy rebuild <id>." : "No unbound teammates found.");
+							ctx.ui.notify(lines.join("\n"), "info");
+							return;
+						}
+						const selected = members.find(item => item.id === parsed.target);
+						if (!selected || teamRuntime.getTeammate(selected.name)) {
+							ctx.ui.notify("Unknown legacy ID or a teammate already uses this name.", "warning");
+							return;
+						}
+						const sessionId = ctx.sessionManager.getSessionId();
+						if (!await ctx.ui.confirm(`Create ${selected.name} (${selected.role}) in this project?`,
+							`Only the name and role from ${selected.id} will be used. The new member starts with default permissions and no history. Original files stay untouched.`)) return;
+						const latest = (await listLegacyTeammates(api.agentDir, VALID_ROLES)).find(item => item.id === selected.id);
+						if (sessionId !== ctx.sessionManager.getSessionId() || latest?.name !== selected.name ||
+							latest.role !== selected.role || teamRuntime.getTeammate(selected.name)) {
+							ctx.ui.notify("Team or legacy identity changed. Review the list again.", "warning");
+							return;
+						}
+						await teamRuntime.spawn({ name: selected.name, role: selected.role, baseCwd: ctx.cwd });
+						ctx.ui.notify(`Created ${selected.name} in the current project.`, "info");
+						updateTeamUi(ctx, teamRuntime);
+						return;
+					}
 					case "help": {
 						api.sendMessage({
 							customType: TEAM_MESSAGE_TYPE,
@@ -680,6 +753,8 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 
 function getCommandDescription(commandName: string): string {
 	switch (commandName) {
+		case "team:legacy":
+			return "Inspect unbound teammates or recreate a member without history or grants";
 		case "team:spawn":
 			return "Create a persistent teammate (/team:spawn <role> [--name <name>])";
 		case "team:send":

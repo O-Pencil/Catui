@@ -1,5 +1,5 @@
 /**
- * [WHO]: AgentSession class, session lifecycle, composes SessionRunTrace and SessionEventHandler, compaction decisions (SessionCompactionCoordinator), in-loop recovery adapter, pruneRecoverableErrorTail() re-export; safe context handoffs; delegates queues, queries and resource discovery
+ * [WHO]: AgentSession class, lifecycle, deferred MCP warmup, tool permissions, context budgets, traces, recovery, compaction and extension binding
  * [FROM]: Depends on agent-core, ai, core/tools/*, core/session/* (including per-model compaction budgets), core/platform/config/*
  * [TO]: Consumed by core/index.ts, core/runtime/sdk.ts, modes/interactive/interactive-mode.ts, modes/print-mode.ts, modes/rpc/rpc-mode.ts, modes/acp/acp-mode.ts, modes/rpc/rpc-types.ts, modes/rpc/rpc-client.ts, modes/interactive/components/footer.ts, modes/interactive/components/skill-invocation-message.ts
  * [HERE]: Central runtime hub; all modes delegate here; scoped cancellation keeps engine and UI queues consistent
@@ -72,7 +72,7 @@ import { SessionSettingsAccessors } from "./session-settings-accessors.js";
 import { AgentDirContext } from "../agent-dir/agent-dir-context.js";
 
 import { t } from "../platform/i18n/index.js";
-import type { BashOperations } from "../tools/bash.js";
+import { restrictedBashOperations, type BashOperations } from "../tools/bash.js";
 import { createDefaultRuntimeTools } from "./default-tools.js";
 import { BashRunner } from "./bash-runner.js";
 import { Listeners } from "../platform/listeners.js";
@@ -86,6 +86,8 @@ import type { AgentSessionEvent, AgentSessionEventListener } from "./session-eve
 import { SessionLifecycleController } from "./session-lifecycle-controller.js";
 import { SessionTreeController } from "./session-tree-controller.js";
 import { ToolRuntimeController } from "./tool-runtime-controller.js";
+import type { ToolAccess } from "./tool-permission.js";
+import type { ToolExposure } from "./tool-exposure.js";
 import {
   buildRuntimeSystemPrompt,
   getActiveBaseToolNames,
@@ -117,6 +119,8 @@ export type { AgentSessionEvent, AgentSessionEventListener } from "./session-eve
 // ============================================================================
 
 export interface AgentSessionConfig {
+  toolAccess?: ToolAccess;
+  exposure?: ToolExposure;
   agent: Agent;
   sessionManager: SessionManager;
   settingsManager: SettingsManager;
@@ -275,6 +279,8 @@ class AgentSessionBase {
   private _mcpCapabilitiesInjected = false;
   private _initialActiveToolNames?: string[];
   private _baseToolsOverride?: Record<string, AgentTool>;
+  private readonly _access?: ToolAccess;
+  private readonly _exposure?: ToolExposure;
   private _extensionUIContext?: ExtensionUIContext;
   private _extensionCommandContextActions?: ExtensionCommandContextActions;
   private _extensionShutdownHandler?: ShutdownHandler;
@@ -309,7 +315,7 @@ class AgentSessionBase {
     this._debugLevel = config.debugLevel ?? "off";
     this._bashRunner = new BashRunner({
       getCwd: () => this._cwd,
-      getShellCommandPrefix: () => this.settingsManager.getShellCommandPrefix(),
+      getShellCommandPrefix: () => this._access ? undefined : this.settingsManager.getShellCommandPrefix(),
       appendToAgent: (message) => this.agent.appendMessage(message),
       appendToSession: (message) => this.sessionManager.appendMessage(message),
       isStreaming: () => this.isStreaming,
@@ -338,6 +344,8 @@ class AgentSessionBase {
     this._modelRegistry = config.modelRegistry;
     this._extensionRunnerRef = config.extensionRunnerRef;
     this._baseToolsOverride = config.baseToolsOverride;
+    this._access = config.toolAccess;
+    this._exposure = config.exposure;
     this._createSessionFactory = config.createSession;
     // Create shared backend for Agent/SendMessage tool session tracking (CC §XI)
     if (config.createSession) {
@@ -686,6 +694,14 @@ class AgentSessionBase {
     return this.agent.state;
   }
 
+  /** Restrict automatic downloads as well as the available tools. */
+  get restrictedTools(): boolean { return !!this._access; }
+
+  /** Startup UI can report MCP initialization without probing or creating config files. */
+  get mcpEnabled(): boolean {
+    return Boolean(this._mcpToolsFactory);
+  }
+
   /** Current model (may be undefined if not yet selected) */
   get model(): Model<any> | undefined {
     return this.agent.state.model;
@@ -744,7 +760,7 @@ class AgentSessionBase {
    * Get all configured tools with name, description, and parameter schema.
    */
   getAllTools(): ToolInfo[] {
-    return this._toolOrchestrator.getAllTools();
+    return this._toolOrchestrator.getAllTools().filter(tool => this._exposure?.permits(tool.name) ?? true);
   }
 
   /**
@@ -934,12 +950,6 @@ class AgentSessionBase {
       );
     }
 
-    // Check if we need to compact before sending (catches aborted responses)
-    const lastAssistant = this._findLastAssistantMessage();
-    if (lastAssistant) {
-      await this._compactionCoordinator.check(lastAssistant, false);
-    }
-
     // Build messages array (custom message if any, then user message)
     const messages: AgentMessage[] = [];
 
@@ -950,17 +960,17 @@ class AgentSessionBase {
     if (currentImages) {
       userContent.push(...currentImages);
     }
-    messages.push({
-      role: "user",
-      content: userContent,
-      timestamp: Date.now(),
-    });
+    const incoming: AgentMessage = { role: "user", content: userContent, timestamp: Date.now() };
+    const lastAssistant = this._findLastAssistantMessage();
+    if (lastAssistant) await this._compactionCoordinator.check(lastAssistant, false, incoming);
+    messages.push(incoming);
 
     // Inject any pending "nextTurn" messages as context alongside the user message
     for (const msg of this._messageQueue.drainNextTurn()) {
       messages.push(msg);
     }
 
+    this._exposure?.reset();
     const activeBaseToolNames = this._getActiveBaseToolNames();
     this._baseSystemPrompt = this._rebuildSystemPrompt(activeBaseToolNames);
 
@@ -995,7 +1005,7 @@ class AgentSessionBase {
       this.agent.setSystemPrompt(this._baseSystemPrompt);
     }
 
-    await this._runTrace.run(this._cwd, this.sessionId, recorder => this.agent.setRunTrace(recorder), async () => {
+    await this._runTrace.run(this._access ? undefined : this._cwd, this.sessionId, recorder => this.agent.setRunTrace(recorder), async () => {
       this._dbg(`calling agent.prompt with ${messages.length} message(s)`);
       await this.agent.prompt(messages);
       await this._eventHandler.waitForCompletion();
@@ -1451,6 +1461,7 @@ class AgentSessionBase {
   async bindExtensions(bindings: ExtensionBindings): Promise<void> {
     if (bindings.uiContext !== undefined) {
       this._extensionUIContext = bindings.uiContext;
+      this._access?.bind(bindings.uiContext);
     }
     if (bindings.commandContextActions !== undefined) {
       this._extensionCommandContextActions = bindings.commandContextActions;
@@ -1546,10 +1557,10 @@ class AgentSessionBase {
   }): void {
     const baseTools = this._baseToolsOverride
       ? this._baseToolsOverride
-      : createDefaultRuntimeTools(this._cwd, this.settingsManager);
+      : createDefaultRuntimeTools(this._cwd, this.settingsManager, { restricted: !!this._access });
 
     this._baseToolRegistry = new Map(
-      Object.entries(baseTools).map(([name, tool]) => [
+      Object.entries(baseTools).filter(([name]) => !this._access || this._access.names.some(item => item === name)).map(([name, tool]) => [
         name,
         tool as AgentTool,
       ]),
@@ -1598,7 +1609,13 @@ class AgentSessionBase {
       extensionRunner: this._extensionRunner,
     });
 
-    // --- CC-style Agent tool injection ---
+    if (!this._access) this._attachDelegationTools(toolRuntime);
+    this.agent.setTools(toolRuntime.activeTools);
+    this._baseSystemPrompt = this._rebuildSystemPrompt(toolRuntime.systemPromptToolNames);
+    this.agent.setSystemPrompt(this._baseSystemPrompt);
+  }
+
+  private _attachDelegationTools(toolRuntime: ReturnType<ToolRuntimeController["build"]>): void {
     // Recreate on each build so the tool always references current model & MCP tools.
     const onSubAgentEvent = (event: SubAgentEvent) => {
       const mapped = mapSubAgentEvent(event);
@@ -1641,11 +1658,6 @@ class AgentSessionBase {
     if (!toolRuntime.systemPromptToolNames.includes(SEND_MESSAGE_TOOL_NAME)) {
       toolRuntime.systemPromptToolNames.push(SEND_MESSAGE_TOOL_NAME);
     }
-    this.agent.setTools(toolRuntime.activeTools);
-    this._baseSystemPrompt = this._rebuildSystemPrompt(
-      toolRuntime.systemPromptToolNames,
-    );
-    this.agent.setSystemPrompt(this._baseSystemPrompt);
   }
 
   /**
@@ -1734,7 +1746,7 @@ class AgentSessionBase {
     }
   }
 
-  async reload(): Promise<void> {
+  async reload(options: { deferMcpInit?: boolean } = {}): Promise<void> {
     this._emitDebug("basic", "resource", "reload_start");
     const previousFlagValues = this._extensionRunner?.getFlagValues();
     await this._extensionRunner?.emit({ type: "session_shutdown" });
@@ -1745,7 +1757,8 @@ class AgentSessionBase {
 
     // Refresh dynamic managers/tools using updated env (e.g. persona switch).
     // This enables runtime tool changes without restarting the whole process.
-    await this._refreshMcpTools();
+    // Interactive startup owns one background warmup after persona binding.
+    if (!options.deferMcpInit) await this._refreshMcpTools();
 
     this._buildRuntime({
       activeToolNames: this.getActiveToolNames(),
@@ -1827,7 +1840,8 @@ class AgentSessionBase {
     onChunk?: (chunk: string) => void,
     options?: { excludeFromContext?: boolean; operations?: BashOperations },
   ): Promise<BashResult> {
-    return this._bashRunner.execute(command, onChunk, options);
+    await this._access?.confirmShell(command);
+    return this._bashRunner.execute(command, onChunk, this._access ? { ...options, operations: restrictedBashOperations } : options);
   }
 
   /**
@@ -1969,7 +1983,13 @@ class AgentSessionBase {
   }
 
   getContextUsage(): ContextUsage | undefined {
-    return getContextUsage(this.messages, this.model, this.sessionManager.getBranch());
+    const model = this.model;
+    return getContextUsage(this.messages, model, this.sessionManager.getBranch(), model && this._exposure ? {
+      systemPrompt: this.agent.state.systemPrompt,
+      project: this._resourceLoader.getAgentsFiles().agentsFiles,
+      additions: this._extensionRunner?.getPromptAdditions(),
+      schemas: this._exposure.project(this.agent.state.tools, model.contextWindow),
+    } : undefined);
   }
 
   /**

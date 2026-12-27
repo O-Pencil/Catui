@@ -1,5 +1,5 @@
 /**
- * [WHO]: grubExtension default export - registers /grub command, completions, dual-phase prompts, resume support, feature-list validation, and grub renderer
+ * [WHO]: grubExtension registers /grub, task controls, owned tool verification, local manual review and rendering
  * [FROM]: Depends on @catui/agent-core, @catui/tui, core/extensions-host/types, core/runtime/event-bus, ./grub-controller, ./grub-format, ./grub-parser, ./grub-types, ./grub-harness, ./grub-prompts, ./grub-persistence, ./grub-turn
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/grub/index.ts - owner snapshot/remote command contract and durable lifecycle; GrubDispatch owns iteration prompts, abort and continuation
@@ -10,6 +10,7 @@ import { Box, Container, Spacer, Text } from "@catui/tui";
 import type { ExtensionAPI, ExtensionCommandContext } from "../../../core/extensions-host/types.js";
 import { getLocale, type Locale } from "../../../core/platform/i18n/index.js";
 import type { EventBus } from "../../../core/runtime/event-bus.js";
+import { CheckRecorder } from "../../shared/check-receipt.js";
 import { GrubController } from "./grub-controller.js";
 import { GrubDispatch } from "./grub-dispatch.js";
 import {
@@ -130,6 +131,7 @@ function resumeSummary(task: GrubTaskState): string {
 export default async function grubExtension(api: ExtensionAPI) {
 	const bus = api.events;
 	const controller = getController(bus);
+	let checks: CheckRecorder | undefined;
 	api.supervision?.registerSnapshot("grub", () => controller.getState());
 	const dispatch = new GrubDispatch(api, controller, () => {
 		const task = controller.getActiveTask()!;
@@ -177,6 +179,7 @@ export default async function grubExtension(api: ExtensionAPI) {
 	});
 
 	api.on("session_shutdown", () => {
+		checks = undefined;
 		dispatch.cancel();
 		// Persist is already called on every state transition; we only need to
 		// unbind the in-memory bindings so a future session starts fresh.
@@ -189,10 +192,18 @@ export default async function grubExtension(api: ExtensionAPI) {
 		dispatch.begin(event.prompt);
 		const task = controller.getActiveTask();
 		const phase = task?.phase ?? "execution";
+		checks = phase === "execution" && !task?.manual ? new CheckRecorder(api.cwd) : undefined;
 		const locale = localeForTask(task);
 		return {
 			appendSystemPrompt: phase === "initializer" ? buildGrubInitializerPrompt(locale) : buildGrubCodingPrompt(locale),
 		};
+	});
+
+	api.on("tool_execution_start", event => {
+		if (dispatch.ownsRun && event.toolName === "bash") checks?.start(event.toolCallId, event.args);
+	});
+	api.on("tool_execution_end", event => {
+		if (dispatch.ownsRun && event.toolName === "bash") checks?.finish(event.toolCallId, event.result, event.isError);
 	});
 
 	api.on("input", (event) => {
@@ -231,6 +242,7 @@ export default async function grubExtension(api: ExtensionAPI) {
 	});
 
 	api.on("agent_abort", () => {
+		checks = undefined;
 		const hadActiveTask = controller.hasActiveTask();
 		const locale = controller.getActiveTask()?.locale ?? currentGrubLocale;
 		if (hadActiveTask) {
@@ -242,6 +254,8 @@ export default async function grubExtension(api: ExtensionAPI) {
 		if (!dispatch.end()) { dispatch.flush(ctx.hasPendingMessages()); return; }
 		const activeTask = controller.getActiveTask();
 		if (!activeTask?.awaitingTurn) return;
+		controller.recordCheck(activeTask.id, checks?.receipt);
+		checks = undefined;
 		currentGrubLocale = activeTask.locale;
 
 		const assistantText = extractAssistantText(getLastAssistantMessage(event.messages));
@@ -279,6 +293,26 @@ export default async function grubExtension(api: ExtensionAPI) {
 					? formatSnapshot(state.lastTerminal)
 					: `${grubText(settingsLocale).prefix} ${grubText(settingsLocale).noStarted}`;
 			publishGrubUpdate(api, bus, message, "info");
+			return;
+		}
+
+		if (parsed.type === "verify") {
+			const task = controller.getActiveTask();
+			if (ctx.supervised || !ctx.hasUI || !task?.manual || !task.awaitingReview) {
+				publishGrubUpdate(api, bus, "A pending manual review and a local interactive session are required.", "warning");
+				return;
+			}
+			const details = task.featureListBaseline?.features.map(f => `${f.id} · ${f.description}\n${f.evidence}`).join("\n");
+			const accepted = await ctx.ui.confirm("Accept this work without an automated check?",
+				[task.goal, task.awaitingReview, details, task.featureListPath].join("\n"));
+			if (!accepted) return;
+			const snapshot = controller.confirmReview(task.id, task.awaitingReview);
+			if (!snapshot) {
+				publishGrubUpdate(api, bus, "Review expired. Run /grub resume to refresh the work and evidence.", "warning");
+				return;
+			}
+			dispatch.cancel();
+			publishGrubUpdate(api, bus, formatSnapshot(snapshot), "info");
 			return;
 		}
 
@@ -332,6 +366,7 @@ export default async function grubExtension(api: ExtensionAPI) {
 			const locale = detectGrubLocale(parsed.goal, settingsLocale);
 			currentGrubLocale = locale;
 			const task = controller.start(parsed.goal, ctx.cwd, {
+				manual: parsed.manual,
 				maxIterations: parsed.maxIterations,
 				maxConsecutiveFailures: parsed.maxConsecutiveFailures,
 				locale,
@@ -359,9 +394,62 @@ export default async function grubExtension(api: ExtensionAPI) {
 		}
 	};
 
+	api.supervision?.registerTaskSource?.("grub", ctx => {
+		const { active, lastTerminal } = controller.getState();
+		const task = active ?? lastTerminal;
+		const saved = discoverActiveTasks(ctx.cwd, true)
+			.filter(record => record.task.id !== task?.id)
+			.map(({ task: persisted }) => ({
+				id: persisted.id, title: persisted.goal, status: persisted.status === "running" ? "paused" : persisted.status,
+				detail: `${persisted.phase} · ${persisted.currentIteration}/${persisted.maxIterations}`,
+				actions: {
+					inspect: () => publishGrubUpdate(api, bus, formatTaskState(persisted), "info"),
+					...(!active && { resume: async () => {
+						const current = discoverActiveTasks(ctx.cwd, true).find(record => record.task.id === persisted.id)?.task;
+						if (controller.hasActiveTask() || current?.updatedAt !== persisted.updatedAt) {
+							throw new Error("Grub task changed. Refresh the task list.");
+						}
+						controller.adoptResumedTask(current, true);
+						await handleGrubCommand("resume", ctx);
+					} }),
+				},
+			}));
+		if (!task) return saved;
+		const act = (args: string) => async () => {
+			const state = controller.getState();
+			if ((state.active ?? state.lastTerminal)?.id !== task.id) throw new Error("Grub task changed. Refresh the task list.");
+			if (args === "resume" && !state.active) {
+				const selected = discoverActiveTasks(ctx.cwd, true).find(record => record.task.id === task.id);
+				if (!selected) throw new Error("The selected Grub task is no longer resumable.");
+				controller.adoptResumedTask(selected.task, true);
+			}
+			if (args === "pause") {
+				const ownsRun = dispatch.ownsRun;
+				dispatch.pause("Paused from /tasks. Use /grub resume to continue.");
+				if (ownsRun && !ctx.isIdle()) ctx.abort();
+				return;
+			}
+			await handleGrubCommand(args, ctx);
+		};
+		return [{
+			id: task.id, title: task.goal, status: active?.awaitingReview ? "review" : task.status,
+			detail: active ? `${active.phase} · ${active.currentIteration}/${active.maxIterations}` : task.lastDecision?.summary,
+			actions: {
+				inspect: act("status"),
+				...(active && { stop: act("stop") }),
+				...(active?.awaitingTurn && { pause: act("pause") }),
+				...(task.status !== "complete" && !active?.awaitingTurn && { resume: act("resume") }),
+				...(active?.awaitingReview && ctx.hasUI && !ctx.supervised && { verify: act("verify") }),
+			},
+		}, ...saved];
+	});
+
 	api.registerCommand("grub", {
 		supervision: {
-			usage: "/grub <task> [--max-iter N] [--max-fail N] | status --json | stop | resume",
+			usage: "/grub <task> [--max-iter N] [--max-fail N] [--manual] | status --json | stop | resume",
+			validate: args => {
+				if (parseGrubCommand(args).type === "verify") throw new Error("Manual acceptance is only available locally.");
+			},
 			busyUsage: "/grub status --json | stop | help",
 			effect: "Start or resume bounded autonomous work; claims exclusive continuation. Stop cancels only Grub-owned work. Status reports saved progress.",
 			allowBusy: args => ["status", "help", "stop"].includes(parseGrubCommand(args).type),

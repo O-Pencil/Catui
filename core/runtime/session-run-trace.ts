@@ -1,5 +1,5 @@
 /**
- * [WHO]: SessionRunTrace owns recording, snapshots and persisted trace paths
+ * [WHO]: SessionRunTrace owns recording, snapshots and optional workspace persistence
  * [FROM]: agent-core trace recorder and run-trace-jsonl persistence
  * [TO]: AgentSession and regression tests
  * [HERE]: core/runtime/session-run-trace.ts - per-session trace lifecycle
@@ -14,7 +14,7 @@ export class SessionRunTrace {
   get snapshot(): readonly RunTraceEventV1[] | undefined { return this._snapshot; }
   get path(): string | undefined { return this._path; }
 
-  async run(cwd: string, sessionId: string,
+  async run(cwd: string | undefined, sessionId: string,
     setRecorder: (recorder: RunTraceRecorder | undefined) => void,
     execute: () => Promise<void>, onError: (error: unknown) => void): Promise<void> {
     const sink = new InMemoryRunTraceSink();
@@ -30,7 +30,7 @@ export class SessionRunTrace {
         await recorder.flush();
         this._snapshot = sink.snapshot();
         this._path = undefined;
-        this._path = (await persistWorkspaceRunTrace(cwd, this._snapshot)).latestPath;
+        if (cwd) this._path = (await persistWorkspaceRunTrace(cwd, this._snapshot)).latestPath;
       } catch (error) {
         onError(error);
       } finally {

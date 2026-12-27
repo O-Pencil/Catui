@@ -1,5 +1,5 @@
 /**
- * [WHO]: InProcessSubAgentBackend class - in-process SubAgent backend
+ * [WHO]: InProcessSubAgentBackend class - in-process SubAgent backend and paired child tool events
  * [FROM]: Depends on core/runtime/sdk, ./sub-agent-types
  * [TO]: Consumed by ./sub-agent-runtime, ./index.ts
  * [HERE]: core/sub-agent/sub-agent-backend.ts - in-process SubAgent implementation
@@ -224,6 +224,7 @@ function toSubAgentEvent(subAgentId: string, event: AgentSessionEvent, parentToo
     case "tool_execution_start":
       return {
         type: "tool_start",
+        toolCallId: event.toolCallId,
         subAgentId,
         timestamp,
         toolName: event.toolName,
@@ -241,6 +242,7 @@ function toSubAgentEvent(subAgentId: string, event: AgentSessionEvent, parentToo
     case "tool_execution_end":
       return {
         type: "tool_end",
+        toolCallId: event.toolCallId,
         subAgentId,
         timestamp,
         toolName: event.toolName,

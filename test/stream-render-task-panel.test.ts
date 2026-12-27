@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Tests task panels and transient MCP progress when tool trace rendering is off
+ * [FROM]: Node test, InteractiveState, StreamRenderController and task store
+ * [TO]: Interactive command regression suite
+ * [HERE]: test/stream-render-task-panel.test.ts
+ */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,6 +78,23 @@ function createController(agentDir: string, state: InteractiveState, ui: TUI, st
 	};
 	return new StreamRenderController(context);
 }
+
+test("live MCP progress is independent of chat trace settings and extension status", async () => {
+	const state = new InteractiveState();
+	const controller = createController(tmpdir(), state, {} as TUI, new Container());
+	state.workingMessageOverride = "Building";
+	for (const toolCallId of ["a", "b"]) {
+		await controller.handle({ type: "tool_execution_update", toolName: "mcp_test", toolCallId,
+			partialResult: { details: { mcpProgress: { progress: 2 } }, content: [{ type: "text", text: "2/3\nworking" }] },
+		} as never);
+	}
+	assert.equal(state.mcpProgress.get("a"), "mcp_test · 2/3 working");
+	await controller.handle({ type: "tool_execution_end", toolCallId: "a" } as never);
+	assert.deepEqual([...state.mcpProgress.keys()], ["b"]);
+	await controller.handle({ type: "tool_execution_end", toolCallId: "b" } as never);
+	assert.equal(state.mcpProgress.size, 0);
+	assert.equal(state.workingMessageOverride, "Building");
+});
 
 test("StreamRenderController auto-hides completed task panel without deleting completed task files", async () => {
 	initTheme("dark", false);

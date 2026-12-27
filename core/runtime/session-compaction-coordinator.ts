@@ -1,5 +1,5 @@
 /**
- * [WHO]: SessionCompactionCoordinator — loop-driven compaction decisions + in-loop model-error recovery
+ * [WHO]: SessionCompactionCoordinator checks pending input and loop usage and coordinates model-error recovery
  * [FROM]: Depends on agent-core, ai/overflow, session/compaction (calculateContextTokens, shouldCompact),
  *         session-manager (getLatestCompactionEntry), ./session-recovery (pruneRecoverableErrorTail),
  *         ./session-context (SessionCompactionCoordinatorContext)
@@ -18,7 +18,7 @@ import type {
 } from "@catui/agent-core";
 import type { AssistantMessage } from "@catui/ai/types";
 import { isContextOverflow } from "@catui/ai/overflow";
-import { calculateContextTokens, shouldCompact } from "../session/compaction/index.js";
+import { calculateContextTokens, estimateTokens, shouldCompact } from "../session/compaction/index.js";
 import { getLatestCompactionEntry } from "../session/session-manager.js";
 import { pruneRecoverableErrorTail } from "./session-recovery.js";
 import type { SessionCompactionCoordinatorContext } from "./session-context.js";
@@ -40,6 +40,7 @@ export class SessionCompactionCoordinator {
   async check(
     assistantMessage: AssistantMessage,
     skipAbortedCheck = true,
+    incoming?: AgentMessage,
   ): Promise<void> {
     const settings = this.ctx.getCompactionSettings();
     if (!settings.enabled) return;
@@ -93,9 +94,12 @@ export class SessionCompactionCoordinator {
 
     // Case 2: Threshold - turn succeeded but context is getting large
     // Skip if this was an error (non-overflow errors don't have usage data)
-    if (assistantMessage.stopReason === "error") return;
+    if (assistantMessage.stopReason === "error" || errorIsFromBeforeCompaction) return;
 
-    const contextTokens = calculateContextTokens(assistantMessage.usage);
+    const images = incoming?.role === "user" && Array.isArray(incoming.content)
+      ? incoming.content.filter(part => part.type === "image").length : 0;
+    const pending = incoming ? estimateTokens(incoming) + images * 1200 : 0;
+    const contextTokens = calculateContextTokens(assistantMessage.usage) + pending;
     if (shouldCompact(contextTokens, contextWindow, settings)) {
       await this.runAuto("threshold", false);
     }

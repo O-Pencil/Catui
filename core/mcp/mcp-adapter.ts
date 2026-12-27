@@ -1,11 +1,12 @@
 /**
  * [WHO]: createMCPTool(), loadMCPTools(), getMCPToolDisplayName(), toSafeToolName()
- * [FROM]: Depends on extensions, mcp-client, mcp-guidance
+ * [FROM]: Depends on extensions, mcp-client, operations and mcp-guidance for progress and recovery
  * [TO]: Consumed by core/mcp/index.ts, core/mcp/mcp-manager.ts
  * [HERE]: core/mcp/mcp-adapter.ts - adapts MCP tools to Catui tool system
  */
 import type { ToolDefinition } from "../extensions-host/index.js";
 import type { MCPClient } from "./mcp-client.js";
+import type { Progress } from "./operations.js";
 import type { MCPTool } from "./mcp-types.js";
 import { formatGuidanceMessage, getAPIKeyGuidance } from "./mcp-guidance.js";
 import { getMcpServerHint } from "./mcp-server-hints.js";
@@ -85,6 +86,7 @@ function buildMcpDescriptionSuffix(
 export function createMCPTool(
   mcpClient: MCPClient,
   mcpTool: MCPTool,
+  resume = false,
 ): ToolDefinition {
   const rawToolName = mcpTool.name; // Full name like "filesystem/read"
   const toolName = toSafeToolName(rawToolName);
@@ -116,7 +118,17 @@ export function createMCPTool(
       ctx: any,
     ) {
       try {
-        const result = await mcpClient.callTool(rawToolName, params);
+        const onProgress = onUpdate ? (p: Progress) => {
+          const text = [
+            p.taskId && `Task ${p.taskId}`, p.status,
+            p.progress === undefined ? "" : `${p.progress}${p.total === undefined ? "" : "/" + p.total}`,
+            p.message,
+          ].filter(Boolean).join(" ");
+          onUpdate({ content: [{ type: "text", text }], details: { mcpProgress: p } });
+        } : undefined;
+        const result = resume
+          ? await mcpClient.resumeTask(serverId, params.taskId, { signal, onProgress })
+          : await mcpClient.callTool(rawToolName, params, undefined, { signal, onProgress });
 
         if (result.error) {
           // Check if error is due to missing API key and provide guidance
@@ -161,6 +173,7 @@ export function createMCPTool(
           details: undefined,
         };
       } catch (error) {
+        signal?.throwIfAborted();
         // Check if error is related to missing API key and provide guidance
         const guidance = getAPIKeyGuidance(serverId);
         if (guidance && String(error).toLowerCase().includes("key")) {
@@ -193,7 +206,21 @@ export async function loadMCPTools(
 ): Promise<ToolDefinition[]> {
   const mcpTools = await mcpClient.listTools();
 
-  return mcpTools.map((mcpTool) => createMCPTool(mcpClient, mcpTool));
+  const tools = mcpTools.map((tool) => createMCPTool(mcpClient, tool));
+  for (const serverId of new Set(mcpTools.map(t => t.serverId))) {
+    if (!mcpClient.supportsTasks(serverId)) continue;
+    const name = `${serverId}/resume_task`;
+    if (tools.some(t => t.name === toSafeToolName(name))) continue;
+    tools.push(createMCPTool(mcpClient, {
+      serverId, name,
+      description: "Check an existing MCP task by ID and fetch its result without repeating the original call.",
+      inputSchema: {
+        type: "object", properties: { taskId: { type: "string", minLength: 1 } },
+        required: ["taskId"], additionalProperties: false,
+      },
+    }, true));
+  }
+  return tools;
 }
 
 /**

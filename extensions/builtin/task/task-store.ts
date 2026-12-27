@@ -1,5 +1,5 @@
 /**
- * [WHO]: Task store - CRUD operations with disk persistence
+ * [WHO]: Task store - disk persistence and watch notifications with polling fallback
  * [FROM]: Inspired by Claude Code utils/tasks.ts
  * [TO]: Consumed by all task tools
  * [HERE]: extensions/builtin/task/task-store.ts - task state management with atomic file writes
@@ -139,6 +139,11 @@ export function startTaskFileWatcher(dir: string): void {
 			void notifyIfTaskSnapshotChanged(dir).catch(() => {
 				// Snapshot failure is not actionable here; skip this event.
 			});
+		});
+		// Node can signal resource exhaustion after watch() has already returned.
+		watcher.on("error", () => {
+			watcher.close();
+			if (watchers.get(dir) === watcher) watchers.delete(dir);
 		});
 		watcher.unref?.();
 		watchers.set(dir, watcher);

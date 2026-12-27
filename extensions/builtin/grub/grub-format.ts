@@ -55,6 +55,8 @@ export function formatTaskState(task: GrubTaskState): string {
 		`${text.task}: ${task.goal}`,
 		`${text.state}: ${describeTaskState(task.status, task.phase, task.awaitingTurn, task.locale)}`,
 		`${text.round}: ${task.currentIteration}/${task.maxIterations}`,
+		task.awaitingReview ? "Waiting for local approval with /grub verify" :
+			task.manual ? "Manual review required" : "Automated check required",
 	];
 
 	if (list) {
@@ -85,6 +87,11 @@ export function formatSnapshot(snapshot: GrubTaskSnapshot): string {
 		`${text.round}: ${snapshot.completedIterations}`,
 		`${text.updated}: ${formatDate(snapshot.updatedAt, locale)}`,
 	];
+	const receipt = snapshot.verification;
+	if (receipt) {
+		const check = receipt.kind === "manual" ? "Accepted manually" : `${receipt.check} (exit ${receipt.exitCode})`;
+		lines.push(`${check} · ${receipt.revision.slice(0, 12)} · ${formatDate(receipt.checkedAt, locale)}`);
+	}
 
 	const list = readFeatureList(snapshot.featureListPath);
 	if (list) {

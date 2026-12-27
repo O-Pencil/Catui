@@ -1,6 +1,6 @@
 /**
- * [WHO]: taskExtension - registers TaskCreate, TaskGet, TaskUpdate, TaskList, TaskStop, TaskOutput, ToolSearch
- * [FROM]: Depends on core/extensions-host/types, ./task-store, ./task-tools
+ * [WHO]: taskExtension - registers /tasks, TaskCreate, TaskGet, TaskUpdate, TaskList, TaskStop, TaskOutput, ToolSearch
+ * [FROM]: Depends on extension API, ./task-store, ./task-tools, ./task-center
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/task/index.ts - task management and tool discovery extension
  *
@@ -16,6 +16,7 @@ import { createTaskListTool } from "./task-tools/task-list-tool.js";
 import { createTaskStopTool } from "./task-tools/task-stop-tool.js";
 import { createTaskOutputTool } from "./task-tools/task-output-tool.js";
 import { createToolSearchTool } from "./task-tools/tool-search-tool.js";
+import { registerTaskCenter } from "./task-center.js";
 import { getTaskListId, getTasksDir, startTaskFileWatcher, stopAllTaskFileWatchers } from "./task-store.js";
 
 /**
@@ -46,5 +47,9 @@ export default async function taskExtension(api: ExtensionAPI) {
 	api.registerTool(createTaskListTool(resolveTaskListId));
 	api.registerTool(createTaskStopTool(resolveTaskListId));
 	api.registerTool(createTaskOutputTool(resolveTaskListId));
-	api.registerTool(createToolSearchTool(() => api.getAllTools(), resolveTaskListId));
+	api.registerTool(createToolSearchTool(() => {
+		const active = new Set(api.getActiveTools());
+		return api.getAllTools().filter(tool => active.has(tool.name));
+	}, resolveTaskListId));
+	registerTaskCenter(api, resolveTaskListId);
 }

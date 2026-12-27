@@ -1,6 +1,6 @@
 {
   "name": "catui-agent",
-  "version": "1.2.35",
+  "version": "1.2.36",
   "description": "CLI coding agent with read, bash, edit, write tools and session management. Supports DashScope and Ali Token Plan. Persona-based identity and built-in decision skills.",
   "type": "module",
   "bin": {
@@ -100,10 +100,11 @@
     "watch": "tsc --watch",
     "test:mcp": "node --test --import tsx test/mcp-connection.test.ts test/mcp-client-config.test.ts test/mcp-config-override.test.ts test/mcp-tool-description.test.ts test/mcp-hint-injection.test.ts test/system-prompt.test.ts",
     "test:harness-eval": "node --test --import tsx test/harness-eval.test.ts test/run-trace-jsonl.test.ts",
-    "test:harness-critical": "node --test --import tsx test/harness-eval.test.ts test/run-trace-jsonl.test.ts test/default-runtime-tools.test.ts test/checkpoint-store.test.ts test/goal-controller.test.ts test/grub-controller.test.ts test/goal-grub-lifecycle.test.ts test/team-parser.test.ts test/team-runtime.test.ts test/team-tools.test.ts test/evolution-automation.test.ts test/evolution-extension.test.ts test/evolution-runtime-capabilities.test.ts test/evolution-schema.test.ts test/evolution-store.test.ts test/evolution-workflow.test.ts test/source-evolution.test.ts test/source-evolution-repair.test.ts && npm run eval:harness",
+    "test:harness-critical": "node --test --import tsx test/harness-eval.test.ts test/run-trace-jsonl.test.ts test/default-runtime-tools.test.ts test/checkpoint-store.test.ts test/goal-controller.test.ts test/grub-controller.test.ts test/goal-grub-lifecycle.test.ts test/team-parser.test.ts test/team-runtime.test.ts test/team-tools.test.ts test/evolution-automation.test.ts test/evolution-extension.test.ts test/evolution-runtime-capabilities.test.ts test/evolution-schema.test.ts test/evolution-store.test.ts test/evolution-workflow.test.ts test/source-evolution.test.ts test/source-evolution-repair.test.ts test/cli-automation.test.ts test/cli-runtime.test.ts test/cli-benchmark.test.ts test/interactive-startup-rendering.test.ts test/worktree-manager.test.ts test/subagent-parser.test.ts test/change-history.test.ts test/team-checkout.test.ts test/grub-verification.test.ts test/mcp-operations.test.ts && npm run eval:harness",
     "test:source-evolution": "node --test --import tsx test/source-evolution.test.ts test/source-evolution-repair.test.ts",
     "test:release": "npm run build && npm run test:release-contracts && npm run test:artifact",
     "eval:harness": "node --import tsx scripts/harness-eval.ts",
+    "eval:models": "node --import tsx scripts/model-eval.ts",
     "eval:evolution-benchmark": "node --import tsx scripts/evolution-benchmark.ts",
     "eval:evolution-pawbench": "node --import tsx scripts/evolution-pawbench.ts",
     "test:evolution-benchmark": "node --test --import tsx test/evolution-benchmark.test.ts",

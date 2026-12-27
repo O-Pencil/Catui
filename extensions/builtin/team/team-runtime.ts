@@ -1,6 +1,6 @@
 /**
  * [WHO]: TeamRuntime - teammate registry, lifecycle, persistence, task/mailbox, permission, transcript, and send queue management
- * [FROM]: Depends on ./team-types, stores, permissions, mailbox, transcript, team-runtime-helpers.ts, core/sub-agent/*, core/workspace/*
+ * [FROM]: Project stores, permissions, mailbox, transcript, runtime helpers, shared check receipts, core/sub-agent and workspace
  * [TO]: Consumed by index.ts
  * [HERE]: extensions/builtin/team/team-runtime.ts
  */
@@ -13,7 +13,9 @@ import type { WorkspacePath } from "../../../core/workspace/index.js";
 import { isAbsolute, join, resolve } from "node:path";
 import type { Tool } from "../../../core/tools/index.js";
 import type { Model } from "@catui/ai/types";
-import { TeamStateStore } from "./team-state-store.js";
+import { TeamStateStore, teamProject, workspaceIdentity } from "./team-state-store.js";
+import { existsSync, realpathSync } from "node:fs";
+import { CheckRecorder } from "../../shared/check-receipt.js";
 import { PermissionStore } from "./team-permissions.js";
 import { TeamMailbox } from "./team-mailbox.js";
 import { TeamTaskStore } from "./team-task-store.js";
@@ -58,10 +60,12 @@ export interface RuntimeTeammate {
 
 export interface TeamRuntimeOptions {
 	storageDir?: string;
+	projectRoot?: string;
 }
 
 export interface TeamSendOptions {
 	onEvent?: (event: TeamRuntimeEvent) => void;
+	assignmentId?: string;
 }
 
 export type TeamRuntimeEvent =
@@ -87,7 +91,7 @@ export class TeamRuntime {
 	private soulManager: unknown;
 
 	constructor(options: TeamRuntimeOptions = {}) {
-		this.store = new TeamStateStore(options.storageDir);
+		this.store = new TeamStateStore(teamProject(options.projectRoot ?? process.cwd()), options.storageDir);
 		this.worktreeManager = new WorktreeManager();
 		this.subAgentRuntime = new SubAgentRuntime(new InProcessSubAgentBackend(createAgentSession));
 		this.permissions = new PermissionStore();
@@ -95,6 +99,10 @@ export class TeamRuntime {
 		this.tasks = new TeamTaskStore(this.store.directory);
 		this.transcripts = new TeamTranscriptWriter(this.store.directory);
 	}
+
+	get storageDirectory(): string { return this.store.directory; }
+
+	assertProject(cwd: string): void { this.store.assertProject(cwd); }
 
 	getPermissionStore(): PermissionStore {
 		return this.permissions;
@@ -124,20 +132,10 @@ export class TeamRuntime {
 				continue;
 			}
 
-			let worktree: WorkspacePath | undefined;
-			if (state.worktreePath) {
-				try {
-					const { stat } = await import("node:fs/promises");
-					await stat(state.worktreePath);
-					worktree = {
-						path: state.worktreePath,
-						type: await this.detectWorkspaceType(state.worktreePath),
-					};
-				} catch {
-					state.worktreePath = undefined;
-					state.worktreeBranch = undefined;
-				}
-			}
+			const worktree: WorkspacePath | undefined = state.worktreePath ? {
+				path: state.worktreePath,
+				type: existsSync(join(state.worktreePath, ".git")) ? "worktree" : "temp",
+			} : undefined;
 
 			if (state.status === "running") {
 				state.status = "idle";
@@ -164,6 +162,7 @@ export class TeamRuntime {
 	}
 
 	async spawn(spec: TeamSpawnSpec): Promise<PersistedTeammate> {
+		this.assertProject(spec.baseCwd);
 		await this.ensureLoaded();
 
 		let name = spec.name?.trim();
@@ -174,7 +173,7 @@ export class TeamRuntime {
 		}
 
 		let worktree: WorkspacePath | undefined;
-		if (isBuilderRole(spec.role)) {
+		if (isBuilderRole(spec.role) || spec.harnessEnabled) {
 			worktree = await this.worktreeManager.createGitWorktree(undefined, spec.baseCwd);
 		}
 
@@ -190,10 +189,12 @@ export class TeamRuntime {
 			spec.mode ?? (spec.harnessEnabled && isBuilderRole(spec.role) ? "execute" : getDefaultModeForRole(spec.role));
 
 		const state: PersistedTeammate = {
+			projectId: this.store.project.id,
+			workspaceIdentity: worktree && workspaceIdentity(worktree.path),
 			identity,
 			mode,
 			status: "idle",
-			cwd: worktree?.path ?? spec.baseCwd,
+			cwd: worktree?.path ?? realpathSync(spec.baseCwd),
 			worktreePath: worktree?.path,
 			worktreeBranch: undefined,
 			messages: [],
@@ -255,6 +256,11 @@ export class TeamRuntime {
 		}
 
 		const run = (previousTurn ?? Promise.resolve()).catch(() => {}).then(async () => {
+			this.store.assertWorkspace(teammate.state);
+			const harness = teammate.state.harness;
+			if (options.assignmentId && harness?.enabled && options.assignmentId !== harness.assignmentId) {
+				teammate.state.harness = createInitialHarnessState(options.assignmentId, !!harness.assignmentId || harness.phase !== "init");
+			}
 			const startTime = Date.now();
 			const turnAbortController = new AbortController();
 			teammate.currentTurnAbortController = turnAbortController;
@@ -308,13 +314,9 @@ export class TeamRuntime {
 			const fullPrompt = harnessContext
 				? [prompt, harnessContext.psychePrompt, harnessContext.harnessInstructions].join("\n\n")
 				: prompt;
-			const tools = selectToolsForMode({
-				mode: teammate.state.mode,
-				cwd: teammate.state.cwd,
-				getAllTeammates: () => this.getAllTeammates(),
-				isPathAllowed: (teammateId, absolutePath) => this.permissions.isPathAllowed(teammateId, absolutePath),
-			});
+			const tools = this.selectTools(teammate.state.mode, teammate.state.cwd);
 
+			const checks = teammate.state.harness?.phase === "verify" ? new CheckRecorder(teammate.state.cwd) : undefined;
 			try {
 			const spec: SubAgentSpec = {
 				prompt: fullPrompt,
@@ -324,13 +326,19 @@ export class TeamRuntime {
 				model,
 				contextFiles: harnessContext?.contextFiles,
 				onEvent: (event) => {
+					if (checks && event.type === "tool_start" && event.toolName === "bash" && event.toolCallId) {
+						checks.start(event.toolCallId, event.args);
+					}
+					if (checks && event.type === "tool_end" && event.toolName === "bash" && event.toolCallId) {
+						checks.finish(event.toolCallId, event.result, event.isError);
+					}
 					applyLiveEvent(teammate, event);
 					options.onEvent?.({ type: "teammate_live", teammate: teammate.state, event });
 				},
 				exitHook: harnessContext
 					? async (result) => {
 							if (!teammate.state.harness) return;
-							const exit = await inspectHarnessExit(teammate.state.harness, teammate.state.cwd, result);
+							const exit = await inspectHarnessExit(teammate.state.harness, teammate.state.cwd, result, checks?.receipt);
 							teammate.state.harness = exit.harness;
 							options.onEvent?.({ type: "harness_event", teammate: teammate.state, event: exit.event });
 							this.mailbox.post({
@@ -351,7 +359,8 @@ export class TeamRuntime {
 			const handle = await this.subAgentRuntime.spawn(spec);
 			teammate.handle = handle;
 
-			const result = await handle.result();
+			const outcome = await handle.result();
+			const result = turnAbortController.signal.aborted ? { success: false, error: "Aborted", response: "" } : outcome;
 			const durationMs = Date.now() - startTime;
 
 			const teammateResponse: TeammateMessage = {
@@ -415,24 +424,25 @@ export class TeamRuntime {
 			};
 		} catch (error: unknown) {
 			const durationMs = Date.now() - startTime;
-			const errorMsg = error instanceof Error ? error.message : String(error);
-
+			const errorMsg = turnAbortController.signal.aborted ? "Aborted" : error instanceof Error ? error.message : String(error);
+			const aborted = errorMsg === "Aborted";
 			const errorMessage: TeammateMessage = {
 				id: crypto.randomUUID(),
 				timestamp: Date.now(),
 				direction: "teammate",
-				content: `Error: ${errorMsg}`,
+				content: aborted ? "Aborted" : `Error: ${errorMsg}`,
+				aborted,
 				error: errorMsg,
 			};
 			teammate.state.messages.push(errorMessage);
-			teammate.state.status = errorMsg === "Aborted" ? "stopped" : "error";
-			teammate.state.lastError = errorMsg === "Aborted" ? undefined : errorMsg;
+			teammate.state.status = aborted ? "stopped" : "error";
+			teammate.state.lastError = aborted ? undefined : errorMsg;
 			teammate.state.lastActiveAt = Date.now();
 			teammate.state.live = undefined;
 			teammate.state.liveView = {
 				...ensureLiveView(teammate.state.liveView, teammate.state.identity),
 				lastUtterance: tailText(singleLine(errorMessage.content), 200),
-				progress: errorMsg === "Aborted" ? "stopped" : "error",
+				progress: aborted ? "stopped" : "error",
 			};
 			await this.store.save(teammate.state);
 			options.onEvent?.({
@@ -450,21 +460,19 @@ export class TeamRuntime {
 					success: false,
 					content: errorMessage.content,
 					error: errorMsg,
-					aborted: errorMsg === "Aborted",
+					aborted,
 				},
 			});
 			await this.transcripts.append(teammate.state.identity.id, {
 				timestamp: Date.now(),
 				kind: "teammate",
 				content: errorMessage.content,
-				meta: { success: false, aborted: errorMsg === "Aborted", error: errorMsg },
+				meta: { success: false, aborted, error: errorMsg },
 			});
-
 			return {
 				teammateId: teammate.state.identity.id,
 				teammateName: name,
-				success: false,
-				response: "",
+				success: false, response: "", aborted,
 				error: errorMsg,
 				durationMs,
 			};
@@ -513,7 +521,8 @@ export class TeamRuntime {
 			await teammate.handle.terminate();
 		}
 
-		if (teammate.worktree) {
+		if (teammate.worktree && existsSync(teammate.worktree.path)) {
+			this.store.assertWorkspace(teammate.state);
 			await this.worktreeManager.dispose(teammate.worktree);
 		}
 
@@ -768,16 +777,6 @@ export class TeamRuntime {
 		const index = indexFromLabel(label);
 		if (index > 0) {
 			this.labelCounter = Math.max(this.labelCounter, index);
-		}
-	}
-
-	private async detectWorkspaceType(workspacePath: string): Promise<WorkspacePath["type"]> {
-		try {
-			const { stat } = await import("node:fs/promises");
-			await stat(join(workspacePath, ".git"));
-			return "worktree";
-		} catch {
-			return "temp";
 		}
 	}
 

@@ -1,11 +1,20 @@
 /**
- * [WHO]: SessionSupervision registers owner snapshots and delegated decision requests
+ * [WHO]: SessionSupervision registers local task controls, owner snapshots and delegated decision requests
  * [FROM]: Node crypto and extension host context/command contracts (type-only)
  * [TO]: Extension loader/runner, feature owners and authorized session transports
  * [HERE]: core/extensions-host/supervision.ts - session-local control primitive
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionCommandContext, ExtensionContext, RegisteredCommand } from "./types.js";
+
+export interface TaskRow {
+  id: string;
+  title: string;
+  status: string;
+  detail?: string;
+  actions?: Partial<Record<"inspect" | "pause" | "resume" | "stop" | "diff" | "verify", () => void | Promise<void>>>;
+}
+type TaskSource = (ctx: ExtensionCommandContext) => TaskRow[] | Promise<TaskRow[]>;
 
 export interface CommandSupervision {
   usage: string;
@@ -37,6 +46,29 @@ interface Host {
 /** Generic host mechanism; it has no knowledge of individual feature states. */
 export class SessionSupervision {
   private host?: Host;
+  private taskSources = new Map<string, TaskSource>();
+  /** Local controls are never included in the bridge catalog or serialized snapshots. */
+  registerTaskSource(name: string, read: TaskSource): void {
+    if (!/^[a-z][a-z0-9-]*$/.test(name) || this.taskSources.has(name)) {
+      throw new Error(`Invalid or duplicate task source: ${name}`);
+    }
+    this.taskSources.set(name, read);
+  }
+  async localTasks(ctx: ExtensionCommandContext): Promise<TaskRow[]> {
+    const rows: TaskRow[] = [];
+    for (const [owner, read] of this.taskSources) {
+      try {
+        const items = await read(ctx);
+        if (items.some(row => !row.id || /\s/.test(row.id)) || new Set(items.map(row => row.id)).size !== items.length) {
+          throw new Error("Invalid task identifiers");
+        }
+        rows.push(...items.map(row => ({ ...row, id: `${owner}/${row.id}` })));
+      } catch {
+        rows.push({ id: `${owner}/error`, title: owner, status: "unavailable" });
+      }
+    }
+    return rows;
+  }
   private sessionId?: string;
   private providers = new Map<string, (ctx: ExtensionContext) => unknown | Promise<unknown>>();
   private decisions = new Map<string, PendingDecision>();

@@ -1,13 +1,29 @@
 /**
- * [WHO]: detectLineEnding(), fuzzyFindText(), generateDiffString(), normalize functions
- * [FROM]: Depends on diff, node:fs, path-utils
- * [TO]: Consumed by modes/interactive/components/tool-execution.ts
+ * [WHO]: detectLineEnding(), fuzzyFindText(), generateDiffString(), normalization and local write receipts
+ * [FROM]: Depends on diff, node:fs, node:crypto, path-utils
+ * [TO]: Consumed by edit/write tools, workspace transactions and interactive tool rendering
  * [HERE]: core/tools/edit-diff.ts - shared diff computation for edit tool
  */
 import * as Diff from "diff";
+import { createHash } from "node:crypto";
 import { constants } from "fs";
 import { access, readFile } from "fs/promises";
 import { resolveToCwd } from "./path-utils.js";
+
+// Keep version checks local, outside serialized messages, traces and provider requests.
+const versionKey = Symbol.for("catui.local-write-version");
+function digest(bytes: Buffer | string | undefined): string | null {
+	return bytes === undefined ? null : createHash("sha256").update(bytes).digest("hex");
+}
+
+export function attachFileVersion<T extends object>(details: T, before: Buffer | undefined, after: string): T {
+	return Object.defineProperty(details, versionKey, { value: { before: digest(before), after: digest(after) } });
+}
+
+export function matchesFileVersion(details: unknown, before: Buffer | undefined, after: Buffer): boolean {
+	const version = (details as { [versionKey]?: { before: string | null; after: string } } | undefined)?.[versionKey];
+	return !!version && version.before === digest(before) && version.after === digest(after);
+}
 
 export function detectLineEnding(content: string): "\r\n" | "\n" {
 	const crlfIdx = content.indexOf("\r\n");

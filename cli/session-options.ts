@@ -1,5 +1,5 @@
 /**
- * [WHO]: buildSessionOptions()
+ * [WHO]: buildSessionOptions(), including explicit tool permission and schema loading policies
  * [FROM]: Depends on @catui/ai/models, chalk, cli/args, core/model-registry, core/model-resolver, core/tools, core/runtime/sdk, core/platform/config, core/agent-dir/agent-dir-context
  * [TO]: Consumed by main.ts (primary session + ACP per-workspace sessions)
  * [HERE]: cli/session-options.ts - maps parsed CLI flags + scoped models into CreateAgentSessionOptions
@@ -27,6 +27,8 @@ export function buildSessionOptions(
 	const options: CreateAgentSessionOptions = {
 		agentDir: ctx.path,
 		agentCtx: ctx,
+		toolPermission: parsed.permission,
+		toolLoading: parsed.toolLoading ?? "eager",
 	};
 	let cliThinkingFromModel = false;
 

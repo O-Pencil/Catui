@@ -8,7 +8,8 @@ connection-oauth.ts: ConnectionOAuth, McpCredentialStore, McpOAuthOptions, scope
 mcp-config.ts: MCPConfig, loadMCPConfig(), saveMCPConfig(), listEnabledMCPServers(); preset reconciliation writes only to the resolved config path
 figma-auth.ts: registerFigmaMcpOAuthProvider(), Figma OAuth integration for MCP servers, handles OAuth flow and credential storage
 mcp-types.ts: MCPServerConfig, MCPTool, MCPToolResult shared contracts for MCP client/config/adapter boundaries
-mcp-client.ts: MCPClient class, file-configured stdio, HTTP and SDK-backed SSE using injected AuthStorage
+mcp-client.ts: MCPClient class, file-configured stdio, HTTP and SDK-backed SSE, cancellation and capability-gated task recovery
+operations.ts: Operation, Progress, progress routing, streamed HTTP decoding, task polling, cancellation and result conversion
 mcp-guidance.ts: APIKeyGuidance interface, getAPIKeyGuidance(), formatGuidanceMessage(), getMissingKeyServers(), requiresAPIKey(), API key guidance for MCP servers
 mcp-server-hints.ts: MCP_SERVER_HINTS, getMcpServerScenarios(), getMcpServerHint(), per-server scenario vocabulary for guidance text consumed by mcp-adapter
 mcp-schema-inference.ts: SCENARIO_RULES, inferScenariosFromSchema(), renderSchemaInferences(), inputSchema.properties field-name → scenario phrase inference, complements server-level hints at tool grain

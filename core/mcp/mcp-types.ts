@@ -34,6 +34,8 @@ export interface MCPServerConfig {
   enabled?: boolean;
   /** Tool call timeout in milliseconds (default: 20000) */
   toolTimeout?: number;
+  /** Overall polling budget for asynchronous operations, in milliseconds. */
+  taskTimeout?: number;
   /** Initialize request timeout in milliseconds (default: 20000) */
   initTimeout?: number;
   /** Working directory for the server process */
@@ -49,6 +51,7 @@ export interface MCPTool {
   description: string;
   /** JSON Schema for input */
   inputSchema: Record<string, unknown>;
+  taskSupport?: "optional" | "required";
   /** Server ID */
   serverId: string;
 }

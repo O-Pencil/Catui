@@ -81,8 +81,8 @@ export { createWorkspaceWriteGuard, isPathWithinRoot } from "./write-guard.js";
 import type { AgentTool } from "@catui/agent-core";
 import { type BashToolOptions, bashTool, createBashTool } from "./bash.js";
 import { createEditTool, type EditToolOptions, editTool } from "./edit.js";
-import { createFindTool, findTool } from "./find.js";
-import { createGrepTool, grepTool } from "./grep.js";
+import { createFindTool, findTool, type FindToolOptions } from "./find.js";
+import { createGrepTool, grepTool, type GrepToolOptions } from "./grep.js";
 import { createLsTool, lsTool } from "./ls.js";
 import { createReadTool, type ReadToolOptions, readTool } from "./read.js";
 import { createTimeTool, timeTool } from "./time.js";
@@ -112,6 +112,8 @@ export const allTools = {
 export type ToolName = keyof typeof allTools;
 
 export interface ToolsOptions {
+	find?: FindToolOptions;
+	grep?: GrepToolOptions;
 	/** Options for the read tool */
 	read?: ReadToolOptions;
 	/** Options for the bash tool */
@@ -139,7 +141,7 @@ export function createCodingTools(cwd: string, options?: ToolsOptions): Tool[] {
  * Create read-only tools configured for a specific working directory.
  */
 export function createReadOnlyTools(cwd: string, options?: ToolsOptions): Tool[] {
-	return [createReadTool(cwd, options?.read), createGrepTool(cwd), createFindTool(cwd), createLsTool(cwd), createTimeTool()];
+	return [createReadTool(cwd, options?.read), createGrepTool(cwd, options?.grep), createFindTool(cwd, options?.find), createLsTool(cwd), createTimeTool()];
 }
 
 /**
@@ -151,8 +153,8 @@ export function createAllTools(cwd: string, options?: ToolsOptions): Record<Tool
 		bash: createBashTool(cwd, options?.bash),
 		edit: createEditTool(cwd, options?.edit),
 		write: createWriteTool(cwd, options?.write),
-		grep: createGrepTool(cwd),
-		find: createFindTool(cwd),
+		grep: createGrepTool(cwd, options?.grep),
+		find: createFindTool(cwd, options?.find),
 		ls: createLsTool(cwd),
 		time: createTimeTool(),
 	};

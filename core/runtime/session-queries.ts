@@ -1,5 +1,5 @@
 /**
- * [WHO]: SessionStats and pure session/context queries
+ * [WHO]: SessionStats, context usage and optional request budget attribution
  * [FROM]: Agent/AI message types and session compaction accounting
  * [TO]: AgentSession and regression tests
  * [HERE]: core/runtime/session-queries.ts - pure snapshot queries
@@ -79,7 +79,14 @@ export function getSessionStats(messages: AgentMessage[], sessionFile: string | 
   };
 }
 
-export function getContextUsage(messages: AgentMessage[], model: Model<any> | undefined, branchEntries: SessionEntry[]): ContextUsage | undefined {
+interface RequestBudget {
+  systemPrompt: string;
+  project: readonly { path: string; content: string }[];
+  additions?: ReadonlyMap<string, number>;
+  schemas: { visible: readonly unknown[]; deferred: number; toolTokens: number; hint: string };
+}
+
+export function getContextUsage(messages: AgentMessage[], model: Model<any> | undefined, branchEntries: SessionEntry[], input?: RequestBudget): ContextUsage | undefined {
   if (!model) return undefined;
 
   const contextWindow = model.contextWindow ?? 0;
@@ -117,6 +124,31 @@ export function getContextUsage(messages: AgentMessage[], model: Model<any> | un
   }
 
   const estimate = estimateContextTokens(messages);
+  if (input) {
+    const { schemas, systemPrompt, project } = input;
+    const fixed = Math.ceil(Buffer.byteLength(systemPrompt + schemas.hint) / 4);
+    const projectBytes = project.reduce((sum, file) =>
+      sum + (systemPrompt.includes(`## ${file.path}\n\n`) ? Buffer.byteLength(file.content) : 0), 0);
+    const projectTokens = Math.min(fixed, Math.ceil(projectBytes / 4));
+    let system = fixed - projectTokens;
+    const extensions: Record<string, number> = Object.create(null);
+    for (const [path, bytes] of input.additions ?? []) {
+      const id = path.replaceAll("\\", "/").split("/").slice(-3).join("/");
+      const tokens = Math.min(system, Math.ceil(bytes / 4));
+      extensions[id] = (extensions[id] ?? 0) + tokens;
+      system -= tokens;
+    }
+    // The last provider usage already includes the instructions and tool definitions.
+    const measured = estimate.usageTokens > 0;
+    const tokens = estimate.tokens + (measured ? 0 : fixed + schemas.toolTokens);
+    const output = Math.min(32000, model.maxTokens, contextWindow);
+    return { tokens, contextWindow, percent: 100 * tokens / contextWindow, budget: {
+      system, project: projectTokens, extensions, tools: schemas.toolTokens,
+      visible: schemas.visible.length, deferred: schemas.deferred,
+      history: Math.max(0, tokens - fixed - schemas.toolTokens),
+      output, available: Math.max(0, contextWindow - tokens - output), measured,
+    } };
+  }
   const percent = (estimate.tokens / contextWindow) * 100;
 
   return {

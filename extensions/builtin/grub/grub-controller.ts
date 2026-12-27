@@ -1,12 +1,14 @@
 /**
  * [WHO]: GrubController - drives autonomous iterative tasks with durable state and completion validation
- * [FROM]: Depends on node:crypto, node:path, ./grub-types, ./grub-persistence, ./grub-feature-list, ./grub-prompts
+ * [FROM]: Node crypto/path, shared verification receipts, local task, persistence, checklist and prompt modules
  * [TO]: Consumed by extension entry point (./index.ts)
  * [HERE]: extensions/builtin/grub/grub-controller.ts - state machine for /grub iterations with cross-session persistence and feature-list-gated completion
  */
 
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { currentReceipt, workspaceRevision, type CheckReceipt } from "../../shared/check-receipt.js";
 import { allPassing, firstPending, readFeatureList, readFeatureListResult, sanitizeInitializerFeatureList, validateFeatureListDiff, writeFeatureList } from "./grub-feature-list.js";
 import { type GrubLocale } from "./grub-i18n.js";
 import { loadState, persistState, stateFilePathFor } from "./grub-persistence.js";
@@ -60,6 +62,7 @@ function addUsage(target: Usage, incoming: Usage | undefined): Usage {
 }
 
 export interface GrubStartOptions {
+	manual?: boolean;
 	maxIterations?: number;
 	maxConsecutiveFailures?: number;
 	maxInitializerFailures?: number;
@@ -100,6 +103,7 @@ export class GrubController {
 		const task: GrubTaskState = {
 			id,
 			goal: trimmedGoal,
+			manual: options.manual,
 			locale: options.locale ?? "en",
 			status: "running",
 			phase: "initializer",
@@ -140,6 +144,7 @@ export class GrubController {
 		}
 		const resumed: GrubTaskState = {
 			...task,
+			verification: undefined,
 			status: "running",
 			consecutiveFailures: renewAllowance ? 0 : task.consecutiveFailures,
 			currentIteration: renewAllowance ? task.currentIteration + 1 : task.currentIteration,
@@ -159,7 +164,11 @@ export class GrubController {
 		return resumed;
 	}
 
-	stop(reason: string, status: GrubTaskSnapshot["status"] = "stopped"): GrubTaskSnapshot | undefined {
+	stop(reason: string, status: Exclude<GrubTaskSnapshot["status"], "complete" | "running"> = "stopped"): GrubTaskSnapshot | undefined {
+		return this.terminate(reason, status);
+	}
+
+	private terminate(reason: string, status: GrubTaskSnapshot["status"]): GrubTaskSnapshot | undefined {
 		if (!this.activeTask) {
 			return this.lastTerminalTask;
 		}
@@ -170,6 +179,7 @@ export class GrubController {
 		this.safePersist(finalTask);
 
 		const snapshot: GrubTaskSnapshot = {
+			verification: finalTask.verification,
 			id: finalTask.id,
 			goal: finalTask.goal,
 			locale: finalTask.locale,
@@ -261,6 +271,8 @@ export class GrubController {
 			throw new Error("No active grub task.");
 		}
 		this.activeTask.awaitingTurn = true;
+		this.activeTask.awaitingReview = undefined;
+		this.activeTask.verification = undefined;
 		this.activeTask.updatedAt = Date.now();
 		this.safePersist(this.activeTask);
 		return this.activeTask;
@@ -341,13 +353,27 @@ export class GrubController {
 		return { ok: true };
 	}
 
-	/**
-	 * Validate a completion decision against the feature-list. If the decision
-	 * says `complete` but the persisted feature-list still has pending entries,
-	 * the decision is downgraded to `continue` with a synthetic nextStep.
-	 * Returns the (possibly rewritten) decision.
-	 */
-	validateCompletion(decision: GrubDecision): { decision: GrubDecision; downgraded: boolean; reason?: string } {
+	recordCheck(taskId: string, check: CheckReceipt | undefined): void {
+		const task = this.activeTask;
+		if (!task?.awaitingTurn || task.id !== taskId || task.manual || check?.kind !== "test") return;
+		task.verification = check;
+	}
+
+	/** Re-read both workspace and checklist after the local user has confirmed the review. */
+	confirmReview(taskId: string, revision: string): GrubTaskSnapshot | undefined {
+		const task = this.activeTask;
+		if (!task?.manual || !revision || task.id !== taskId || task.awaitingTurn || task.awaitingReview !== revision) return;
+		const list = readFeatureList(task.featureListPath);
+		if (!list || !allPassing(list) || !isDeepStrictEqual(list, task.featureListBaseline) ||
+			workspaceRevision(dirname(dirname(task.harnessDirectory))) !== revision) return;
+		task.verification = { kind: "manual", revision, checkedAt: Date.now() };
+		task.lastDecision = { status: "complete", summary: task.lastDecision?.summary || "Accepted by the user." };
+		task.awaitingReview = undefined;
+		return this.terminate("Manually accepted by the user.", "complete");
+	}
+
+	/** Only a real passing check on the current code or explicit local acceptance can finish a task. */
+	validateCompletion(decision: GrubDecision): { decision: GrubDecision; downgraded: boolean; reason?: string; review?: string } {
 		if (decision.status !== "complete" || !this.activeTask) {
 			return { decision, downgraded: false };
 		}
@@ -368,7 +394,19 @@ export class GrubController {
 			};
 		}
 		if (allPassing(list)) {
-			return { decision, downgraded: false };
+			const task = this.activeTask;
+			const root = dirname(dirname(task.harnessDirectory));
+			const missing = list.features.find(item => !item.evidence?.trim() || /^(?:ok|done|verified|passed|n\/a|todo|-)$/i.test(item.evidence.trim()));
+			let reason: string;
+			if (missing) reason = `Provide inspectable evidence for ${missing.id} in feature-list.json.`;
+			else if (task.manual) {
+				const review = workspaceRevision(root);
+				reason = review ? "Waiting for local acceptance. Use /grub verify to review the current work." : "Cannot identify the workspace revision for manual review.";
+				if (review) return { decision, downgraded: true, reason, review };
+			} else if (task.verification?.kind === "test" && currentReceipt(task.verification, root)) {
+				return { decision, downgraded: false };
+			} else reason = "Run a passing foreground test command on the current workspace before completing this task.";
+			return { decision: { status: "continue", summary: decision.summary, nextStep: reason }, downgraded: true, reason };
 		}
 		const pending = firstPending(list);
 		const rewritten: GrubDecision = {
@@ -392,22 +430,30 @@ export class GrubController {
 			};
 	}
 
-	finishTurn(decision: GrubDecision): { action: "continue" | "stop"; task?: GrubTaskState; snapshot?: GrubTaskSnapshot } {
+	finishTurn(decision: GrubDecision): { action: "continue" | "stop"; task?: GrubTaskState; snapshot?: GrubTaskSnapshot; review?: string; reason?: string } {
 		if (!this.activeTask) {
 			return { action: "stop", snapshot: this.lastTerminalTask };
 		}
 
 		const task = this.activeTask;
+		const validation = this.validateCompletion(decision);
+		decision = validation.decision;
 		task.awaitingTurn = false;
 		task.consecutiveFailures = 0;
 		task.lastError = undefined;
 		task.lastDecision = decision;
 		task.updatedAt = Date.now();
 
+		if (validation.review) {
+			task.lastDecision = { ...decision, status: "continue", nextStep: validation.reason };
+			task.awaitingReview = validation.review;
+			this.safePersist(task);
+			return { action: "stop", review: validation.review, reason: validation.reason };
+		}
 		if (decision.status === "complete") {
 			return {
 				action: "stop",
-				snapshot: this.stop(task.locale === "zh" ? "Grub 目标已完成。" : "Grub goal completed.", "complete"),
+				snapshot: this.terminate(task.locale === "zh" ? "Grub 目标已完成。" : "Grub goal completed.", "complete"),
 			};
 		}
 		if (decision.status === "blocked") {
@@ -436,6 +482,7 @@ export class GrubController {
 		if (task.currentIteration >= task.maxIterations) {
 			return {
 				action: "stop",
+				reason: validation.reason,
 				snapshot: this.stop(
 					task.locale === "zh"
 						? `Grub 达到轮次上限（${task.maxIterations}）。`
@@ -450,7 +497,7 @@ export class GrubController {
 		}
 		task.currentIteration += 1;
 		this.safePersist(task);
-		return { action: "continue", task: { ...task } };
+		return { action: "continue", task: { ...task }, reason: validation.reason };
 	}
 
 	recordFailure(message: string): { action: "continue" | "stop"; task?: GrubTaskState; snapshot?: GrubTaskSnapshot } {

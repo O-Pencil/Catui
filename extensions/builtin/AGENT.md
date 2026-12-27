@@ -3,10 +3,16 @@
 > P2 | Parent: ../AGENT.md
 
 Member List
+Task center: goal/index.ts, plan/index.ts and loop/index.ts supply local task rows and owner-specific actions through SessionSupervision.
+task/index.ts: Task tools, active catalog search and /tasks registration
+task/task-center.ts: Local task list, interactive action selection and fresh owner dispatch
+task/task-types.ts: Task schema, states, task list ID and path normalization
+task/task-store.ts: Session task files, watchers and fallback handling
+task/task-tools/tool-search-tool.ts: Eligible tool search and next-request selection results
 Supervision: goal/index.ts, grub/index.ts and plan/index.ts declare live owner snapshots and remote command eligibility through the host API; original handlers own effects. goal/goal-command.ts supports delegated edits/replacement, ask-user-question/ask-user-question-tool.ts routes explicit questions, and plan/exit-plan-mode-tool.ts limits delegated approval to standard execution with stale-content rejection.
 typesafe/index.ts: typesafeExtension, DECISION_GUIDANCE — default passive decision/tool/evaluation guidance and TypeSafe skill discovery; see typesafe/AGENT.md.
 grub/grub-dispatch.ts: GrubDispatch, exclusive continuation lease, deferred idle dispatch, exact prompt ownership, cancellation and run attribution
-context-management/index.ts: Default context continuity extension, session_history/working_notes/new_context tools and transient context-budget hints; see context-management/AGENT.md
+context-management/index.ts: Default /context breakdown, session_history/working_notes/new_context tools and transient context-budget hints; see context-management/AGENT.md
 context-management/history.ts: Bounded branch-scoped history retrieval and visible text projection
 context-management/notes.ts: Versioned branch-local working note replay and bounded writes
 diagnostics/index.ts: Diagnostics extension entry, subscribes to diagnostic:event, buffers session-local diagnostic records, prompts only after threshold at agent_end, registers /report-issue
@@ -63,10 +69,11 @@ plan/exit-plan-mode-tool.ts: ExitPlanMode tool for user-approved plan mode exit,
 plan/plan-agents.ts: Explore/Plan subagent prompt helpers and read-only tool list for plan mode
 plan/plan-validation.ts: Plan structure validation for Context, Approach, Files/Changes, and Verification sections
 plan/teammate-approval.ts: Teammate plan approval mailbox integration and approval/waiting message formatting
-subagent/index.ts: SubAgent extension entry, /subagent:/subagent:run/:stop/:status/:report/:apply commands, SUBAGENT_MESSAGE_TYPE renderer
-subagent/subagent-parser.ts: SubAgent command parsing, parseSubAgentCommand/buildSubAgentHelp
-subagent/subagent-runner.ts: SubAgent orchestration — research (read-only) and implement (isolated worktree) roles, diff preview and apply flow
-subagent/subagent-types.ts: SubAgent extension types — SubAgentPhase, SubAgentWorkerInfo, SubAgentRunState, SubAgentRunReport
+subagent/index.ts: /subagent run, stop, status, report, merge and per-file apply commands, task owner actions and local /changes, /diff, /checkpoint, /undo, /review
+subagent/change-history.ts: ChangeHistory pins edit/write snapshots and session logs to canonical path, device and inode, records shell and MCP limits, lists unattributed Git changes and supports named markers and checked undo
+subagent/subagent-parser.ts: parseSubAgentCommand and buildSubAgentHelp cover slash commands, merge and exact relative path selection
+subagent/subagent-runner.ts: Session-scoped research and isolated implementation with restricted worker tools, three-way merge previews, selected file apply and retained workspaces
+subagent/subagent-types.ts: SubAgentPhase, SubAgentWorkerInfo, SubAgentRunState and SubAgentRunReport track pending, applied and detached workspaces
 interview/index.ts: Requirement clarification extension entry, /interview and /grill-me commands, interview tool registration, custom message renderers, lightweight before_agent_start hook
 interview/interview-runtime.ts: Interview probe/runtime boundary - synchronous prompt heuristics, workspace context collection, LLM probe coercion, UI follow-up loop, refined intent injection text
 security-audit/interface.ts: Security audit interface, SecurityCheckResult/AuditEvent/SecurityEngine
@@ -74,8 +81,8 @@ security-audit/index.ts: Security extension entry, audit logging and dangerous p
 security-audit/engine/interceptor.ts: Request/response interception, InterceptorResult confirmation flow
 security-audit/engine/logger.ts: Security event logging, JSON file audit trail
 security-audit/engine/detector.ts: Vulnerability detection, pattern matching for dangerous commands
-grub/index.ts: Grub extension entry - autonomous iterative task runner, /grub command, dual-phase prompt injection, feature-list guard dispatch, GRUB_MESSAGE_TYPE renderer
-grub/grub-controller.ts: GrubController - drives autonomous grub iterations, durable GrubTaskState, initializer baseline capture, feature-list mutation validation
+grub/index.ts: Grub extension entry, /grub and task controls, owned tool result capture, local manual confirmation and rendering
+grub/grub-controller.ts: GrubController drives bounded iterations, stores the checklist baseline and gates completion on fresh verification
 grub/grub-decision.ts: Grub assistant protocol parser, extracts validated loop-state decisions from assistant text
 grub/grub-parser.ts: Grub command parsing, parseGrubCommand/buildGrubHelp
 grub/grub-prompts.ts: Grub prompt construction boundary, initializer/coding system prompts and per-task dispatch prompts
@@ -92,6 +99,7 @@ loop/scheduler-controller.ts: SchedulerController - in-memory recurring task sto
 loop/scheduler-parser.ts: Loop command parsing with flags/subcommands, parseSchedulerCommand/parseDurationSpec/buildSchedulerHelp, --name/--max/--quiet
 loop/scheduler-types.ts: Scheduled loop types, LoopPayloadKind/ScheduledLoopTask/LoopStartSpec/ParsedSchedulerCommand
 loop/README.md: Loop extension documentation - recurring scheduler usage and flags
+loop/cron/cron-scheduler.ts: Durable scheduled task checks with file polling and session lock ownership
 sal/index.ts: SAL extension entry, enabled by default, registers flags, /sal:* commands, lifecycle hooks including agent_result, terrain snapshot refresh, eval event emission, and stale-run cleanup scheduling; delegates config, context, runtime contracts, and tool_trace analytics to focused SAL modules
 sal/sal-config.ts: SAL build metadata, eval environment constants, credential loading, truthy parsing, stale-cleanup/A-B flag resolution, experiment id normalization, and sidecar directory resolution
 sal/sal-context.ts: SAL anchor system-prompt injection formatting plus A/B sidecar turn-record persistence
@@ -106,16 +114,16 @@ sal/eval/noop-sink.ts: noopSink — silent EvalSink used when eval disabled or n
 sal/eval/insforge-sink.ts: InsForgeEvalSink — PostgREST adapter, routes run_start→eval_runs INSERT (merge-duplicates) with legacy-schema fallback, writes turn_anchor/tool_trace/memory_recalls/run_end only after parent run confirmation, tool_trace→eval_tool_traces with PGRST204 fallback, memory_recalls→eval_memory_recalls batch INSERT, run_end→eval_runs PATCH; allowSelfSigned TLS option logs only in development runtime, batching with default 2000ms interval
 sal/eval/jsonl-sink.ts: JsonlEvalSink — append-only filesystem adapter, one JSON object per line, accepts file:// URLs or plain paths, auto-creates parent dir, batched writes
 sal/README.md: SAL extension usage, sidecar output layout, weights override, pluggability contract
-team/index.ts: AgentTeam extension entry, /team <task>, /team:spawn/:preset/:send/:status/:progress/:psyche/:dashboard/:task/:mail/:allow-path/:stop/:terminate/:approve/:mode command registration and dispatch
+team/index.ts: AgentTeam extension entry, task center and /team <task>, /team:legacy/:spawn/:preset/:send/:status/:progress/:psyche/:dashboard/:task/:mail/:allow-path/:stop/:terminate/:approve/:mode command registration and dispatch
 team/team-ui.ts: AgentTeam message renderer, list/status/task formatting, dashboard visibility/timer ownership, realtime observer, speaker-stream emission helpers
 team/team-types.ts: TeammateRole/TeammateMode/TeammateStatus/TeamTask/HarnessState/PsycheWeights/TeamUtterance/Handoff/LeaderPlan/AgentLiveView/TeammateIdentity/PersistedTeammate/TeamSpawnSpec/TeamSendResult types
-team/team-state-store.ts: TeamStateStore class - durable teammate persistence via JSON files in <agentDir>/teams/
+team/team-state-store.ts: TeamStateStore, teamProject and workspaceIdentity scope teammates to <agentDir>/teams/projects/<checkout-id>/. listLegacyTeammates supplies identity-only local review for /team:legacy.
 team/team-parser.ts: Team command parser - parseTeamCommand/buildTeamHelp for /team:* subcommands
 team/team-runtime.ts: TeamRuntime class - teammate registry, stable internal labels plus visible teammate names, per-teammate send queue, lifecycle, durable tasks, mailbox + permission + transcript wiring
 team/team-runtime-helpers.ts: TeamRuntime helper boundary - teammate prompt construction, harness turn preparation, live event projection, tool selection, path guards, label/role/text helpers
-team/team-orchestrator.ts: Leader orchestration helpers - plan building, speaker utterance creation, @mention parsing, and handoff execution
+team/team-orchestrator.ts: Leader plans, dependency validation, bounded harness cycles, @mention handoffs and completion checks
 team/team-task-store.ts: TeamTaskStore class - durable shared task list in <storageDir>/tasks.json
-team/team-harness.ts: Harness protocol helpers - context files, phase instructions, checkpoint/revert, feature validation
+team/team-harness.ts: Assignment-specific progress, phase instructions, checkpoints, feature validation and code-bound test receipts
 team/team-presets.ts: Preset definitions and executor - solo/duo/squad spawning, model-assisted auto team selection, heuristic fallback
 team/team-dashboard.ts: Text dashboard/status rendering - teammate workbench cards, current task, last utterance, progress bars, footer summary
 team/team-psyche.ts: Psyche prompt layer - role/phase weighted Id/Ego/Superego prompt construction

@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides InteractiveState, CompactionQueuedMessage — the shared render/turn UI state container
+ * [WHO]: InteractiveState, CompactionQueuedMessage and temporary MCP progress by call ID
  * [FROM]: Depends on @catui/ai (AssistantMessage), @catui/tui (Component/Spacer/Text),
  *         components (AssistantMessageComponent/CustomMessageComponent/ToolExecutionComponent) — types only
  * [TO]: Consumed by modes/interactive/interactive-mode.ts (holds one as `this.state`); will be read by the
@@ -58,6 +58,7 @@ export class InteractiveState {
   loadingAnimation: Component | undefined = undefined;
   pendingWorkingMessage: string | undefined = undefined;
   workingMessageOverride: string | undefined = undefined;
+  mcpProgress = new Map<string, string>();
   agentRunStartMs: number | undefined = undefined;
   agentRunTimer: ReturnType<typeof setInterval> | undefined = undefined;
   welcomeBannerTimer: ReturnType<typeof setInterval> | undefined = undefined;

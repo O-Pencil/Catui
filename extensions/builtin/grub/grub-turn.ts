@@ -46,20 +46,20 @@ export function resolveGrubTurn(controller: GrubController, assistantText: strin
 	}
 
 	const events: GrubTurnEvent[] = [];
-	const validated = controller.validateCompletion(parsedDecision);
-	if (validated.downgraded) {
+	const next = controller.finishTurn(parsedDecision);
+	if (next.review) return { events: [{ message: next.reason!, level: "info" }], dispatchNext: false };
+	const decision = next.task?.lastDecision ?? next.snapshot?.lastDecision ?? parsedDecision;
+	if (parsedDecision.status === "complete" && decision.status !== "complete") {
 		events.push({
 			message: text.prematureComplete(
-				validated.reason ?? (activeTask.locale === "zh" ? "仍有未完成 feature" : "pending features remain"),
+				next.reason ?? decision.nextStep ?? "Pending features remain.",
 			),
 			level: "warning",
 		});
 	}
 
-	const decision = validated.decision;
 	events.push({ message: describeDecision(decision, activeTask.locale), level: "info" });
 
-	const next = controller.finishTurn(decision);
 	if (next.action === "stop") {
 		// A completed run gets a one-line stats report in the chat stream;
 		// other terminal states keep the detailed snapshot as the primary

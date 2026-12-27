@@ -259,6 +259,19 @@ export interface ExtensionUIContext {
 // ============================================================================
 
 export interface ContextUsage {
+	/** Optional token estimates for the next request. Provider usage already includes fixed input. */
+	budget?: {
+		system: number;
+		project: number;
+		extensions: Record<string, number>;
+		tools: number;
+		visible: number;
+		deferred: number;
+		history: number;
+		output: number;
+		available: number;
+		measured: boolean;
+	};
 	/** Estimated context tokens, or null if unknown (e.g. right after compaction, before next LLM response). */
 	tokens: number | null;
 	contextWindow: number;

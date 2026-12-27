@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides createWorkspaceWriteGuard(), isPathWithinRoot()
+ * [WHO]: createWorkspaceWriteGuard(), isPathWithinRoot() check workspace paths and optional strict write targets
  * [FROM]: Depends on node:fs/promises and node:path for canonical path validation
  * [TO]: Consumed by core/runtime/default-tools.ts, core/runtime/run-trace-jsonl.ts, and tool-boundary tests
  * [HERE]: core/tools/write-guard.ts - shared filesystem write boundary helpers
@@ -8,17 +8,12 @@ import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 function normalizePath(path: string): string {
-	return resolve(isAbsolute(path) ? path : path);
-}
-
-function normalizeForComparison(path: string): string {
-	return normalizePath(path).replace(/\\/g, "/").replace(/\/+$/, "");
+	return resolve(path);
 }
 
 export function isPathWithinRoot(targetPath: string, rootPath: string): boolean {
-	const root = normalizeForComparison(rootPath);
-	const target = normalizeForComparison(targetPath);
-	return target === root || target.startsWith(`${root}/`);
+	const path = relative(normalizePath(rootPath), normalizePath(targetPath));
+	return path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path);
 }
 
 function isMissingPathError(error: unknown): boolean {
@@ -48,9 +43,13 @@ async function assertNoSymlinkTraversal(targetPath: string, workspaceRoot: strin
 	}
 }
 
-export function createWorkspaceWriteGuard(cwd: string): (absolutePath: string) => Promise<void> {
+export function createWorkspaceWriteGuard(cwd: string, strict = false): (absolutePath: string) => Promise<void> {
 	const workspaceRoot = normalizePath(cwd);
 	return async (absolutePath: string) => {
+		// The OS may resolve a symlink before a parent component that resolve() would discard.
+		if (absolutePath.split(process.platform === "win32" ? /[\\/]/ : "/").includes("..")) {
+			throw new Error("Workspace paths must not contain unresolved parent segments");
+		}
 		const targetPath = normalizePath(absolutePath);
 		if (!isPathWithinRoot(targetPath, workspaceRoot)) {
 			throw new Error(
@@ -58,5 +57,17 @@ export function createWorkspaceWriteGuard(cwd: string): (absolutePath: string) =
 			);
 		}
 		await assertNoSymlinkTraversal(targetPath, workspaceRoot);
+		if (!strict) return;
+		const parts = relative(workspaceRoot, targetPath).split(sep);
+		if (parts.some(part => [".git", ".catui", ".codex"].includes(part.toLowerCase()))) {
+			throw new Error("Protected workspace metadata");
+		}
+		const current = await lstat(targetPath).catch(error => {
+			if (!isMissingPathError(error)) throw error;
+			return undefined;
+		});
+		if (current && (!current.isFile() || current.nlink !== 1)) {
+			throw new Error("Only regular, unlinked files may be updated");
+		}
 	};
 }

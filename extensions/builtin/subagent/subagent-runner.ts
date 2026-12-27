@@ -1,11 +1,11 @@
 /**
- * [WHO]: SubAgentRunner class - spawns and manages SubAgents
- * [FROM]: Depends on node:fs/promises, node:path, core/sub-agent, core/workspace, core/tools, ./subagent-types
+ * [WHO]: SubAgentRunner manages scoped workers, frozen patches and conflict-safe write-back
+ * [FROM]: Depends on node:fs/promises, node:path, core/sub-agent, core/workspace, core/runtime/sdk, core/tools, ./subagent-types
  * [TO]: Consumed by ./index.ts
  * [HERE]: extensions/builtin/subagent/subagent-runner.ts - SubAgent orchestration logic
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Model } from "@catui/ai/types";
 import { SubAgentRuntime, InProcessSubAgentBackend } from "../../../core/sub-agent/index.js";
@@ -13,11 +13,10 @@ import { createAgentSession } from "../../../core/runtime/sdk.js";
 import type { WorkspacePath } from "../../../core/workspace/index.js";
 import { WorktreeManager } from "../../../core/workspace/index.js";
 import {
-  createBashTool,
-  createCodingTools,
+  createEditTool,
+  createWriteTool,
   createReadOnlyTools,
-  createSandboxHook,
-  type Tool,
+  createWorkspaceWriteGuard,
 } from "../../../core/tools/index.js";
 import type { SubAgentRunReport, SubAgentRunState } from "./subagent-types.js";
 
@@ -27,13 +26,17 @@ import type { SubAgentRunReport, SubAgentRunState } from "./subagent-types.js";
 export class SubAgentRunner {
   private runtime: SubAgentRuntime;
   private worktreeManager: WorktreeManager;
+  get files() { return this.worktreeManager.files; }
   private currentState: SubAgentRunState | null = null;
   private abortController: AbortController | null = null;
+  private writing = false;
   private activeWorkspace: WorkspacePath | null = null;
   private currentBaseCwd: string | null = null;
 
   constructor() {
-    this.runtime = new SubAgentRuntime(new InProcessSubAgentBackend(createAgentSession));
+    this.runtime = new SubAgentRuntime(new InProcessSubAgentBackend(options => createAgentSession({
+      ...options, toolPermission: options.tools?.some(tool => tool.name === "write") ? "workspace-write" : "read-only",
+    })));
     this.worktreeManager = new WorktreeManager();
   }
 
@@ -47,10 +50,13 @@ export class SubAgentRunner {
     task: string,
     options?: { runRole?: "research" | "implement"; model?: Model<any>; cwd?: string; timeoutMs?: number },
   ): Promise<SubAgentRunReport> {
-    if (this.currentState && (this.currentState.phase === "planning" || this.currentState.phase === "research" || this.currentState.phase === "implementing" || this.currentState.phase === "reviewing")) {
+    if (this.abortController || this.writing) {
       throw new Error("A SubAgent run is already active. Stop it before starting a new one.");
     }
 
+    if (this.activeWorkspace) {
+      throw new Error("Review and apply pending changes or run /subagent:stop to detach the retained workspace first.");
+    }
     const runId = crypto.randomUUID();
     this.abortController = new AbortController();
     const baseCwd = options?.cwd ?? process.cwd();
@@ -71,8 +77,13 @@ export class SubAgentRunner {
         this.activeWorkspace = workspace;
       }
 
+      this.abortController.signal.throwIfAborted();
       const workerCwd = workspace?.path ?? baseCwd;
-      const tools = role === "research" ? this.createReadOnlyTools(workerCwd) : this.createSandboxedTools(workerCwd);
+      const tools = createReadOnlyTools(workerCwd);
+      if (role === "implement") {
+        const beforeWrite = createWorkspaceWriteGuard(workerCwd);
+        tools.push(createEditTool(workerCwd, { beforeWrite }), createWriteTool(workerCwd, { beforeWrite }));
+      }
 
       this.currentState.phase = role === "research" ? "research" : "implementing";
 
@@ -101,6 +112,7 @@ export class SubAgentRunner {
       }
 
       const result = await handle.result();
+      this.abortController.signal.throwIfAborted();
 
       worker!.status = result.success ? "done" : result.error === "Aborted" ? "aborted" : "error";
 
@@ -112,23 +124,24 @@ export class SubAgentRunner {
         summary = "Task completed successfully";
       }
 
-      const changedFiles = workspace ? await this.worktreeManager.listChangedFiles(workspace) : [];
       const report: SubAgentRunReport = {
         runId,
         summary,
         findings: [],
-        changedFiles,
+        changedFiles: [],
         duration: Date.now() - this.currentState.startTime,
         success: result.success,
-        workspacePath: workspace?.path,
       };
-      if (workspace && changedFiles.length > 0) {
+      if (workspace) {
         const patchPath = join(baseCwd, ".catui", "subagent-runs", `${runId}.patch`);
         if (await this.worktreeManager.writePatch(workspace, patchPath)) {
+          report.workspacePath = workspace.path;
+          report.changedFiles = this.worktreeManager.reviewedFiles(workspace);
           report.patchPath = patchPath;
           report.patchPreview = await this.readPatchPreview(patchPath);
         }
       }
+      this.abortController.signal.throwIfAborted();
       report.reportPath = await this.writeReport(baseCwd, report);
 
       this.currentState.report = report;
@@ -143,16 +156,22 @@ export class SubAgentRunner {
       const report: SubAgentRunReport = {
         runId,
         summary: this.currentState.error,
+        workspacePath: this.activeWorkspace?.path,
         findings: [],
         changedFiles: [],
         duration: Date.now() - this.currentState.startTime,
         success: false,
       };
-      report.reportPath = await this.writeReport(baseCwd, report);
       this.currentState.report = report;
+      try {
+        report.reportPath = await this.writeReport(baseCwd, report);
+      } catch (reportError) {
+        report.summary += "\nCould not save the report: " + String(reportError);
+      }
       return report;
     } finally {
-      const shouldKeepWorkspace = !!this.currentState?.report?.workspacePath && this.currentState.report.success;
+      if (this.abortController.signal.aborted) this.detach();
+      const shouldKeepWorkspace = !!this.currentState?.report?.workspacePath || this.currentState?.phase === "error";
       if (this.activeWorkspace && !shouldKeepWorkspace) {
         await this.worktreeManager.dispose(this.activeWorkspace);
       }
@@ -160,10 +179,12 @@ export class SubAgentRunner {
         this.activeWorkspace = null;
         this.currentBaseCwd = null;
       }
+      this.abortController = null;
     }
   }
 
-  async applyLatest(): Promise<SubAgentRunReport> {
+  private async writeBack(action: (workspace: WorkspacePath, cwd: string, report: SubAgentRunReport) => Promise<void>) {
+    if (this.writing || this.abortController) throw new Error("Another SubAgent operation is in progress.");
     const report = this.currentState?.report;
     if (!report || !this.activeWorkspace || !this.currentBaseCwd) {
       throw new Error("No isolated SubAgent run is waiting to be applied.");
@@ -175,37 +196,70 @@ export class SubAgentRunner {
       throw new Error("The last SubAgent run has already been applied.");
     }
 
-    const changes = await this.worktreeManager.applyChanges(this.activeWorkspace, this.currentBaseCwd);
-    report.changedFiles = changes.map((change) => change.path);
-    report.appliedAt = Date.now();
-    report.summary = `${report.summary}\n\nApplied ${changes.length} file change(s) to the main workspace.`;
-    report.reportPath = await this.writeReport(this.currentBaseCwd, report);
-    await this.worktreeManager.dispose(this.activeWorkspace);
-    this.activeWorkspace = null;
-    this.currentBaseCwd = null;
-    return report;
+    if (!report.patchPath) throw new Error("No reviewed changes are available to apply.");
+    const cwd = this.currentBaseCwd;
+    const workspace = this.activeWorkspace;
+    this.writing = true;
+    try {
+      await action(workspace, cwd, report);
+      report.changedFiles = this.worktreeManager.reviewedFiles(workspace);
+      if (!report.changedFiles.length) report.appliedAt = Date.now();
+      try {
+        report.reportPath = await this.writeReport(cwd, report);
+      } catch (error) {
+        throw new Error(`The operation succeeded but saving the report failed. Inspect /subagent:status. ${error}`);
+      }
+      if (report.appliedAt) {
+        await this.worktreeManager.dispose(workspace);
+        this.activeWorkspace = null;
+        this.currentBaseCwd = null;
+      }
+      return report;
+    } finally {
+      this.writing = false;
+    }
   }
 
-  /**
-   * Stop the current run.
-   */
-  async stop(): Promise<void> {
-    if (this.abortController) {
-      this.abortController.abort();
-    }
-    await this.runtime.terminateAll();
-    if (this.activeWorkspace) {
-      await this.worktreeManager.dispose(this.activeWorkspace);
-      this.activeWorkspace = null;
-    }
+  async mergeLatest(): Promise<SubAgentRunReport> {
+    return this.writeBack(async (workspace, cwd, report) => {
+      const path = join(cwd, ".catui", "subagent-runs", `${report.runId}-${crypto.randomUUID()}.patch`);
+      await this.worktreeManager.mergePreview(workspace, cwd, path);
+      report.patchPath = path;
+      report.patchPreview = await this.readPatchPreview(path);
+    });
+  }
+
+  async applyLatest(selected?: string): Promise<SubAgentRunReport> {
+    return this.writeBack(async (workspace, cwd, report) => {
+      const changes = await this.worktreeManager.applyChanges(workspace, cwd, selected);
+      report.appliedFiles = [...(report.appliedFiles ?? []), ...changes.map(change => change.path)];
+    });
+  }
+
+  private detach(): void {
+    if (this.activeWorkspace) this.worktreeManager.detach(this.activeWorkspace);
+    this.activeWorkspace = null;
     this.currentBaseCwd = null;
-    if (this.currentState) {
-      this.currentState.phase = "error";
-      this.currentState.error = "Stopped by user";
-      this.currentState.workers.forEach(w => {
-        w.status = "aborted";
+    const state = this.currentState;
+    if (state && !state.report?.appliedAt) {
+      state.phase = "error";
+      state.error = "Stopped by user";
+      if (state.report) state.report.detached = true;
+      state.workers.forEach(w => {
+        if (w.status === "running") w.status = "aborted";
       });
     }
+  }
+
+  /** A stopped worker's workspace must remain available for manual recovery. */
+  async stop(): Promise<void> {
+    if (this.writing) throw new Error("Wait for the current write-back operation to finish.");
+    if (!this.abortController) {
+      if (this.activeWorkspace) this.detach();
+      return;
+    }
+    this.abortController.abort();
+    await this.runtime.terminateAll();
   }
 
   /**
@@ -227,7 +281,7 @@ export class SubAgentRunner {
     const lines = [
       `Run ID: ${state.runId}`,
       `Phase: ${state.phase}`,
-      `Duration: ${Math.round((Date.now() - state.startTime) / 1000)}s`,
+      `Duration: ${Math.round((state.report?.duration ?? Date.now() - state.startTime) / 1000)}s`,
       "",
       "Workers:",
     ];
@@ -240,48 +294,24 @@ export class SubAgentRunner {
       lines.push("", `Error: ${state.error}`);
     }
 
-    if (state.report?.workspacePath && !state.report.appliedAt) {
-      lines.push("", "Pending write-back: run /subagent:apply to copy changes into the main workspace.");
-      if (state.report.patchPreview) {
-        lines.push("", "Patch Preview:", state.report.patchPreview);
+    const report = state.report;
+    if (report?.appliedFiles?.length) lines.push("", "Applied:", ...report.appliedFiles);
+    if (report?.workspacePath && !report.appliedAt) lines.push("", "Workspace: " + report.workspacePath);
+    if (report?.success && !report.detached && report.patchPath && !report.appliedAt) {
+      lines.push("", "Pending files:", ...report.changedFiles, "Patch: " + report.patchPath,
+        "Review before /subagent:apply [path]. Preview disjoint text merges with /subagent:merge.");
+      if (report.patchPreview) {
+        lines.push("", "Patch Preview:", report.patchPreview);
       }
     }
 
     return lines.join("\n");
   }
 
-  private createReadOnlyTools(cwd: string): Tool[] {
-    // Read-only tools with sandbox hook for bash (blocks write operations)
-    const baseTools = createReadOnlyTools(cwd);
-
-    // Replace bash tool with sandboxed version
-    const sandboxBash = createBashTool(cwd, {
-      spawnHook: createSandboxHook(),
-    });
-
-    return [
-      ...baseTools.filter(t => t.name !== "bash"),
-      sandboxBash,
-    ];
-  }
-
-  private createSandboxedTools(cwd: string): Tool[] {
-    // Full coding tools but with sandboxed bash
-    const baseTools = createCodingTools(cwd);
-
-    const sandboxBash = createBashTool(cwd, {
-      spawnHook: createSandboxHook(),
-    });
-
-    return [
-      ...baseTools.filter(t => t.name !== "bash"),
-      sandboxBash,
-    ];
-  }
-
   private async writeReport(baseCwd: string, report: SubAgentRunReport): Promise<string> {
     const reportsDir = join(baseCwd, ".catui", "subagent-runs");
-    await mkdir(reportsDir, { recursive: true });
+    await createWorkspaceWriteGuard(baseCwd)(reportsDir);
+    await mkdir(reportsDir, { recursive: true, mode: 0o700 });
     const reportPath = join(reportsDir, `${report.runId}.md`);
     const lines = [
       `# SubAgent Run ${report.runId}`,
@@ -296,23 +326,29 @@ export class SubAgentRunner {
       "",
       report.summary || "(no summary)",
       "",
-      "## Changed Files",
+      "## Applied Files",
+      "",
+      ...(report.appliedFiles?.map(file => "- " + file) ?? ["- (none)"]),
+      "",
+      "## Pending Files",
       "",
       ...(report.changedFiles.length > 0 ? report.changedFiles.map((file) => `- ${file}`) : ["- (none)"]),
       ...(report.patchPreview ? ["", "## Patch Preview", "", "```diff", report.patchPreview, "```"] : []),
-      ...(report.workspacePath && !report.appliedAt
-        ? ["", "## Next Step", "", "Review the patch and run `/subagent:apply` to write these changes back."]
+      ...(report.patchPath && report.success && !report.appliedAt && !report.detached
+        ? ["", "## Next Step", "", "While this preview remains active, review the patch and run `/subagent:apply [path]` to accept pending changes."]
         : []),
     ];
-    await writeFile(reportPath, `${lines.join("\n")}\n`, "utf-8");
+    const pending = join(reportsDir, crypto.randomUUID() + ".tmp");
+    await writeFile(pending, lines.join("\n") + "\n", { flag: "wx", mode: 0o600 });
+    await rename(pending, reportPath);
     return reportPath;
   }
 
   private async readPatchPreview(patchPath: string): Promise<string | undefined> {
     try {
       const content = await readFile(patchPath, "utf-8");
-      const lines = content.split("\n").slice(0, 80);
-      const preview = lines.join("\n").trim();
+      const preview = content.split("\n").slice(0, 80).join("\n").slice(0, 16000);
+      if (preview.length < content.trimEnd().length) return preview + "\n[Preview truncated. Inspect the full patch before applying.]";
       return preview || undefined;
     } catch {
       return undefined;

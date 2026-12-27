@@ -1,12 +1,13 @@
 /**
- * [WHO]: Provides createTeamUtterance(), buildLeaderPlan(), parseTeamMentions(), runLeaderOrchestration()
- * [FROM]: Depends on ./team-types, ./team-presets, ./team-runtime
+ * [WHO]: Provides createTeamUtterance(), buildLeaderPlan(), parseTeamMentions(), bounded runLeaderOrchestration() with verified outcomes
+ * [FROM]: Team types, presets, runtime and shared check receipts
  * [TO]: Consumed by index.ts for structured speaker-stream rendering and leader-led team orchestration
  * [HERE]: extensions/builtin/team/team-orchestrator.ts - leader planning, mention parsing, and handoff execution
  */
 
 import type { Model } from "@catui/ai/types";
 import { executePreset, selectAutoTeamPlan } from "./team-presets.js";
+import { currentReceipt } from "../../shared/check-receipt.js";
 import type { TeamRuntime, TeamRuntimeEvent } from "./team-runtime.js";
 import type {
 	Handoff,
@@ -25,6 +26,7 @@ export interface TeamStreamEmitter {
 export interface LeaderOrchestrationOptions extends TeamStreamEmitter {
 	taskDescription: string;
 	baseCwd: string;
+	maxTurns?: number;
 	model?: Model<any>;
 	onRuntimeEvent?: (event: TeamRuntimeEvent) => void;
 	completeSimple?: (systemPrompt: string, userMessage: string) => Promise<string | undefined>;
@@ -43,6 +45,7 @@ interface PendingAssignment {
 	sourceLabel?: string;
 	sourceExcerpt?: string;
 	subtaskId?: string;
+	handoff?: Handoff;
 }
 
 const LEADER_ID = "leader";
@@ -153,14 +156,16 @@ export async function runLeaderOrchestration(
 	leaderPlan.phase = "assign";
 	leaderPlan.completionState = "running";
 
-	const enqueue = (assignment: PendingAssignment): void => {
-		const key = `${assignment.target.identity.id}:${singleLine(assignment.task).toLowerCase()}`;
-		if (seenAssignmentKeys.has(key)) return;
+	const enqueue = (assignment: PendingAssignment): boolean => {
+		const key = assignment.subtaskId ?? `${assignment.target.identity.id}:${singleLine(assignment.task).toLowerCase()}`;
+		if (seenAssignmentKeys.has(key)) return false;
 		seenAssignmentKeys.add(key);
 		queuedAssignments.push(assignment);
+		return true;
 	};
 
-	for (const subtask of leaderPlan.subtasks.filter((candidate) => candidate.dependsOn.length === 0)) {
+	leaderPlan.blockedReason ??= dependencyError(leaderPlan.subtasks);
+	for (const subtask of leaderPlan.subtasks.filter((candidate) => !leaderPlan.blockedReason && candidate.dependsOn.length === 0)) {
 		const target = teammateById.get(subtask.ownerId);
 		if (!target) continue;
 		enqueue({
@@ -173,7 +178,8 @@ export async function runLeaderOrchestration(
 	}
 
 	let turns = 0;
-	const maxTurns = Math.max(6, teammates.length * 4);
+	const maxTurns = options.maxTurns === undefined ? Math.max(6, teammates.length * 4) :
+		Number.isSafeInteger(options.maxTurns) ? Math.max(0, options.maxTurns) : 0;
 
 	const runAssignment = async (assignment: PendingAssignment) => {
 		const subtask = assignment.subtaskId ? leaderPlan.subtasks.find((item) => item.id === assignment.subtaskId) : undefined;
@@ -198,29 +204,38 @@ export async function runLeaderOrchestration(
 			}),
 		);
 
-		const sendResult = await runtime.send(
-			assignment.target.identity.name,
-			buildAssignmentPrompt(options.taskDescription, assignment, leaderPlan, teammates),
-			options.model,
-			{ onEvent: options.onRuntimeEvent },
-		);
+		const target = assignment.target.identity.name;
+		const assignmentId = assignment.subtaskId ?? assignment.handoff?.id;
+		const sendResult = await runtime.send(target,
+			buildAssignmentPrompt(options.taskDescription, assignment, leaderPlan, teammates), options.model,
+			{ onEvent: options.onRuntimeEvent, assignmentId })
+			.catch((error: unknown) => ({ success: false, error: String(error), response: "" }));
 		const replyText = sendResult.response || sendResult.error || "No response.";
-		const mentions = parseTeamMentions(replyText, teammates);
+		const member = runtime.getTeammate(target);
+		const harness = member?.harness;
+		const success = sendResult.success && member?.identity.id === assignment.target.identity.id;
+		const mustContinue = success && member && harness?.enabled && !(
+			harness.assignmentId === assignmentId && harness.phase === "complete" && harness.totalFeatures > 0 &&
+			harness.passedFeatures === harness.totalFeatures && harness.check?.exitCode === 0 && currentReceipt(harness.check, member.cwd)
+		);
+		const mentions = success && !mustContinue ? parseTeamMentions(replyText, teammates) : [];
 		options.emitUtterance(
 			createTeamUtterance({
 				speakerId: assignment.target.identity.id,
 				speakerLabel: assignment.target.identity.name,
 				role: assignment.target.identity.role,
-				kind: mentions.length > 0 ? "handoff" : sendResult.success ? "result" : "work",
+				kind: mentions.length > 0 ? "handoff" : success && !mustContinue ? "result" : "work",
 				text: replyText,
 				mentions,
 			}),
 			{ streamKey: `team-stream:${assignment.target.identity.id}`, replace: true },
 		);
 
-		if (subtask) {
-			subtask.status = sendResult.success ? "done" : "blocked";
-		}
+		if (mustContinue) queuedAssignments.unshift(assignment);
+		const status = success ? "done" : "blocked";
+		if (subtask) subtask.status = mustContinue ? "in_progress" : status;
+		if (assignment.handoff) assignment.handoff.status = mustContinue ? "accepted" : status;
+		if (!success) leaderPlan.blockedReason ??= `${target} failed. ${sendResult.error ?? "Teammate changed."}`;
 
 		return {
 			assignment,
@@ -232,8 +247,15 @@ export async function runLeaderOrchestration(
 	};
 
 	while (queuedAssignments.length > 0 && turns < maxTurns) {
-		const batchSize = Math.min(queuedAssignments.length, maxTurns - turns);
-		const batch = queuedAssignments.splice(0, batchSize);
+		// A member has one active harness. Finish it before starting another assignment for that member.
+		const batch: PendingAssignment[] = [];
+		const busy = new Set<string>();
+		for (let i = 0; i < queuedAssignments.length && batch.length < maxTurns - turns;) {
+			const id = queuedAssignments[i].target.identity.id;
+			if (busy.has(id)) { i++; continue; }
+			busy.add(id);
+			batch.push(...queuedAssignments.splice(i, 1));
+		}
 		turns += batch.length;
 		const results = await Promise.all(batch.map((assignment) => runAssignment(assignment)));
 
@@ -241,22 +263,23 @@ export async function runLeaderOrchestration(
 			for (const mention of mentions) {
 				const target = teammateById.get(mention.targetId);
 				if (!target) continue;
-				handoffs.push({
+				const handoff: Handoff = {
 					id: crypto.randomUUID(),
 					from: assignment.target.identity.name,
 					to: mention.targetName,
 					task: mention.task,
 					status: "pending",
 					timestamp: Date.now(),
-				});
-				enqueue({
+				};
+				if (enqueue({
+					handoff,
 					target,
 					task: mention.task,
 					title: `Follow-up from ${assignment.target.identity.name}`,
 					kind: "handoff",
 					sourceLabel: assignment.target.identity.name,
 					sourceExcerpt: replyText,
-				});
+				})) handoffs.push(handoff);
 			}
 
 			for (const dependent of leaderPlan.subtasks.filter(
@@ -278,13 +301,14 @@ export async function runLeaderOrchestration(
 		}
 	}
 
-	for (const handoff of handoffs) {
-		handoff.status =
-			leaderPlan.subtasks.some((subtask) => subtask.ownerName === handoff.to && subtask.status === "blocked") ? "blocked" : "done";
-	}
-
 	leaderPlan.phase = "summarize";
-	leaderPlan.completionState = leaderPlan.subtasks.some((subtask) => subtask.status === "blocked") ? "blocked" : "completed";
+	if (queuedAssignments.length > 0) {
+		leaderPlan.blockedReason ??= `Turn limit reached with ${queuedAssignments.length} assignment(s) outstanding.`;
+	}
+	if (leaderPlan.subtasks.some(step => step.status !== "done") || handoffs.some(item => item.status !== "done")) {
+		leaderPlan.blockedReason ??= "Unfinished dependencies or handoffs remain.";
+	}
+	leaderPlan.completionState = leaderPlan.blockedReason ? "blocked" : "completed";
 	options.emitUtterance(
 		createTeamUtterance({
 			speakerId: LEADER_ID,
@@ -330,9 +354,10 @@ async function buildLeaderPlanWithModel(
 
 		const byName = new Map(teammates.map((teammate) => [teammate.identity.name.toLowerCase(), teammate] as const));
 		const subtasks: LeaderSubtask[] = [];
-		for (const item of parsed.subtasks.slice(0, 6)) {
+		if (parsed.subtasks.length > 6) return undefined;
+		for (const item of parsed.subtasks) {
 			const owner = item.owner ? byName.get(item.owner.toLowerCase()) : undefined;
-			if (!owner || typeof item.task !== "string" || typeof item.title !== "string") continue;
+			if (!owner || !item.task?.trim() || !item.title?.trim()) return undefined;
 			subtasks.push({
 				id: crypto.randomUUID(),
 				ownerId: owner.identity.id,
@@ -347,14 +372,15 @@ async function buildLeaderPlanWithModel(
 		}
 		if (subtasks.length === 0) return undefined;
 
-		const idByOwnerTitle = new Map(subtasks.map((subtask) => [subtask.ownerName.toLowerCase(), subtask.id] as const));
 		for (let index = 0; index < subtasks.length; index++) {
 			const item = parsed.subtasks?.[index];
 			const subtask = subtasks[index];
 			if (!item || !subtask) continue;
-			subtask.dependsOn = (item.dependsOn ?? [])
-				.map((dependency) => idByOwnerTitle.get(String(dependency).toLowerCase()))
-				.filter((value): value is string => Boolean(value) && value !== subtask.id);
+			subtask.dependsOn = (item.dependsOn ?? []).map(dependency => {
+				const owner = String(dependency).toLowerCase();
+				const matches = subtasks.filter(step => step.ownerName.toLowerCase() === owner);
+				return matches.length === 1 ? matches[0].id : "unresolved";
+			});
 		}
 
 		return finalizePlan(userGoal, subtasks);
@@ -476,6 +502,19 @@ function buildLeaderPlanHeuristic(userGoal: string, teammates: PersistedTeammate
 	return finalizePlan(userGoal, subtasks);
 }
 
+function dependencyError(subtasks: LeaderSubtask[]): string | undefined {
+	if (!subtasks.length) return "No actionable assignments were planned.";
+	const remaining = new Set(subtasks.map(step => step.id));
+	if (subtasks.some(step => step.dependsOn.some(id => !remaining.has(id)))) return "Unknown or ambiguous dependency.";
+	while (remaining.size > 0) {
+		const before = remaining.size;
+		for (const step of subtasks) {
+			if (step.dependsOn.every(id => !remaining.has(id))) remaining.delete(step.id);
+		}
+		if (remaining.size === before) return "Dependency cycle detected. Revise the plan before retrying.";
+	}
+}
+
 function finalizePlan(userGoal: string, subtasks: LeaderSubtask[]): LeaderPlan {
 	return {
 		userGoal,
@@ -483,7 +522,7 @@ function finalizePlan(userGoal: string, subtasks: LeaderSubtask[]): LeaderPlan {
 		subtasks,
 		owners: Object.fromEntries(subtasks.map((subtask) => [subtask.ownerLabel, subtask.ownerRole])),
 		dependencies: Object.fromEntries(subtasks.map((subtask) => [subtask.id, subtask.dependsOn])),
-		completionState: subtasks.length === 0 ? "completed" : "pending",
+		completionState: "pending",
 	};
 }
 
@@ -581,10 +620,10 @@ function formatLeaderAssignment(assignment: PendingAssignment): string {
 
 function formatLeaderSummary(plan: LeaderPlan, handoffs: Handoff[]): string {
 	const done = plan.subtasks.filter((subtask) => subtask.status === "done").length;
-	const blocked = plan.subtasks.filter((subtask) => subtask.status === "blocked").length;
 	const handoffCount = handoffs.length;
-	if (blocked > 0) {
-		return `The team completed ${done}/${plan.subtasks.length} planned steps. ${blocked} step(s) ended blocked. Handoffs observed: ${handoffCount}.`;
+	if (plan.blockedReason) {
+		const remaining = plan.subtasks.filter(step => step.status !== "done").map(step => step.title);
+		return `Team blocked. ${plan.blockedReason} Finished ${done}/${plan.subtasks.length}. Outstanding work: ${remaining.join(", ") || "handoffs"}.`;
 	}
 	return `The team completed ${done}/${plan.subtasks.length} planned steps. Handoffs observed: ${handoffCount}.`;
 }

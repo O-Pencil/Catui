@@ -20,17 +20,10 @@ Run Catui in interactive mode for the manual scenarios:
 npx tsx cli.ts
 ```
 
-All teammate state lives under:
-
-- `${CATUI_AGENT_DIR:-~/.catui/agent}/teams/<id>.json`        — durable state
-- `${CATUI_AGENT_DIR:-~/.catui/agent}/teams/tasks.json`       — shared task list
-- `${CATUI_AGENT_DIR:-~/.catui/agent}/teams/mailbox.jsonl`    — replayable mailbox log
-- `${CATUI_AGENT_DIR:-~/.catui/agent}/teams/transcripts/<id>.jsonl` — per-teammate transcripts
-
-You can wipe state between runs with:
+Set `TEAM_DIR` to the test checkout's directory under `<agentDir>/teams/projects/<checkout-id>/`. It contains member JSON files, `tasks.json`, `mailbox.jsonl` and `transcripts/`. Use a temporary project to test recovery and check isolation by switching A → B → A. Linked worktrees have separate state. Run the automated checkout and orchestration tests with
 
 ```bash
-rm -rf ~/.catui/agent/teams
+node --test --import tsx test/team-checkout.test.ts test/team-runtime.test.ts
 ```
 
 ---
@@ -62,13 +55,15 @@ In an interactive session:
 
 Pass criteria:
 
-- `scout`'s state file appears under `~/.catui/agent/teams/` after spawn.
+- `scout`'s state file appears under `$TEAM_DIR/` after spawn.
 - The state file is removed after `terminate`.
-- `~/.catui/agent/teams/transcripts/<id>.jsonl` contains one `leader` line and one `teammate` line per send, then is removed on terminate.
+- `$TEAM_DIR/transcripts/<id>.jsonl` contains one `leader` line and one `teammate` line per send, then is removed on terminate.
 
 ---
 
 ## 3. Persistence across restarts
+
+With a test agent directory containing old unscoped teammate JSON, confirm that `/team` starts empty and `/team:legacy` shows only ID, name and role. Cancel `/team:legacy rebuild <id>`, then retry and confirm. A fresh member should appear with no messages or explicit grants. Check that the original file is unchanged and that a second project still has an empty team.
 
 ```text
 /team:spawn researcher --name scout
@@ -191,8 +186,8 @@ Pass criteria:
 After any `/team:send`:
 
 ```bash
-ls ~/.catui/agent/teams/transcripts/
-cat ~/.catui/agent/teams/transcripts/<id>.jsonl
+ls "${TEAM_DIR:?}/transcripts/"
+head -n 20 "${TEAM_DIR:?}/transcripts/<id>.jsonl"
 ```
 
 Pass criteria:
@@ -271,7 +266,7 @@ Pass criteria:
 Touch a malformed state file to confirm `loadAll()` skips it gracefully:
 
 ```bash
-echo "not-json" > ~/.catui/agent/teams/garbage.json
+echo "not-json" > "${TEAM_DIR:?}/garbage.json"
 npx tsx cli.ts
 /team
 ```

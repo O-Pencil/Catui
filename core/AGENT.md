@@ -74,7 +74,8 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 `connection-oauth.ts`: Host-mediated OAuth and account storage
 
-`mcp-client.ts`: MCP protocol client implementation, handles JSON-RPC communication
+`mcp-client.ts`: Configured MCP transports and recoverable calls
+`operations.ts`: MCP task handling, streamed progress and cancellation
 
 `mcp-types.ts`: Shared MCP contracts for client/config/adapter boundaries
 
@@ -112,7 +113,9 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 ### Workspace Management (`core/workspace/`)
 
-`worktree-manager.ts`: WorktreeManager — createTempWorkspace, createGitWorktree, detectChanges, generatePatch, dispose/disposeAll; default global instance; - [WHO]: WorktreeManager, worktreeManager, WorkspacePath
+`worktree-manager.ts`: WorktreeManager owns isolated workspaces, immutable patch previews and conflict checks
+`worktree-changes.ts`: Git and snapshot baseline comparisons, patch rendering and drift detection
+`file-transactions.ts`: Shared workspace identity and cross-process transaction lock for guarded file replacement and rollback across isolated and session edits
 `index.ts`: Barrel exports for workspace module
 
 ### Session Management (`core/session/`)
@@ -143,7 +146,7 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 `settings-manager.ts`: Two-tier settings (global + project-local), merge logic, agent loop defaults
 
-`resource-loader.ts`: Discovers and loads extensions, skills, prompts, themes
+`resource-loader.ts`: Discovers and loads extensions, skills, prompts, themes or restricted text instructions without package resolution
 
 `auth-storage.ts`: Secure API key storage and retrieval
 

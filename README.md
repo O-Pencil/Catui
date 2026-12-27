@@ -38,6 +38,13 @@ catui --serve --host 127.0.0.1      # HTTP/WebSocket remote control
 catui --help                        # Full CLI options
 ```
 
+For a code review, try `git diff | catui -p --stdin-context --permission read-only "Review this diff"`.
+In a regular interactive session, use `/tasks` for running work, `/context` for the
+request budget and `/changes` for the last recorded edits.
+See [permissions and task controls](docs/agent-cli.md), [review and undo](docs/turn-changes.md)
+and [CLI automation](docs/cli-automation.md). Turn history can retain complete file
+contents locally. An explicit `/review` sends a separate request to the selected model.
+
 The terminal UI is the primary interface. The repository also includes a remote
 server and a separate mobile web/Capacitor client; see [remote mode](docs/remote.md).
 The root build does not build the mobile app.

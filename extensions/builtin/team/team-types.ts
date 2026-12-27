@@ -1,9 +1,11 @@
 /**
  * [WHO]: TeammateRole, TeammateMode, HarnessState, PsycheWeights, TeamUtterance, Handoff, LeaderPlan, AgentLiveView, PersistedTeammate, TeamSpawnSpec, TeamSendResult
- * [FROM]: No external deps
+ * [FROM]: Shared extension verification receipts
  * [TO]: Consumed by team-state-store.ts, team-runtime.ts, team-parser.ts, team-dashboard.ts, team-orchestrator.ts, index.ts
  * [HERE]: extensions/builtin/team/team-types.ts - shared type surface for team extension
  */
+
+import type { CheckReceipt } from "../../shared/check-receipt.js";
 
 /**
  * Teammate role. Determines default mode and toolset.
@@ -79,6 +81,7 @@ export interface HarnessFeature {
 
 /** Durable harness state attached to a teammate. */
 export interface HarnessState {
+  assignmentId?: string;
   enabled: boolean;
   phase: HarnessPhase;
   featureListPath: string;
@@ -88,6 +91,7 @@ export interface HarnessState {
   passedFeatures: number;
   currentFeature: string | null;
   lastVerifyReport: string | null;
+  check?: CheckReceipt;
   cycleCount: number;
   featureSnapshot: Omit<HarnessFeature, "passes">[];
   /** Git commit that existed before the current harness turn began */
@@ -176,6 +180,7 @@ export interface LeaderPlan {
   owners: Record<string, string>;
   dependencies: Record<string, string[]>;
   completionState: "pending" | "running" | "completed" | "blocked";
+  blockedReason?: string;
 }
 
 /** Stable identity for a teammate, assigned at spawn time. */
@@ -213,6 +218,9 @@ export interface TeammateMessage {
  * This is the on-disk shape managed by TeamStateStore.
  */
 export interface PersistedTeammate {
+  /** Originating checkout, distinct from the isolated execution directory. */
+  projectId?: string;
+  workspaceIdentity?: string;
   identity: TeammateIdentity;
   mode: TeammateMode;
   status: TeammateStatus;

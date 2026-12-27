@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * [WHO]: CLI entry point, version/help fast paths, source evolution dispatch and adopted-version launch
- * [FROM]: Depends on main.ts and lazy source evolution CLI
- * [TO]: Consumed by bin/catui and bin/catui (npm binaries)
+ * [FROM]: Depends on main.ts, cli/help.ts and lazy source evolution CLI
+ * [TO]: Consumed by the catui npm binary
  * [HERE]: Entry point; orchestrates argument parsing and mode selection
  */
 process.title = "catui";
@@ -31,7 +31,7 @@ const { launchAdoptedVersion } = await import("./extensions/optional/evolution/s
 if (await launchAdoptedVersion(args)) process.exit(process.exitCode ?? 0);
 
 // Fast path: --version, --help don't need full application loading
-if (args.includes("--version")) {
+if (args.includes("--version") || args.includes("-v")) {
 	const __filename = fileURLToPath(import.meta.url);
 	const __dirname = dirname(__filename);
 	// In dev, package.json is in project root; in bundle, it's two levels up from dist/cli.js
@@ -42,13 +42,9 @@ if (args.includes("--version")) {
 }
 
 if (args.includes("--help") || args.includes("-h")) {
-	console.log(`Catui AI coding agent`);
-	console.log(`Usage: catui [options]`);
-	console.log(`       catui [command] [options]`);
-	console.log(`       catui evolve init|start|stop|status|run|install-service|launch`);
-	console.log(`Options:`);
-	console.log(`  --version    Show version`);
-	console.log(`  --help, -h   Show this help`);
+	const { printHelp } = await import("./cli/help.js");
+	printHelp();
+	await new Promise<void>((done) => process.stdout.write("", () => done()));
 	process.exit(0);
 }
 
@@ -58,4 +54,9 @@ if (args.includes("--help") || args.includes("-h")) {
 // fast-path short-circuits above could run. With dynamic import, --version /
 // --help finish in <200 ms instead of paying the full 9-15 s boot cost.
 const { main } = await import("./main.js");
-main(args);
+try {
+	await main(args);
+} catch (error) {
+	console.error(error instanceof Error ? error.message : String(error));
+	process.exit(1);
+}

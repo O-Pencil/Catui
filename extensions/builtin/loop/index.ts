@@ -1,5 +1,5 @@
 /**
- * [WHO]: loop extension default export
+ * [WHO]: loop extension default export and local schedule controls
  * [FROM]: Depends on @catui/tui, core/extensions-host/types, ./cron/cron-scheduler, ./cron-tools, ./loop-skill
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/loop/index.ts - extension entry; /loop command, CronCreate/Delete/List tools, scheduler wiring
@@ -26,6 +26,7 @@ import { createCronScheduler } from "./cron/cron-scheduler.js";
 import type { CronScheduler } from "./cron/cron-scheduler.js";
 import { createCronCreateTool, createCronDeleteTool, createCronListTool } from "./cron-tools/index.js";
 import { buildLoopPrompt, getLoopUsageMessage } from "./loop-skill.js";
+import { listAllCronTasks, removeCronTasks } from "./cron/cron-tasks.js";
 
 const LOOP_CUSTOM_TYPE = "loop";
 const LOOP_COMMAND_COMPLETIONS = [
@@ -147,6 +148,17 @@ export default async function loopExtension(api: ExtensionAPI) {
 		dir: api.agentDir,
 	});
 	schedulerByBus.set(bus, scheduler);
+	api.supervision?.registerTaskSource?.("loop", async ctx => (await listAllCronTasks(ctx.agentDir)).map(job => ({
+		id: job.id, title: job.prompt, status: "scheduled", detail: job.cron,
+		actions: {
+			stop: async () => {
+				if (await ctx.ui.confirm("Remove scheduled task?", job.prompt)) {
+					await removeCronTasks([job.id], ctx.agentDir);
+					ctx.ui.notify("Scheduled task removed.", "info");
+				}
+			},
+		},
+	})));
 
 	// =========================================================================
 	// Session lifecycle

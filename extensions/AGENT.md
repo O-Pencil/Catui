@@ -16,6 +16,8 @@ The `extensions/` module contains built-in extensions that extend Catui's capabi
 
 ## Member List
 
+shared/AGENT.md: Private support for first-party extensions. Shared check receipts bind Team and Grub verification to observed foreground commands and a workspace revision.
+
 typesafe/ (under builtin/): default passive decision/tool/evaluation guidance and the vendored TypeSafe API skill; see builtin/typesafe/AGENT.md. No additional API calls or credentials for ordinary Catui tasks.
 
 ### Built-in Extension Source (`extensions/builtin/`)

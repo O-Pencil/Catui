@@ -20,6 +20,7 @@ import { ModelRegistry } from "../core/model-registry.js";
 import { AuthStorage } from "../core/platform/config/auth-storage.js";
 import { collectOpenAIProviderSetup } from "../modes/interactive/controllers/openai-provider-setup.js";
 import { createLocalModelStream } from "../core/runtime/local-model-budget.js";
+import { ToolExposure } from "../core/runtime/tool-exposure.js";
 import { resolveCompactionBudget } from "../core/session/compaction/budget.js";
 import { DEFAULT_COMPACTION_SETTINGS, generateSummary } from "../core/session/compaction/compaction.js";
 
@@ -92,6 +93,20 @@ test("discovery clamps advertised context to allocated KV tokens and retains API
   assert.ok(f.state.requests.every((r) => r.auth === "Bearer test-key"));
   f.state.cache.geometry = { num_pages: 100000, page_size: 2 };
   assert.equal((await inspectOpenAIModels(f.baseUrl)).models[0].contextWindow, 131072);
+});
+
+test("auto schema selection uses live capacity before counting on the first request", async t => {
+  const f = await fixture(t);
+  f.state.fixedTokens = 1200;
+  const wrapped = createLocalModelStream(f.raw, Date.now, new ToolExposure("auto"));
+  const tools = [...context.tools!, { name: "ToolSearch", description: "Find tools", parameters: Type.Object({}) },
+    { name: "long", description: "x".repeat(6000), parameters: Type.Object({}) }];
+  await wrapped(f.model, { ...context, tools });
+  const actual = f.captured[0]![1];
+  assert.equal(f.model.contextWindow, 8606);
+  assert.deepEqual(actual.tools!.map(t => t.name), ["read", "ToolSearch"]);
+  assert.match(actual.systemPrompt!, /long/);
+  assert.ok(!JSON.stringify(f.state.requests.at(-1)?.body).includes("x".repeat(6000)));
 });
 
 test("saving setup does not freeze a temporary allocation after expansion", async (t) => {

@@ -11,14 +11,14 @@ import type { ImageContent, Model } from "@catui/ai/types";
 import type { AgentUsage } from "./agent-input-output.js";
 import type { Tool } from "../tools/index.js";
 
-/** Realtime lifecycle event emitted by a running SubAgent. */
+/** Realtime lifecycle event. Child toolCallId pairs starts with results independently of the parent's invocation. */
 export type SubAgentEvent =
   | { type: "agent_start"; subAgentId: string; timestamp: number; agentType: string; description: string; isAsync: boolean; parentToolCallId?: string }
   | { type: "message_update"; subAgentId: string; timestamp: number; text: string; deltaType?: string }
   | { type: "message_end"; subAgentId: string; timestamp: number; text: string }
-  | { type: "tool_start"; subAgentId: string; timestamp: number; toolName: string; args: unknown; parentToolCallId?: string }
+  | { type: "tool_start"; subAgentId: string; timestamp: number; toolName: string; args: unknown; toolCallId?: string; parentToolCallId?: string }
   | { type: "tool_update"; subAgentId: string; timestamp: number; toolName: string; partialResult: unknown }
-  | { type: "tool_end"; subAgentId: string; timestamp: number; toolName: string; isError: boolean; result?: unknown; durationMs?: number; parentToolCallId?: string }
+  | { type: "tool_end"; subAgentId: string; timestamp: number; toolName: string; isError: boolean; result?: unknown; durationMs?: number; toolCallId?: string; parentToolCallId?: string }
   | { type: "agent_end"; subAgentId: string; timestamp: number; success: boolean; error?: string; parentToolCallId?: string };
 
 /**

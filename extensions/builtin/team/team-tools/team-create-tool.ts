@@ -19,7 +19,7 @@ const teamCreateSchema = Type.Object({
 
 export type TeamCreateInput = Static<typeof teamCreateSchema>;
 
-export function createTeamCreateTool(getRuntime: () => TeamRuntime) {
+export function createTeamCreateTool(getRuntime: (cwd: string) => TeamRuntime | Promise<TeamRuntime>) {
 	return {
 		name: "TeamCreate",
 		label: "Team Create",
@@ -39,9 +39,8 @@ export function createTeamCreateTool(getRuntime: () => TeamRuntime) {
 			_onUpdate: undefined,
 			ctx: ExtensionContext,
 		): Promise<AgentToolResult<unknown>> {
-			const runtime = getRuntime();
-
 			try {
+				const runtime = await getRuntime(ctx.cwd);
 				const existing = runtime.getAllTeammates();
 				if (existing.length > 0) {
 					return {

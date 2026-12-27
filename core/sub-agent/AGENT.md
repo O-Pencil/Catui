@@ -4,7 +4,7 @@
 
 Member List
 index.ts: Barrel exports for both SubAgent runtime and CC-style Agent tool system — SubAgentRuntime, subAgentRuntime, InProcessSubAgentBackend, SubAgentSpec/Result/Handle/Backend types, createAgentTool, createTaskToolAlias, AGENT_TOOL_NAME, TASK_TOOL_NAME, AgentDefinitionRegistry, agentDefinitionRegistry, filterToolsForAgent, extractAgentResult, checkHandoffSafety, AgentInput/Output types
-sub-agent-types.ts: Core SubAgent interfaces — SubAgentSpec (prompt/tools/cwd/signal/timeoutMs/model/contextFiles/exitHook/onEvent), SubAgentEvent, SubAgentHandle (id/status/result/abort/terminate), SubAgentResult, SubAgentBackend; consumed by backend and runtime
+sub-agent-types.ts: Core SubAgent interfaces — SubAgentSpec (prompt/tools/cwd/signal/timeoutMs/model/contextFiles/exitHook/onEvent), SubAgentEvent (paired toolCallId), SubAgentHandle (id/status/result/abort/terminate), SubAgentResult, SubAgentBackend; consumed by backend and runtime
 sub-agent-backend.ts: InProcessSubAgentBackend — wraps createAgentSession() with AbortSignal forwarding, timeout, contextFiles prompt injection, realtime AgentSession event forwarding, exitHook completion callback; spawn returns SubAgentHandle; single backend for Phase A
 sub-agent-runtime.ts: SubAgentRuntime class — active agent registry, spawn/abortAll/terminateAll; default global instance subAgentRuntime; consumed by extension orchestrators
 subprocess-backend.ts: SubprocessSubAgentBackend — worker_threads-based crash-isolated backend, abort/lifecycle wiring; worker LLM loop deferred (see file doc)

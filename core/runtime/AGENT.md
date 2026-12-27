@@ -3,11 +3,15 @@
 > P2 | Parent: ../AGENT.md
 
 Queue contract: agent-session.ts and extension-core-bindings.ts forward optional text predicates for cancellation, preserving unrelated agent messages and the UI queue mirror.
+Startup contract: interactive persona binding defers MCP initialization to the single background warmup. Ordinary reloads refresh MCP tools.
 
 MCP contract: sdk.ts injects AuthStorage and the agent directory into file-configured MCP, reloading credentials before discovery to observe external logout. AgentSession disposes those servers, never host-owned McpConnection objects passed through customTools.
 
 Member List
-local-model-budget.ts: createLocalModelStream(), bounded session-local deployment refresh and server-tokenized fixed-prompt checks for custom OpenAI FreeToken endpoints; replaces setup fallbacks but respects explicit limits, preserves instructions and tools
+SDK and session wiring: explicit profiles constrain reload, approvals, direct shell and trace persistence. session-queries.ts optionally attributes context usage to tools, project, extension additions and history.
+tool-exposure.ts: ToolExposure, per-request projection of authorized schemas, alias deduplication and search-result activation
+tool-permission.ts: ToolAccess and ToolPermission, explicit profile ceilings for trusted tools, workspace paths and UI approval
+local-model-budget.ts: createLocalModelStream(), bounded session-local deployment refresh before schema projection and server-tokenized fixed-prompt checks for custom OpenAI FreeToken endpoints; replaces setup fallbacks but respects explicit limits, preserves instructions and tools
 context-window-controller.ts: ContextWindowController, queued same-session handoffs, safe persisted checkpoints before model requests; retains tool batches and rejects unsafe or ineffective window changes
 event-bus.ts: EventBus interface, EventBusController, createEventBus(), typed event emission system for extension hooks, key methods: emit(), on() returns unsubscribe function
 event-bridge.ts: ExtensionEventBridge, ExtensionEventBridgeDeps, owns AgentEvent-to-extension-event mapping and extension turn indexing; SessionEventHandler owns journaling and recovery ordering, and AgentSession keeps public subscribe.
@@ -25,7 +29,7 @@ session-tree-controller.ts: SessionTreeController — owns navigateTree() + bran
 session-lifecycle-controller.ts: SessionLifecycleController — owns new/switch/fork session identity-change choreography (AS08/AS11); reads session through SessionLifecycleControllerContext; reload/tree/teardown remain separate owners
 tool-runtime-controller.ts: ToolRuntimeController, ToolRuntimeBuildOptions, ToolRuntimeBuildResult, owns runtime tool source merge, extension-tool context adaptation, active tool resolution, and ToolOrchestrator registry updates; lifecycle interception is composed by sdk.ts policies
 prompt-assembly.ts: buildRuntimeSystemPrompt(), getActiveBaseToolNames(), owns runtime prompt resource assembly and base-tool filtering; NanoSoul is suspended
-default-tools.ts: createDefaultRuntimeTools(), DefaultRuntimeToolsOptions, complete default tool wiring with settings-aware image/shell/write-boundary configuration and optional Bash approval injection
+default-tools.ts: createDefaultRuntimeTools(), DefaultRuntimeToolsOptions, settings-aware image and write boundary checks, optional Bash approval and system shell selection for explicit permission profiles
 extension-core-bindings.ts: bindExtensionCore(), adapts AgentSession host capabilities into ExtensionRunner action/context APIs, including lazy deterministic replay and isolated Harness Eval; forwards optional requestContextWindow capability
 slash-command-catalog.ts: buildSessionSlashCommands(), buildExtensionSlashCommands(), shared slash command catalog assembly for runtime and extension views
 export-bridge.ts: exportSessionHtml(), getLastAssistantText(), owns HTML export wiring and last assistant text extraction; Theme remains injected through AgentSessionConfig
@@ -36,7 +40,7 @@ thinking-levels.ts: pure thinking-level logic extracted from AgentSession (P4.2)
 model-cycle.ts: pure model-cycle decisions extracted from AgentSession (P4.2) — pickThinkingLevelOnModelChange, nextCyclicIndex; side effects are owned by model-controller.ts
 session-recovery.ts: ParsedSkillBlock, parseSkillBlock(), pruneRecoverableErrorTail() — pure skill-block parsing + recoverable error-tail pruning extracted from AgentSession (P6), no session state; re-exported by agent-session.ts for SDK compatibility
 session-events.ts: AgentSessionEvent, AgentSessionEventListener, mapSubAgentEvent() — session event contract + SubAgentEvent mapping extracted from AgentSession (P6); re-exported by agent-session.ts
-session-compaction-coordinator.ts: SessionCompactionCoordinator — loop-driven compaction decisions (overflow/threshold) + in-loop model-error recovery extracted from AgentSession (AS04/P6); reads session via narrow SessionCompactionCoordinatorContext, delegates the flow to compaction-controller.ts
+session-compaction-coordinator.ts: SessionCompactionCoordinator — pending-input and loop-driven compaction decisions (overflow/threshold) + in-loop model-error recovery extracted from AgentSession (AS04/P6); reads session via narrow SessionCompactionCoordinatorContext, delegates the flow to compaction-controller.ts
 
 Additional members (runtime-skills-cleanup review):
 session-event-handler.ts: SessionEventHandler, SessionEventContext — synchronous journaling/state commits, ordered background hooks, completion draining, cancellation and latched prompt failures; UI rendering remains immediate.
