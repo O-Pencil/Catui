@@ -55,6 +55,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.36] - 2026-12-27
+
+### Added
+- Inspect and restore recorded edits with `/changes`, `/diff`, `/review`, `/checkpoint` and `/undo`. Preview three-way merges before applying isolated work.
+- Use `/tasks` to supervise local workflows and `/context` to inspect the prompt, tool schemas and remaining capacity.
+- Choose opt-in permission profiles and deferred tool loading. Automate print runs with piped context, JSON Schema validation and explicit failure exit codes.
+
+### Fixed
+- Keep teammates scoped to their checkout and check that verification results still match the work being accepted.
+- Report MCP progress, handle cancellation and recover server tasks when supported.
+
 ## [1.2.35] - 2026-12-14
 
 ### Added
