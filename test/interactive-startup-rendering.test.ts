@@ -70,8 +70,11 @@ test("interactive startup builds the initial transcript once before the first vi
 	mode.editor = new Container();
 	mode.setupKeyHandlers = () => {};
 	mode.setupEditorSubmitHandler = () => {};
-	const persona = Promise.withResolvers<void>();
-	mode.applyPersonaFromSessionIfAny = () => persona.promise;
+	let finishPersona!: () => void;
+	const personaReady = new Promise<void>((resolve) => {
+		finishPersona = resolve;
+	});
+	mode.applyPersonaFromSessionIfAny = () => personaReady;
 	let warmups = 0;
 	mode.initExtensions = async () => {};
 	mode.renderInitialMessages = () => {
@@ -95,7 +98,7 @@ test("interactive startup builds the initial transcript once before the first vi
 
 	await mode.init();
 	assert.equal(warmups, 0);
-	persona.resolve();
+	finishPersona();
 
 	// Startup transcript fill is fire-and-forget since the async-first-frame
 	// redesign: flush pending microtasks before asserting on call counts.
