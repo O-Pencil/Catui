@@ -1,5 +1,5 @@
 /**
- * [WHO]: SettingsManager, profile-only file rules and model roles, two-tier settings and agent loop defaults
+ * [WHO]: SettingsManager, queued writes, profile-only file rules and model roles, two-tier settings and agent loop defaults
  * [FROM]: Depends on ai, node:fs, proper-lockfile, config.ts
  * [TO]: Consumed by index.ts, main.ts, core/runtime/sdk.ts, cli/config-selector.ts, extensions/builtin/team/index.ts, modes/interactive/components/model-selector.ts, modes/interactive/components/config-selector.ts, and test files
  * [HERE]: core/platform/config/settings-manager.ts - user preferences aggregation
@@ -8,7 +8,7 @@ import type { Transport } from "@catui/ai/types";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
-import { APP_NAME, CONFIG_DIR_NAME, getAgentDir } from "../../../config.js";
+import { APP_NAME, CONFIG_DIR_NAME } from "../../../config.js";
 import { defaultAgentDirContext, type AgentDirContext } from "../../agent-dir/agent-dir-context.js";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 
@@ -642,18 +642,6 @@ export class SettingsManager {
 			});
 	}
 
-	private enqueueWriteAsync(scope: SettingsScope, task: () => Promise<void>): Promise<void> {
-		this.writeQueue = this.writeQueue
-			.then(async () => {
-				await task();
-				this.clearModifiedScope(scope);
-			})
-			.catch((error) => {
-				this.recordError(scope, error);
-			});
-		return this.writeQueue;
-	}
-
 	private cloneModifiedNestedFields(source: Map<keyof Settings, Set<string>>): Map<keyof Settings, Set<string>> {
 		const snapshot = new Map<keyof Settings, Set<string>>();
 		for (const [key, value] of source.entries()) {
@@ -669,37 +657,6 @@ export class SettingsManager {
 		modifiedNestedFields: Map<keyof Settings, Set<string>>,
 	): void {
 		this.storage.withLock(scope, (current) => {
-			const currentFileSettings = current
-				? SettingsManager.migrateSettings(JSON.parse(current) as Record<string, unknown>)
-				: {};
-			const mergedSettings: Settings = { ...currentFileSettings };
-			for (const field of modifiedFields) {
-				const value = snapshotSettings[field];
-				if (modifiedNestedFields.has(field) && typeof value === "object" && value !== null) {
-					const nestedModified = modifiedNestedFields.get(field)!;
-					const baseNested = (currentFileSettings[field] as Record<string, unknown>) ?? {};
-					const inMemoryNested = value as Record<string, unknown>;
-					const mergedNested = { ...baseNested };
-					for (const nestedKey of nestedModified) {
-						mergedNested[nestedKey] = inMemoryNested[nestedKey];
-					}
-					(mergedSettings as Record<string, unknown>)[field] = mergedNested;
-				} else {
-					(mergedSettings as Record<string, unknown>)[field] = value;
-				}
-			}
-
-			return JSON.stringify(mergedSettings, null, 2);
-		});
-	}
-
-	private async persistScopedSettingsAsync(
-		scope: SettingsScope,
-		snapshotSettings: Settings,
-		modifiedFields: Set<keyof Settings>,
-		modifiedNestedFields: Map<keyof Settings, Set<string>>,
-	): Promise<void> {
-		await this.storage.withLockAsync(scope, async (current) => {
 			const currentFileSettings = current
 				? SettingsManager.migrateSettings(JSON.parse(current) as Record<string, unknown>)
 				: {};
@@ -740,22 +697,6 @@ export class SettingsManager {
 		});
 	}
 
-	private async saveAsync(): Promise<void> {
-		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
-
-		if (this.globalSettingsLoadError) {
-			return;
-		}
-
-		const snapshotGlobalSettings = structuredClone(this.globalSettings);
-		const modifiedFields = new Set(this.modifiedFields);
-		const modifiedNestedFields = this.cloneModifiedNestedFields(this.modifiedNestedFields);
-
-		await this.enqueueWriteAsync("global", async () => {
-			await this.persistScopedSettingsAsync("global", snapshotGlobalSettings, modifiedFields, modifiedNestedFields);
-		});
-	}
-
 	private saveProjectSettings(settings: Settings): void {
 		this.projectSettings = structuredClone(settings);
 		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
@@ -769,22 +710,6 @@ export class SettingsManager {
 		const modifiedNestedFields = this.cloneModifiedNestedFields(this.modifiedProjectNestedFields);
 		this.enqueueWrite("project", () => {
 			this.persistScopedSettings("project", snapshotProjectSettings, modifiedFields, modifiedNestedFields);
-		});
-	}
-
-	private async saveProjectSettingsAsync(settings: Settings): Promise<void> {
-		this.projectSettings = structuredClone(settings);
-		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
-
-		if (this.projectSettingsLoadError) {
-			return;
-		}
-
-		const snapshotProjectSettings = structuredClone(this.projectSettings);
-		const modifiedFields = new Set(this.modifiedProjectFields);
-		const modifiedNestedFields = this.cloneModifiedNestedFields(this.modifiedProjectNestedFields);
-		await this.enqueueWriteAsync("project", async () => {
-			await this.persistScopedSettingsAsync("project", snapshotProjectSettings, modifiedFields, modifiedNestedFields);
 		});
 	}
 

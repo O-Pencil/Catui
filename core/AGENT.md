@@ -144,7 +144,7 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 ### Configuration (`core/platform/config/`)
 
-`settings-manager.ts`: Two-tier settings (global + project-local), merge logic, agent loop defaults, agent-only model routes and explicit file rules
+`settings-manager.ts`: Two-tier settings (global + project-local), queued scoped writes and flush, merge logic, agent loop defaults, agent-only model routes and explicit file rules
 
 `resource-loader.ts`: Discovers and loads extensions, skills, prompts, themes or restricted text instructions without package resolution. Tracks loaded and shadowed instruction sources
 
@@ -172,7 +172,7 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 `timings.ts`: Startup/runtime checkpoint timing helper for profiling initialization phases
 
-`utils/`: Logging, shell, sleep, and external tool helpers
+`utils/`: Logging, shell, sleep, visible directory entries, and external tool helpers
 
 ### Internal Libraries (`core/lib/`)
 
@@ -189,11 +189,11 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 `theme-contract.ts`: Theme/ThemeColor/ThemeBg/ColorMode structural contract (U2 seam); modes Theme class implements it so core never imports the modes UI layer for the type
 `messages.ts`: Message handling and formatting
 
-`skills.ts`: Skill definitions and registry
+`skills.ts`: Skill definitions and registry, uses the common visible-entry iterator for local discovery
 
 `slash-commands.ts`: Built-in slash command implementations. NanoMem registers its policy-specific memory command dynamically.
 
-`package-manager.ts`: Package source installation, update, removal, and resource discovery for npm/git/local packages
+`package-manager.ts`: Package installation, update, removal and resource discovery for npm/git/local packages, with shared directory filtering and resource-specific recursion
 
 `soul-options-contract.ts`: Shared Soul enablement option contract used by runtime SDK and Soul integration without importing runtime implementation
 

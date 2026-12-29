@@ -1,6 +1,6 @@
 /**
  * [WHO]: Provides runCase() — captures print output and verifies requested file reads against fixture data
- * [FROM]: Depends on core/runtime/sdk (createAgentSession), modes/print-mode (runPrintMode), @catui/ai (getModel, Model/Api types), fetch-cassette, normalize
+ * [FROM]: Depends on core/runtime/sdk, modes/print-mode, @catui/ai model registry, fetch-cassette and normalize
  * [TO]: Consumed by tests/characterization/characterization.test.ts
  * [HERE]: tests/characterization/harness/run-case.ts — single-case characterization runner
  *
@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@catui/ai/models";
+import { getModels, getProviders } from "@catui/ai/models";
 import type { Api, Model } from "@catui/ai/types";
 import { createAgentSession, createCodingTools } from "../../../core/runtime/sdk.js";
 import { SessionManager } from "../../../core/session/session-manager.js";
@@ -47,7 +47,7 @@ export interface CharacterizationCase {
 
 /**
  * Resolve the model for a case. Built-in models come from the static registry
- * (getModel). When the case supplies a `baseUrl`, synthesize a Model so the
+ * (getModels). When the case supplies a `baseUrl`, synthesize a Model so the
  * harness works with any OpenAI-compatible endpoint not in the registry.
  */
 function buildModel(spec: CharacterizationCase): Model<Api> {
@@ -66,7 +66,10 @@ function buildModel(spec: CharacterizationCase): Model<Api> {
       maxTokens: 65536,
     } as Model<Api>;
   }
-  return getModel(spec.provider, spec.model);
+  const provider = getProviders().find(name => name === spec.provider);
+  const model = provider && getModels(provider).find(item => item.id === spec.model);
+  assert.ok(model, "Unknown fixture model " + spec.provider + "/" + spec.model);
+  return model;
 }
 
 const ENV_KEY_BY_PROVIDER: Record<string, string> = {

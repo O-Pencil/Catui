@@ -1,6 +1,6 @@
 # modes/ — Run Modes Module
 
-> P2 | Parent: ../AGENT.md
+> P2 | Parent: ../AGENTS.md
 
 ---
 
@@ -42,7 +42,7 @@ Primary TUI mode for terminal-based interaction. Provider setup distinguishes fa
 interactive/
 ├── interactive-mode.ts    # Main TUI controller
 ├── agent-loop-status.ts   # /status loop outcome formatting
-├── components/            # UI widgets (41 files)
+├── components/            # UI widgets listed in interactive/AGENT.md
 │   ├── index.ts           # Component barrel exports
 │   ├── custom-editor.ts   # Custom input editor with keybindings
 │   ├── assistant-message.ts # AI response display
@@ -52,37 +52,33 @@ interactive/
 │   ├── diff.ts            # Diff visualization
 │   ├── session-selector.ts # Session picker
 │   ├── model-selector.ts   # Model picker
-│   ├── settings-selector.ts # Settings UI
+│   ├── settings-selector.ts # Settings, theme preview, thinking level and images
 │   ├── extension-selector.ts # Extension manager
 │   ├── provider-selector.ts  # Provider picker
 │   ├── config-selector.ts   # Config picker
-│   ├── theme-selector.ts    # Theme switcher
-│   ├── thinking-selector.ts  # Reasoning level
 │   ├── footer.ts              # Status bar
 │   ├── countdown-timer.ts    # Loop timer display
 │   ├── extension-input.ts    # Extension prompts
 │   ├── extension-editor.ts   # Extension config editor
 │   ├── custom-message.ts     # Custom message renderer
-│   ├── apikey-input.ts       # API key dialog
 │   ├── login-dialog.ts       # Login UI
 │   ├── oauth-selector.ts     # OAuth picker
 │   ├── scoped-models-selector.ts # Scoped models
 │   ├── session-selector-search.ts # Fuzzy session search
 │   ├── session-history-search.ts # On-demand transcript search and branch fork
 │   ├── tree-selector.ts      # Session tree view
-│   ├── memory-stats.ts       # NanoMem statistics
 │   ├── skill-invocation-message.ts # Skill output
+│   ├── summary-message.ts # Shared transcript summary rendering
 │   ├── branch-summary-message.ts # Branch display
 │   ├── compaction-summary-message.ts # Compaction display
 │   ├── keybinding-hints.ts   # Keyboard hints
 │   ├── attachments-bar.ts    # File attachments
-│   ├── show-images-selector.ts # Image toggle
 │   ├── dynamic-border.ts     # Animated borders
 │   ├── bordered-loader.ts    # Loading animation
 │   ├── catui-loader.ts      # Brand animation
 │   ├── visual-truncate.ts    # Smart truncation
-│   ├── armin.ts              # Argon2 + Minio utilities
-│   ├── daxnuts.ts            # Data exchange nuts
+│   ├── armin.ts              # XBM animation
+│   ├── daxnuts.ts            # Easter egg animation
 │   └── user-message-selector.ts # User message picker
 └── theme/                   # Theme definitions
     ├── theme.ts             # Theme loader

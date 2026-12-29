@@ -433,14 +433,12 @@ test("debug sanitization redacts nested credentials before LLM analysis", () => 
 		},
 		git: { data: null, error: "skip" },
 		agent: { data: null, error: "skip" },
-	} as never) as {
-		model: { data: { apiKey: string } };
-		config: { data: { nested: { accessToken: string; harmless: string } } };
-	};
+	} as never);
 
+	assert.ok(sanitized.model.data && "apiKey" in sanitized.model.data);
+	assert.ok(sanitized.config.data && "nested" in sanitized.config.data);
 	assert.equal(sanitized.model.data.apiKey, "***REDACTED***");
-	assert.equal(sanitized.config.data.nested.accessToken, "***REDACTED***");
-	assert.equal(sanitized.config.data.nested.harmless, "visible");
+	assert.deepEqual(sanitized.config.data.nested, { accessToken: "***REDACTED***", harmless: "visible" });
 });
 
 test("discipline discovers bundled skills and injects bootstrap prompt when assets exist", async () => {
@@ -592,7 +590,7 @@ test("idle-think starts interval only when enabled and clears it on shutdown", a
 	const intervals: Array<{ id: ReturnType<typeof setInterval>; delay?: number }> = [];
 	const cleared: Array<ReturnType<typeof setInterval>> = [];
 	try {
-		globalThis.setInterval = ((handler: TimerHandler, delay?: number) => {
+		globalThis.setInterval = ((handler: Parameters<typeof setInterval>[0], delay?: number) => {
 			const id = { handler, delay } as unknown as ReturnType<typeof setInterval>;
 			intervals.push({ id, delay });
 			return id;

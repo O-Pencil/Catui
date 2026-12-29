@@ -1,8 +1,8 @@
 /**
  * Utilities for formatting keybinding hints in the UI.
  * [WHO]: editorKey, appKey, keyHint, appKeyHint, rawKeyHint
- * [FROM]: @catui/tui
- * [TO]: Consumed by modes/interactive/components/bash-execution.ts, modes/interactive/components/bordered-loader.ts, modes/interactive/components/branch-summary-message.ts, modes/interactive/components/compaction-summary-message.ts, modes/interactive/components/config-selector.ts
+ * [FROM]: @catui/tui, application keybindings and the interactive theme
+ * [TO]: Consumed by summary-message.ts, skill-invocation-message.ts, command hints, loaders and selectors
  * [HERE]: modes/interactive/components/keybinding-hints.ts - owned by modes/interactive/AGENT.md
  */
 

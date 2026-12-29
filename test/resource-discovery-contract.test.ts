@@ -36,7 +36,7 @@ function createApiHarness(agentDir: string) {
 	return { api, handlers };
 }
 
-async function discoverSkillPaths(extension: (api: ExtensionAPI) => Promise<void>, agentDir: string): Promise<string[]> {
+async function discoverSkillPaths(extension: (api: ExtensionAPI) => void | Promise<void>, agentDir: string): Promise<string[]> {
 	const { api, handlers } = createApiHarness(agentDir);
 	await extension(api);
 	const discover = handlers.get("resources_discover")?.[0];

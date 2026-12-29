@@ -2,7 +2,7 @@
  * Shared utilities for Google Generative AI and Google Cloud Code Assist providers.
  * [WHO]: isThinkingPart, retainThoughtSignature, requiresToolCallId, convertMessages, convertTools, mapToolChoice, mapStopReason, mapStopReasonString
  * [FROM]: @google/genai
- * [TO]: Consumed by core/lib/ai/src/providers/google-gemini-cli.ts, core/lib/ai/src/providers/google-vertex.ts, core/lib/ai/src/providers/google.ts
+ * [TO]: Consumed by google-gemini-cli.ts and google-sdk.ts
  * [HERE]: core/lib/ai/src/providers/google-shared.ts - owned by core/lib/ai/AGENT.md
  */
 

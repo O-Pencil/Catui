@@ -27,8 +27,9 @@ providers/anthropic.ts: AnthropicOptions, streamAnthropic, streamSimpleAnthropic
 providers/openai-codex-responses.ts: streamOpenAICodexResponses, streamSimpleOpenAICodexResponses, OpenAI Codex (ChatGPT OAuth) provider
 providers/google-gemini-cli.ts: GoogleGeminiCliOptions, streamGoogleGeminiCli, streamSimpleGoogleGeminiCli, Google Gemini CLI/Cloud Code Assist
 providers/transform-messages.ts: transformMessages, message normalization for cross-provider compatibility, ID sanitization, empty assistant pruning, orphan/duplicate/interrupted tool-result filtering
-providers/google-vertex.ts: GoogleVertexOptions, streamGoogleVertex, streamSimpleGoogleVertex, Google Vertex AI provider
-providers/google.ts: GoogleOptions, streamGoogle, streamSimpleGoogle, Google Gemini API provider
+providers/google-vertex.ts: GoogleVertexOptions, streamGoogleVertex, streamSimpleGoogleVertex, Vertex cloud settings and client
+providers/google.ts: GoogleOptions, streamGoogle, streamSimpleGoogle, Gemini API credentials and client
+providers/google-sdk.ts: streamGoogleSdk, buildGoogleOptions, shared Google and Vertex SDK requests, stream events and thinking budgets
 providers/google-shared.ts: isThinkingPart, retainThoughtSignature, convertMessages, convertTools, shared Google utilities
 providers/register-builtins.ts: registerBuiltInApiProviders, resetApiProviders, built-in provider lazy-loader registration
 providers/openai-responses-shared.ts: convertResponsesMessages, convertResponsesTools, shared OpenAI Responses utilities

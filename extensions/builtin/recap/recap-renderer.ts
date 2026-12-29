@@ -1,11 +1,12 @@
 /**
  * [WHO]: createRecapRenderer() — MessageRenderer for RECAP_MESSAGE_TYPE custom messages
- * [FROM]: Depends on @catui/tui (Container, Spacer, Text), ./recap-types
+ * [FROM]: Depends on @catui/tui, core/extensions-host/types, ./recap-extractor and ./recap-types
  * [TO]: Consumed by extensions/builtin/recap/index.ts via api.registerMessageRenderer
  * [HERE]: extensions/builtin/recap/recap-renderer.ts - low-weight italic+dim ※ recap with inline token/cost accounting badge
  */
 import { Container, Spacer, Text, type Component } from "@catui/tui";
 import type { MessageRenderer } from "../../../core/extensions-host/types.js";
+import { extractText } from "./recap-extractor.js";
 import type { RecapEntry } from "./recap-types.js";
 
 const REFERENCE_MARK = "※"; // U+203B — monospace-friendly meta-message glyph
@@ -17,17 +18,6 @@ function formatHeader(entry: RecapEntry): string {
 	const { input, output, cost } = entry.usage;
 	const totalCost = cost.total.toFixed(4);
 	return `${REFERENCE_MARK} recap · ${input} in / ${output} out · ~$${totalCost}`;
-}
-
-function extractContentText(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.filter((part): part is { type: "text"; text: string } =>
-			typeof part === "object" && part !== null && (part as { type?: unknown }).type === "text",
-		)
-		.map((part) => part.text)
-		.join("\n");
 }
 
 /**
@@ -49,7 +39,7 @@ function extractContentText(content: unknown): string {
 export function createRecapRenderer(): MessageRenderer<RecapEntry> {
 	return (message, _options, theme): Component => {
 		const entry = (message.details ?? { source: "smart", trigger: "manual", triggeredAt: Date.now() }) as RecapEntry;
-		const body = extractContentText(message.content);
+		const body = extractText(message.content);
 
 		const container = new Container();
 		container.addChild(new Spacer(1));

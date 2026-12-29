@@ -102,14 +102,14 @@ The complete file-level member list for defaults lives in `extensions/builtin/AG
 
 **P3 Contract:**
 `index.ts`: - [WHO]: Extension with /teach command, teach tool, teach renderer
-    - [FROM]: core/extensions-host/types, teach-runtime.ts, teach-format.ts, teach-i18n.ts
+    - [FROM]: core/extensions-host/types, @catui/tui, @sinclair/typebox, teach-runtime.ts, teach-format.ts
     - [HERE]: teach extension entry
 
 `teach-runtime.ts`: TeachRuntime - core teaching state machine, mission discovery, learning style selection, progressive teaching, progress tracking
 
 `teach-prompts.ts`: Prompt templates for each teaching level (hook, L1, L2, L3, bridge, takeaways)
 
-`teach-format.ts`: Output formatting utilities for teach results
+`teach-format.ts`: formatTeachResult for the command and tool. Lesson prompts own source citations.
 
 `teach-types.ts`: TypeScript type definitions for teach extension
 
@@ -213,15 +213,14 @@ The complete file-level member list for defaults lives in `extensions/builtin/AG
 #### security-audit/ — Security Vulnerability Detection
 
 **P3 Contract:**
-`index.ts`: - [WHO]: Extension interface
-    - [FROM]: core/extensions-host/types
+`index.ts`: - [WHO]: Registers the tool_call audit and permission checks
+    - [FROM]: core/extensions-host/types, engine/detector.ts, engine/logger.ts, interface.ts
     - [HERE]: security extension entry
 
 `interface.ts`: Security audit interface definitions
 
 `engine/`: Detection engine components
 `engine/detector.ts`: Vulnerability detection logic, including trusted skill-directory install safeguards
-`engine/interceptor.ts`: Request/response interception
 `engine/logger.ts`: Security event logging
 
 `README.md`: Security audit documentation

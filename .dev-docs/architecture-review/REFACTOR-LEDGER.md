@@ -42,6 +42,10 @@ Subsequent development is on main.
 
 ## 1b. Outcome Conclusion (current framing)
 
+The [code reduction review](code-reduction-review/closure.md) tracks the separate
+P0 measurement and P1 cleanup against 372ea99, including the offline behavior
+checks and production line counts. The historical P0–P8 sign-off below is unchanged.
+
 Runtime reliability follow-up (2026-10-06): synchronous session commit/error
 propagation, ordered lifecycle notification, compositional tool-call inputs, and
 restart-safe npm availability reconciliation are implemented and locally

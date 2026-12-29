@@ -269,6 +269,7 @@ test("ExitPlanMode requires approval and restores previous mode", async () => {
 
 		assert.equal(sessionState.state.mode, "acceptEdits");
 		assert.equal(sessionState.state.needsPlanModeExitAttachment, true);
+		assert.equal(result.content[0].type, "text");
 		assert.match(result.content[0].text, /Approved Plan/);
 		assert.deepEqual(cleared, [["plan-mode", undefined]]);
 		assert.ok(appended.length > 0);

@@ -62,13 +62,13 @@ next-step/index.ts: Default-on Codex-style "suggest next steps" rule injected in
 presence/index.ts: AI-driven opening + idle presence lines, git/cwd snapshot, systemPrompt injection of recent presence lines, timers/debounce/idle in-flight lock, settings.presence.enabled guard, PRESENCE_MESSAGE_TYPE renderer
 presence/presence-memory.ts: Presence memory boundary - NanoMem directory/project discovery, memory-derived locale detection, randomized preference/lesson highlight selection for greeting prompts
 plan/index.ts: Plan Mode extension entry, /plan /plan:validate /plan:approve commands, EnterPlanMode/ExitPlanMode tools, permission gating, TUI status/widget, workflow prompt injection
-plan/types.ts: Plan mode types, persisted state payload, attachment variants, permission result model
-plan/plan-file-manager.ts: Plan file path management, slug generation, settings-aware plans directory, plan state hydration/serialization, resume/fork copy helpers
+plan/types.ts: Plan mode state and persisted payload, configuration, permissions and teammate approval contracts
+plan/plan-file-manager.ts: Plan paths, slug generation, settings-aware plans directory, session state hydration/serialization and atomic writes
+plan/clear-context-state.ts: One-shot approved plan handoff from ExitPlanMode to the next turn
 plan/plan-permissions.ts: Plan mode tool permission gating, exact plan-file write checks, read-only bash allowlist, agent/tool blocking policy
 plan/plan-workflow-prompt.ts: Plan mode full/sparse workflow prompt, reentry prompt, exit prompt, EnterPlanMode/ExitPlanMode tool result text
 plan/enter-plan-mode-tool.ts: EnterPlanMode tool for model-initiated plan mode entry and UI state activation
 plan/exit-plan-mode-tool.ts: ExitPlanMode tool for user-approved plan mode exit, validation, teammate approval, UI cleanup
-plan/plan-agents.ts: Explore/Plan subagent prompt helpers and read-only tool list for plan mode
 plan/plan-validation.ts: Plan structure validation for Context, Approach, Files/Changes, and Verification sections
 plan/teammate-approval.ts: Teammate plan approval mailbox integration and approval/waiting message formatting
 subagent/index.ts: /subagent run, stop, status, report, merge and per-file apply commands, task owner actions and local /changes, /diff, /checkpoint, /undo, /review
@@ -79,9 +79,9 @@ subagent/pending-work.ts: PendingWork scopes private Git preview evidence to one
 subagent/subagent-types.ts: SubAgentPhase, SubAgentWorkerInfo, SubAgentRunState and SubAgentRunReport track pending, applied and detached workspaces
 interview/index.ts: Requirement clarification extension entry, /interview and /grill-me commands, interview tool registration, custom message renderers, lightweight before_agent_start hook
 interview/interview-runtime.ts: Interview probe/runtime boundary - synchronous prompt heuristics, workspace context collection, LLM probe coercion, UI follow-up loop, refined intent injection text
+recap/AGENT.md: Free and Smart recap, shared text extraction and message rendering
 security-audit/interface.ts: Security audit interface, SecurityCheckResult/AuditEvent/SecurityEngine
-security-audit/index.ts: Security extension entry, audit logging and dangerous pattern detection
-security-audit/engine/interceptor.ts: Request/response interception, InterceptorResult confirmation flow
+security-audit/index.ts: Security extension entry, tool_call checks, audit logging and blocking decisions
 security-audit/engine/logger.ts: Security event logging, JSON file audit trail
 security-audit/engine/detector.ts: Vulnerability detection, pattern matching for dangerous commands
 grub/index.ts: Grub extension entry, /grub and task controls, owned tool result capture, local manual confirmation and rendering

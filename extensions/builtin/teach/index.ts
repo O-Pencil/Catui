@@ -1,6 +1,6 @@
 /**
  * [WHO]: teachExtension - registers /teach command, teaching state machine, and renderer
- * [FROM]: Depends on core/extensions-host/types, teach-runtime.ts, teach-format.ts, teach-i18n.ts
+ * [FROM]: Depends on @catui/tui, @sinclair/typebox, core/extensions-host/types, teach-runtime.ts and teach-format.ts
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/teach/index.ts - guided knowledge teaching extension
  */
@@ -13,14 +13,12 @@ import type {
 	ExtensionContext,
 	RegisteredCommand,
 } from "../../../core/extensions-host/types.js";
-import { formatTeachResult, formatSources } from "./teach-format.js";
-import { detectTeachLocale, type TeachLocale } from "./teach-i18n.js";
+import { formatTeachResult } from "./teach-format.js";
 import { TeachRuntime } from "./teach-runtime.js";
 
 const TEACH_CUSTOM_TYPE = "teach";
 const TEACH_VERSION = "1.0.0";
 
-let currentLocale: TeachLocale = "en";
 const runtimeByContext = new WeakMap<ExtensionCommandContext, TeachRuntime>();
 
 const teachToolSchema = Type.Object({
@@ -45,9 +43,6 @@ function getRuntime(ctx: ExtensionCommandContext): TeachRuntime {
 }
 
 export default async function teachExtension(api: ExtensionAPI): Promise<void> {
-	// Detect locale from settings
-	currentLocale = detectTeachLocale();
-
 	// Register /teach command
 	api.registerCommand("teach", {
 		description: "Learn something new with guided, source-verified teaching",

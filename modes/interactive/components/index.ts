@@ -1,14 +1,12 @@
 /**
- * [WHO]: UI component barrel exports
- * [FROM]: Depends on all component files
- * [TO]: Consumed by modes/interactive/interactive-mode.ts, cli/session-picker.ts, cli/config-selector.ts
+ * [WHO]: Internal re-exports of interactive components and display helpers
+ * [FROM]: Local message renderers, selectors, editor and status components
+ * [TO]: Internal component consumers using the aggregate entry point
  * [HERE]: modes/interactive/components/index.ts - component barrel
  */
-// UI Components for extensions
 export { ArminComponent } from "./armin.js";
 export { AttachmentsBarComponent } from "./attachments-bar.js";
 export { AssistantMessageComponent } from "./assistant-message.js";
-export { promptForApiKey } from "./apikey-input.js";
 export { BashExecutionComponent } from "./bash-execution.js";
 export { BorderedLoader } from "./bordered-loader.js";
 export { BuddyPetComponent, ALL_SPRITES, type BuddyState, type SpriteData } from "./buddy/pet-sprites.js";
@@ -47,10 +45,7 @@ export {
   type SettingsConfig,
   SettingsSelectorComponent,
 } from "./settings-selector.js";
-export { ShowImagesSelectorComponent } from "./show-images-selector.js";
 export { SkillInvocationMessageComponent } from "./skill-invocation-message.js";
-export { ThemeSelectorComponent } from "./theme-selector.js";
-export { ThinkingSelectorComponent } from "./thinking-selector.js";
 export {
   ToolExecutionComponent,
   type ToolExecutionOptions,

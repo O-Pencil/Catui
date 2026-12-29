@@ -1,6 +1,6 @@
 /**
  * [WHO]: DefaultPackageManager class, package installation and management
- * [FROM]: Depends on child_process, node:crypto, node:fs, node:os, node:path, ignore, minimatch, config, utils/git, settings-manager
+ * [FROM]: Depends on child_process, node:crypto, node:fs, node:os, node:path, visible-entries, ignore, minimatch, config, utils/git, settings-manager
  * [TO]: Consumed by modes/interactive/components/config-selector.ts, cli/config-selector.ts
  * [HERE]: core/package-manager.ts - npm package manager integration
  */
@@ -8,14 +8,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import ignore from "ignore";
+import { visibleEntries } from "./platform/utils/visible-entries.js";
 import { minimatch } from "minimatch";
 import { CONFIG_DIR_NAME } from "../config.js";
 import { type GitSource, parseGitUrl } from "../utils/git.js";
 import type { PackageSource, SettingsManager } from "./platform/config/settings-manager.js";
-
-const NETWORK_TIMEOUT_MS = 10000;
 
 function isOfflineModeEnabled(): boolean {
 	const value = process.env.CATUI_OFFLINE ?? process.env.NANOPENCIL_OFFLINE;
@@ -123,57 +122,6 @@ const FILE_PATTERNS: Record<ResourceType, RegExp> = {
 	themes: /\.json$/,
 };
 
-const IGNORE_FILE_NAMES = [".gitignore", ".ignore", ".fdignore"];
-
-type IgnoreMatcher = ReturnType<typeof ignore>;
-
-function toPosixPath(p: string): string {
-	return p.split(sep).join("/");
-}
-
-function prefixIgnorePattern(line: string, prefix: string): string | null {
-	const trimmed = line.trim();
-	if (!trimmed) return null;
-	if (trimmed.startsWith("#") && !trimmed.startsWith("\\#")) return null;
-
-	let pattern = line;
-	let negated = false;
-
-	if (pattern.startsWith("!")) {
-		negated = true;
-		pattern = pattern.slice(1);
-	} else if (pattern.startsWith("\\!")) {
-		pattern = pattern.slice(1);
-	}
-
-	if (pattern.startsWith("/")) {
-		pattern = pattern.slice(1);
-	}
-
-	const prefixed = prefix ? `${prefix}${pattern}` : pattern;
-	return negated ? `!${prefixed}` : prefixed;
-}
-
-function addIgnoreRules(ig: IgnoreMatcher, dir: string, rootDir: string): void {
-	const relativeDir = relative(rootDir, dir);
-	const prefix = relativeDir ? `${toPosixPath(relativeDir)}/` : "";
-
-	for (const filename of IGNORE_FILE_NAMES) {
-		const ignorePath = join(dir, filename);
-		if (!existsSync(ignorePath)) continue;
-		try {
-			const content = readFileSync(ignorePath, "utf-8");
-			const patterns = content
-				.split(/\r?\n/)
-				.map((line) => prefixIgnorePattern(line, prefix))
-				.filter((line): line is string => Boolean(line));
-			if (patterns.length > 0) {
-				ig.add(patterns);
-			}
-		} catch (e) { console.warn("Warning: Failed to read ignore file:", e instanceof Error ? e.message : e); }
-	}
-}
-
 function isPattern(s: string): boolean {
 	return s.startsWith("!") || s.startsWith("+") || s.startsWith("-") || s.includes("*") || s.includes("?");
 }
@@ -189,115 +137,6 @@ function splitPatterns(entries: string[]): { plain: string[]; patterns: string[]
 		}
 	}
 	return { plain, patterns };
-}
-
-function collectFiles(
-	dir: string,
-	filePattern: RegExp,
-	skipNodeModules = true,
-	ignoreMatcher?: IgnoreMatcher,
-	rootDir?: string,
-): string[] {
-	const files: string[] = [];
-	if (!existsSync(dir)) return files;
-
-	const root = rootDir ?? dir;
-	const ig = ignoreMatcher ?? ignore();
-	addIgnoreRules(ig, dir, root);
-
-	try {
-		const entries = readdirSync(dir, { withFileTypes: true });
-		for (const entry of entries) {
-			if (entry.name.startsWith(".")) continue;
-			if (skipNodeModules && entry.name === "node_modules") continue;
-
-			const fullPath = join(dir, entry.name);
-			let isDir = entry.isDirectory();
-			let isFile = entry.isFile();
-
-			if (entry.isSymbolicLink()) {
-				try {
-					const stats = statSync(fullPath);
-					isDir = stats.isDirectory();
-					isFile = stats.isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(root, fullPath));
-			const ignorePath = isDir ? `${relPath}/` : relPath;
-			if (ig.ignores(ignorePath)) continue;
-
-			if (isDir) {
-				files.push(...collectFiles(fullPath, filePattern, skipNodeModules, ig, root));
-			} else if (isFile && filePattern.test(entry.name)) {
-				files.push(fullPath);
-			}
-		}
-	} catch (err) {
-		console.error("[package-manager] collectFiles failed:", err);
-	}
-
-	return files;
-}
-
-function collectSkillEntries(
-	dir: string,
-	includeRootFiles = true,
-	ignoreMatcher?: IgnoreMatcher,
-	rootDir?: string,
-): string[] {
-	const entries: string[] = [];
-	if (!existsSync(dir)) return entries;
-
-	const root = rootDir ?? dir;
-	const ig = ignoreMatcher ?? ignore();
-	addIgnoreRules(ig, dir, root);
-
-	try {
-		const dirEntries = readdirSync(dir, { withFileTypes: true });
-		for (const entry of dirEntries) {
-			if (entry.name.startsWith(".")) continue;
-			if (entry.name === "node_modules") continue;
-
-			const fullPath = join(dir, entry.name);
-			let isDir = entry.isDirectory();
-			let isFile = entry.isFile();
-
-			if (entry.isSymbolicLink()) {
-				try {
-					const stats = statSync(fullPath);
-					isDir = stats.isDirectory();
-					isFile = stats.isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(root, fullPath));
-			const ignorePath = isDir ? `${relPath}/` : relPath;
-			if (ig.ignores(ignorePath)) continue;
-
-			if (isDir) {
-				entries.push(...collectSkillEntries(fullPath, false, ig, root));
-			} else if (isFile) {
-				const isRootMd = includeRootFiles && entry.name.endsWith(".md");
-				const isSkillMd = !includeRootFiles && entry.name === "SKILL.md";
-				if (isRootMd || isSkillMd) {
-					entries.push(fullPath);
-				}
-			}
-		}
-	} catch (err) {
-		console.error("[package-manager] collectSkillEntries failed:", err);
-	}
-
-	return entries;
-}
-
-function collectAutoSkillEntries(dir: string, includeRootFiles = true): string[] {
-	return collectSkillEntries(dir, includeRootFiles);
 }
 
 function findGitRepoRoot(startDir: string): string | null {
@@ -335,77 +174,16 @@ function collectAncestorAgentsSkillDirs(startDir: string): string[] {
 	return skillDirs;
 }
 
-function collectAutoPromptEntries(dir: string): string[] {
+function collectTopLevelFiles(dir: string, kind: "prompts" | "themes"): string[] {
 	const entries: string[] = [];
-	if (!existsSync(dir)) return entries;
-
-	const ig = ignore();
-	addIgnoreRules(ig, dir, dir);
-
 	try {
-		const dirEntries = readdirSync(dir, { withFileTypes: true });
-		for (const entry of dirEntries) {
-			if (entry.name.startsWith(".")) continue;
-			if (entry.name === "node_modules") continue;
-
-			const fullPath = join(dir, entry.name);
-			let isFile = entry.isFile();
-			if (entry.isSymbolicLink()) {
-				try {
-					isFile = statSync(fullPath).isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(dir, fullPath));
-			if (ig.ignores(relPath)) continue;
-
-			if (isFile && entry.name.endsWith(".md")) {
-				entries.push(fullPath);
-			}
+		for (const { name, fullPath, isDirectory } of visibleEntries(dir)) {
+			if (!isDirectory && FILE_PATTERNS[kind].test(name)) entries.push(fullPath);
 		}
 	} catch (err) {
-		console.error("[package-manager] collectAutoPromptEntries failed:", err);
+		const label = kind === "prompts" ? "collectAutoPromptEntries" : "collectAutoThemeEntries";
+		console.error(`[package-manager] ${label} failed:`, err);
 	}
-
-	return entries;
-}
-
-function collectAutoThemeEntries(dir: string): string[] {
-	const entries: string[] = [];
-	if (!existsSync(dir)) return entries;
-
-	const ig = ignore();
-	addIgnoreRules(ig, dir, dir);
-
-	try {
-		const dirEntries = readdirSync(dir, { withFileTypes: true });
-		for (const entry of dirEntries) {
-			if (entry.name.startsWith(".")) continue;
-			if (entry.name === "node_modules") continue;
-
-			const fullPath = join(dir, entry.name);
-			let isFile = entry.isFile();
-			if (entry.isSymbolicLink()) {
-				try {
-					isFile = statSync(fullPath).isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(dir, fullPath));
-			if (ig.ignores(relPath)) continue;
-
-			if (isFile && entry.name.endsWith(".json")) {
-				entries.push(fullPath);
-			}
-		}
-	} catch (err) {
-		console.error("[package-manager] collectAutoThemeEntries failed:", err);
-	}
-
 	return entries;
 }
 
@@ -459,37 +237,11 @@ function collectAutoExtensionEntries(dir: string): string[] {
 		return rootEntries;
 	}
 
-	// Otherwise, discover extensions from directory contents
-	const ig = ignore();
-	addIgnoreRules(ig, dir, dir);
-
 	try {
-		const dirEntries = readdirSync(dir, { withFileTypes: true });
-		for (const entry of dirEntries) {
-			if (entry.name.startsWith(".")) continue;
-			if (entry.name === "node_modules") continue;
-
-			const fullPath = join(dir, entry.name);
-			let isDir = entry.isDirectory();
-			let isFile = entry.isFile();
-
-			if (entry.isSymbolicLink()) {
-				try {
-					const stats = statSync(fullPath);
-					isDir = stats.isDirectory();
-					isFile = stats.isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(dir, fullPath));
-			const ignorePath = isDir ? `${relPath}/` : relPath;
-			if (ig.ignores(ignorePath)) continue;
-
-			if (isFile && (entry.name.endsWith(".ts") || entry.name.endsWith(".js"))) {
+		for (const { name, fullPath, isDirectory } of visibleEntries(dir)) {
+			if (!isDirectory && FILE_PATTERNS.extensions.test(name)) {
 				entries.push(fullPath);
-			} else if (isDir) {
+			} else if (isDirectory) {
 				const resolvedEntries = resolveExtensionEntries(fullPath);
 				if (resolvedEntries) {
 					entries.push(...resolvedEntries);
@@ -507,14 +259,23 @@ function collectAutoExtensionEntries(dir: string): string[] {
  * Collect resource files from a directory based on resource type.
  * Extensions use smart discovery (index.ts in subdirs), others use recursive collection.
  */
-function collectResourceFiles(dir: string, resourceType: ResourceType): string[] {
-	if (resourceType === "skills") {
-		return collectSkillEntries(dir);
+function collectResourceFiles(dir: string, resourceType: ResourceType, root = dir, ig = ignore()): string[] {
+	if (resourceType === "extensions") return collectAutoExtensionEntries(dir);
+	const files: string[] = [];
+	const nestedSkill = resourceType === "skills" && dir !== root;
+	try {
+		for (const { name, fullPath, isDirectory } of visibleEntries(dir, root, ig)) {
+			if (isDirectory) {
+				files.push(...collectResourceFiles(fullPath, resourceType, root, ig));
+			} else if (nestedSkill ? name === "SKILL.md" : FILE_PATTERNS[resourceType].test(name)) {
+				files.push(fullPath);
+			}
+		}
+	} catch (err) {
+		const label = resourceType === "skills" ? "collectSkillEntries" : "collectFiles";
+		console.error(`[package-manager] ${label} failed:`, err);
 	}
-	if (resourceType === "extensions") {
-		return collectAutoExtensionEntries(dir);
-	}
-	return collectFiles(dir, FILE_PATTERNS[resourceType]);
+	return files;
 }
 
 function matchesAnyPattern(filePath: string, patterns: string[], baseDir: string): boolean {
@@ -1090,15 +851,6 @@ export class DefaultPackageManager implements PackageManager {
 		}
 	}
 
-	private async getLatestNpmVersion(packageName: string): Promise<string> {
-		const response = await fetch(`https://registry.npmjs.org/${packageName}/latest`, {
-			signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
-		});
-		if (!response.ok) throw new Error(`Failed to fetch npm registry: ${response.status}`);
-		const data = (await response.json()) as { version: string };
-		return data.version;
-	}
-
 	/**
 	 * Get a unique identity for a package, ignoring version/ref.
 	 * Used to detect when the same package is in both global and project settings.
@@ -1635,8 +1387,8 @@ export class DefaultPackageManager implements PackageManager {
 		addResources(
 			"skills",
 			[
-				...collectAutoSkillEntries(projectDirs.skills),
-				...projectAgentsSkillDirs.flatMap((dir) => collectAutoSkillEntries(dir)),
+				...collectResourceFiles(projectDirs.skills, "skills"),
+				...projectAgentsSkillDirs.flatMap((dir) => collectResourceFiles(dir, "skills")),
 			],
 			projectMetadata,
 			projectOverrides.skills,
@@ -1644,14 +1396,14 @@ export class DefaultPackageManager implements PackageManager {
 		);
 		addResources(
 			"prompts",
-			collectAutoPromptEntries(projectDirs.prompts),
+			collectTopLevelFiles(projectDirs.prompts, "prompts"),
 			projectMetadata,
 			projectOverrides.prompts,
 			projectBaseDir,
 		);
 		addResources(
 			"themes",
-			collectAutoThemeEntries(projectDirs.themes),
+			collectTopLevelFiles(projectDirs.themes, "themes"),
 			projectMetadata,
 			projectOverrides.themes,
 			projectBaseDir,
@@ -1666,21 +1418,21 @@ export class DefaultPackageManager implements PackageManager {
 		);
 		addResources(
 			"skills",
-			[...collectAutoSkillEntries(userDirs.skills), ...collectAutoSkillEntries(userAgentsSkillsDir)],
+			[...collectResourceFiles(userDirs.skills, "skills"), ...collectResourceFiles(userAgentsSkillsDir, "skills")],
 			userMetadata,
 			userOverrides.skills,
 			globalBaseDir,
 		);
 		addResources(
 			"prompts",
-			collectAutoPromptEntries(userDirs.prompts),
+			collectTopLevelFiles(userDirs.prompts, "prompts"),
 			userMetadata,
 			userOverrides.prompts,
 			globalBaseDir,
 		);
 		addResources(
 			"themes",
-			collectAutoThemeEntries(userDirs.themes),
+			collectTopLevelFiles(userDirs.themes, "themes"),
 			userMetadata,
 			userOverrides.themes,
 			globalBaseDir,

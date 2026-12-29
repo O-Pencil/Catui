@@ -27,9 +27,10 @@ function renderRecap(input: { content: unknown; details?: Partial<RecapEntry>; w
 			content: input.content as any,
 			details: input.details,
 		} as any,
-		{},
+		{ expanded: false },
 		theme,
 	);
+	assert.ok(component);
 	return component.render(input.width ?? 120).join("\n");
 }
 
@@ -40,13 +41,6 @@ function usage(overrides: Partial<Usage> = {}): Usage {
 		cacheRead: 0,
 		cacheWrite: 0,
 		totalTokens: 501,
-		cost: {
-			input: 0.0008,
-			output: 0.00125,
-			cacheRead: 0,
-			cacheWrite: 0,
-			total: 0.00205,
-		},
 		...overrides,
 		cost: {
 			input: 0.0008,

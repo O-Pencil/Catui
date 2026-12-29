@@ -1,11 +1,11 @@
 /**
- * [WHO]: PlanFileManager class, getPlansDirectory(), getPlanFilePath(), getPlan(), getPlanSlug()
- * [FROM]: Depends on node:fs, node:path, node:os, node:crypto, proper-lockfile, core/extensions-host/types (EventBus)
- * [TO]: Consumed by plan extension tools, workflow prompts, permission gating
+ * [WHO]: Per-session plan state hydration and serialization, plan paths, reads and atomic writes
+ * [FROM]: Depends on node:fs, node:path, node:os, ./types and core/session/session-manager for SessionEntry
+ * [TO]: Consumed by index.ts, enter-plan-mode-tool.ts and exit-plan-mode-tool.ts
  * [HERE]: extensions/builtin/plan/plan-file-manager.ts - plan file path management and I/O
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import {
@@ -68,7 +68,6 @@ const MAX_SLUG_RETRIES = 10;
 // ============================================================================
 
 const stateByBus: PlanStateMap = new WeakMap();
-const allSessionStates = new Set<PlanSessionState>();
 
 export function getPlanSessionState(bus: unknown, sessionId?: string, entries?: SessionEntry[]): PlanSessionState {
 	const eventBus = bus as any;
@@ -86,7 +85,6 @@ export function getPlanSessionState(bus: unknown, sessionId?: string, entries?: 
 			planSlugCache: undefined,
 		};
 		stateByBus.set(eventBus, state);
-		allSessionStates.add(state);
 	}
 	if (sessionId && state.state.hydratedSessionId !== sessionId) {
 		hydratePlanSessionState(state, sessionId, entries ?? []);
@@ -220,25 +218,6 @@ export function getPlanSlug(bus: unknown): string {
 	return slug;
 }
 
-export function setPlanSlug(bus: unknown, slug: string): void {
-	const sessionState = getPlanSessionState(bus);
-	sessionState.planSlugCache = slug;
-	sessionState.state.planSlug = slug;
-}
-
-export function clearPlanSlug(bus: unknown): void {
-	const sessionState = getPlanSessionState(bus);
-	sessionState.planSlugCache = undefined;
-	sessionState.state.planSlug = undefined;
-}
-
-export function clearAllPlanSlugs(): void {
-	for (const sessionState of allSessionStates) {
-		sessionState.planSlugCache = undefined;
-		sessionState.state.planSlug = undefined;
-	}
-}
-
 // ============================================================================
 // Plan file path
 // ============================================================================
@@ -283,60 +262,6 @@ export async function writePlan(bus: unknown, content: string, agentId?: string)
 		return true;
 	} catch (error) {
 		console.error(`Error writing plan file: ${error}`);
-		return false;
-	}
-}
-
-export function planExists(bus: unknown, agentId?: string): boolean {
-	return getPlan(bus, agentId) !== null;
-}
-
-// ============================================================================
-// Plan copy for resume/fork
-// ============================================================================
-
-export async function copyPlanForResume(
-	sourceBus: unknown,
-	targetBus: unknown,
-): Promise<boolean> {
-	const sourceSlug = getPlanSlug(sourceBus);
-	setPlanSlug(targetBus, sourceSlug);
-
-	const content = getPlan(sourceBus);
-	if (content !== null) {
-		await writePlan(targetBus, content);
-		return true;
-	}
-
-	return false;
-}
-
-export async function copyPlanForFork(
-	sourceBus: unknown,
-	targetBus: unknown,
-): Promise<boolean> {
-	const content = getPlan(sourceBus);
-	if (content === null) return false;
-
-	// Generate a new slug for the forked session to avoid conflicts
-	clearPlanSlug(targetBus);
-	await writePlan(targetBus, content);
-	return true;
-}
-
-export async function copyPlanFileToNewSlug(bus: unknown): Promise<boolean> {
-	const content = getPlan(bus);
-	if (content === null) return false;
-	clearPlanSlug(bus);
-	return writePlan(bus, content);
-}
-
-export function copyPlanFile(sourcePath: string, targetPath: string): boolean {
-	try {
-		mkdirSync(dirname(targetPath), { recursive: true });
-		copyFileSync(sourcePath, targetPath);
-		return true;
-	} catch {
 		return false;
 	}
 }
