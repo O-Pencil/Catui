@@ -89,17 +89,18 @@ security-audit/interface.ts: Security audit interface, SecurityCheckResult/Audit
 security-audit/index.ts: Security extension entry, tool_call checks, audit logging and blocking decisions
 security-audit/engine/logger.ts: Security event logging, JSON file audit trail
 security-audit/engine/detector.ts: Vulnerability detection, pattern matching for dangerous commands
-grub/index.ts: Grub extension entry, /grub and task controls, owned tool result capture, local manual confirmation and rendering
+grub/index.ts: Grub extension entry, /grub and /verify controls, separate ordinary and autonomous checks, local manual confirmation and rendering
 grub/grub-controller.ts: GrubController drives bounded iterations, stores the checklist baseline and gates completion on fresh verification
+grub/verification/AGENT.md: Ordinary output conditions and test discovery, whole-checklist and focused verification, reusable specs and standalone Node execution
 grub/grub-decision.ts: Grub assistant protocol parser, extracts validated loop-state decisions from assistant text
-grub/grub-parser.ts: Grub command parsing, parseGrubCommand/buildGrubHelp
+grub/grub-parser.ts: Grub and ordinary verification parsing, completions and help
 grub/grub-prompts.ts: Grub prompt construction boundary, initializer/coding system prompts and per-task dispatch prompts
-grub/grub-harness.ts: Grub harness artifact boundary, .grub/<id>/ feature-list/progress-log/init.sh creation
-grub/grub-format.ts: Grub user-facing status/result formatter for readable TUI messages
+grub/grub-harness.ts: Grub harness artifact boundary, .grub/<id>/ feature-list/progress-log/init.sh creation and optional verifier installation
+grub/grub-format.ts: Grub human-readable summaries and JSON status with repair compatibility
 grub/grub-turn.ts: Grub turn-end coordinator, parsing assistant output, checklist gates, retry/terminal update events
 grub/grub-i18n.ts: Grub localization helper, English/Chinese prompts and TUI strings
 grub/grub-feature-list.ts: feature-list.json IO, initializer skeleton, legacy checklist migration, passes/evidence-only diff validation
-grub/grub-persistence.ts: Cross-session .grub/<id>/state.json persistence, active task discovery, stale harness pruning
+grub/grub-persistence.ts: Cross-session .grub/<id>/state.json persistence, legacy repair migration, active task discovery, stale harness pruning
 grub/grub-types.ts: Grub types, GrubStatus/GrubDecisionStatus/GrubDecision/GrubTaskState/GrubTaskSnapshot/FeatureList/PersistedGrubState
 grub/README.md: Grub extension documentation - autonomous "keep digging until done" runner without default git commits
 loop/index.ts: /loop registration, message renderer, schedule controls, legacy migration and scheduler lifecycle

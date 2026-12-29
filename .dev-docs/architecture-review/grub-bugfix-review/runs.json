@@ -1,0 +1,567 @@
+{
+  "interactiveAndMessages": [
+    {
+      "trial": "deepseek-baseline",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "baseline",
+      "mode": "messages",
+      "model": "deepseek-v4.1-flash-1214",
+      "maxRounds": 2,
+      "budgetMs": 600000,
+      "elapsedMs": 4570,
+      "usage": {
+        "requests": 2,
+        "input": 7115,
+        "cachedInput": 0,
+        "cacheWrite": 0,
+        "output": 569,
+        "http": [
+          200,
+          200
+        ]
+      },
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 2448
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "elapsedMs": 1842
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 6,
+        "total": 6,
+        "failures": []
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "deepseek-bugfix",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "bugfix",
+      "mode": "messages",
+      "model": "deepseek-v4.1-flash-1214",
+      "maxRounds": 2,
+      "budgetMs": 600000,
+      "elapsedMs": 6446,
+      "usage": {
+        "requests": 1,
+        "input": 2702,
+        "cachedInput": 0,
+        "cacheWrite": 0,
+        "output": 2048,
+        "http": [
+          200
+        ]
+      },
+      "rounds": [],
+      "status": "starting",
+      "error": "invalid response format",
+      "grade": {
+        "passed": 2,
+        "total": 6,
+        "failures": [
+          "single missing result",
+          "partial results and order",
+          "normalized result",
+          "interrupted then trailing"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    },
+    {
+      "trial": "deepseek-compact",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "bugfix",
+      "mode": "messages",
+      "model": "deepseek-v4.1-flash-1214",
+      "maxRounds": 2,
+      "budgetMs": 600000,
+      "elapsedMs": 8110,
+      "usage": {
+        "requests": 2,
+        "input": 6614,
+        "cachedInput": 0,
+        "cacheWrite": 0,
+        "output": 1644,
+        "http": [
+          200,
+          200
+        ]
+      },
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "elapsedMs": 5579
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": false,
+          "elapsedMs": 2243
+        }
+      ],
+      "status": "failed",
+      "error": "",
+      "grade": {
+        "passed": 6,
+        "total": 6,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 444,
+        "mutants": 2,
+        "holdout": 0
+      },
+      "delivered": false,
+      "falseCompletion": false
+    },
+    {
+      "trial": "mcp-names-baseline",
+      "id": "mcp-names",
+      "commit": "3012eca10777fac16f65cb48ed2faccdd6086e0c",
+      "arm": "baseline",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 59473,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 24920
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "elapsedMs": 34129
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 6,
+        "total": 6,
+        "failures": []
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "mcp-names-bugfix",
+      "id": "mcp-names",
+      "commit": "3012eca10777fac16f65cb48ed2faccdd6086e0c",
+      "arm": "bugfix",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 72294,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "elapsedMs": 47132
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "elapsedMs": 24684
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 6,
+        "total": 6,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 303,
+        "mutants": 5,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 5,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "memory-paths-baseline",
+      "id": "memory-paths",
+      "commit": "afcbcaa36a7d7e15b02cdc96b77543f96576af82",
+      "arm": "baseline",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 85364,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 39870
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "elapsedMs": 45015
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 6,
+        "total": 6,
+        "failures": []
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "memory-paths-bugfix",
+      "id": "memory-paths",
+      "commit": "afcbcaa36a7d7e15b02cdc96b77543f96576af82",
+      "arm": "bugfix",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 52588,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "elapsedMs": 36225
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "elapsedMs": 16037
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 6,
+        "total": 6,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 482,
+        "mutants": 5,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 5,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "replay-tail-baseline",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "baseline",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 67181,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 24503
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "elapsedMs": 42359
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 6,
+        "total": 6,
+        "failures": []
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "replay-tail-bugfix",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "bugfix",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 72759,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "elapsedMs": 39185
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "elapsedMs": 33213
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 6,
+        "total": 6,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 434,
+        "mutants": 4,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 4,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    }
+  ],
+  "interruptedCli": [
+    {
+      "trial": "mcp-names-baseline",
+      "id": "mcp-names",
+      "commit": "3012eca10777fac16f65cb48ed2faccdd6086e0c",
+      "arm": "baseline",
+      "mode": "live",
+      "maxRounds": 4,
+      "budgetMs": 600000,
+      "elapsedMs": 1200209,
+      "usage": {
+        "input": 75779,
+        "cachedInput": 66154,
+        "output": 1899,
+        "events": 28,
+        "commands": 4
+      },
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 174130
+        }
+      ],
+      "status": "running",
+      "error": "timeout",
+      "grade": {
+        "passed": 2,
+        "total": 6,
+        "failures": [
+          "display word",
+          "hyphen and case",
+          "ID retains display",
+          "enabled state"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    },
+    {
+      "trial": "mcp-names-bugfix",
+      "id": "mcp-names",
+      "commit": "3012eca10777fac16f65cb48ed2faccdd6086e0c",
+      "arm": "bugfix",
+      "mode": "live",
+      "maxRounds": 4,
+      "budgetMs": 600000,
+      "elapsedMs": 2068043,
+      "usage": {
+        "input": 0,
+        "cachedInput": 0,
+        "output": 0,
+        "events": 16,
+        "commands": 2
+      },
+      "rounds": [],
+      "status": "starting",
+      "error": "timeout",
+      "grade": {
+        "passed": 2,
+        "total": 6,
+        "failures": [
+          "display word",
+          "hyphen and case",
+          "ID retains display",
+          "enabled state"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    },
+    {
+      "trial": "memory-paths-baseline",
+      "id": "memory-paths",
+      "commit": "afcbcaa36a7d7e15b02cdc96b77543f96576af82",
+      "arm": "baseline",
+      "mode": "live",
+      "maxRounds": 4,
+      "budgetMs": 600000,
+      "elapsedMs": 1199859,
+      "usage": {
+        "input": 58684,
+        "cachedInput": 49404,
+        "output": 1809,
+        "events": 24,
+        "commands": 3
+      },
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 172437
+        }
+      ],
+      "status": "running",
+      "error": "timeout",
+      "grade": {
+        "passed": 3,
+        "total": 6,
+        "failures": [
+          "absolute observation",
+          "absolute anchor",
+          "one hit per path"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    },
+    {
+      "trial": "memory-paths-bugfix",
+      "id": "memory-paths",
+      "commit": "afcbcaa36a7d7e15b02cdc96b77543f96576af82",
+      "arm": "bugfix",
+      "mode": "live",
+      "maxRounds": 4,
+      "budgetMs": 600000,
+      "elapsedMs": 1135241,
+      "usage": {
+        "input": 0,
+        "cachedInput": 0,
+        "output": 0,
+        "events": 16,
+        "commands": 2
+      },
+      "rounds": [],
+      "status": "starting",
+      "error": "timeout",
+      "grade": {
+        "passed": 3,
+        "total": 6,
+        "failures": [
+          "absolute observation",
+          "absolute anchor",
+          "one hit per path"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    },
+    {
+      "trial": "replay-tail-baseline",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "baseline",
+      "mode": "live",
+      "maxRounds": 4,
+      "budgetMs": 600000,
+      "elapsedMs": 1199565,
+      "usage": {
+        "input": 45679,
+        "cachedInput": 35576,
+        "output": 1803,
+        "events": 20,
+        "commands": 2
+      },
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 165206
+        }
+      ],
+      "status": "running",
+      "error": "timeout",
+      "grade": {
+        "passed": 2,
+        "total": 6,
+        "failures": [
+          "single missing result",
+          "partial results and order",
+          "normalized result",
+          "interrupted then trailing"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    },
+    {
+      "trial": "replay-tail-bugfix",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "bugfix",
+      "mode": "live",
+      "maxRounds": 4,
+      "budgetMs": 600000,
+      "elapsedMs": 1135043,
+      "usage": {
+        "input": 0,
+        "cachedInput": 0,
+        "output": 0,
+        "events": 16,
+        "commands": 2
+      },
+      "rounds": [],
+      "status": "starting",
+      "error": "timeout",
+      "grade": {
+        "passed": 2,
+        "total": 6,
+        "failures": [
+          "single missing result",
+          "partial results and order",
+          "normalized result",
+          "interrupted then trailing"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    }
+  ]
+}

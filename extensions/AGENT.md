@@ -16,7 +16,7 @@ The `extensions/` module contains built-in extensions that extend Catui's capabi
 
 ## Member List
 
-shared/AGENT.md: Private support for first-party extensions. Shared check receipts bind Team and Grub verification to observed foreground commands and a workspace revision.
+shared/AGENT.md: Private support for first-party extensions. Shared check receipts bind Team, Grub and ordinary coding verification to observed foreground commands and a workspace revision.
 
 typesafe/ (under builtin/): default passive decision/tool/evaluation guidance and the vendored TypeSafe API skill; see builtin/typesafe/AGENT.md. No additional API calls or credentials for ordinary Catui tasks.
 
@@ -136,21 +136,25 @@ The complete file-level member list for defaults lives in `extensions/builtin/AG
 #### grub/ — Autonomous Iterative Task Runner
 
 **P3 Contract:**
-`index.ts`: - [WHO]: Extension with /grub command, GRUB_MESSAGE_TYPE renderer, before_agent_start/context/input/agent_end hooks
+`index.ts`: - [WHO]: Extension with /grub and /verify commands, message rendering, request ownership and test observations
     - [FROM]: core/extensions-host/types, @catui/tui
     - [HERE]: grub extension entry
 
-`grub-controller.ts`: GrubController - state machine for autonomous iterations, durable GrubTaskState management, feature-list baseline validation
+`grub-controller.ts`: GrubController - task transitions, durable state, feature-list validation and revision-bound behavior checks
+
+`verification/`: [Inferred output and test conditions, ordinary feedback, public counterexamples, project specs, snapshots and proof validation](builtin/grub/verification/AGENT.md) for normal requests, Grub checklists, focused tasks and standalone Node checks
+
+`grub-dispatch.ts`: Continuation ownership, queued turns and pause handling
 
 `grub-decision.ts`: Grub assistant protocol parser for validated loop-state decisions
 
-`grub-parser.ts`: Grub command parsing, parseGrubCommand/buildGrubHelp
+`grub-parser.ts`: Grub and ordinary verification argument parsing, completions and help
 
 `grub-prompts.ts`: Grub prompt construction boundary for system prompts and per-task dispatch prompts
 
 `grub-harness.ts`: Grub harness artifact boundary for `.grub/<id>/` files
 
-`grub-format.ts`: Grub user-facing status/result formatter for readable TUI messages
+`grub-format.ts`: Grub status and results, contract summaries and backward-compatible JSON rendering
 
 `grub-turn.ts`: Grub turn-end coordinator for parsing assistant output, enforcing checklist gates, and returning user-facing update events
 

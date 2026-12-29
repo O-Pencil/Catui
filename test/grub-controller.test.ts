@@ -1,5 +1,5 @@
 /**
- * [WHO]: Grub lifecycle, checklist, decision and formatting regressions
+ * [WHO]: Grub lifecycle, verified checklist progress, decision and formatting regressions
  * [FROM]: Grub extension modules and synthetic observed checks
  * [TO]: Node test runner
  * [HERE]: test/grub-controller.test.ts - owner-level Grub contracts
@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { GrubController } from "../extensions/builtin/grub/grub-controller.js";
+import type { FeatureList } from "../extensions/builtin/grub/grub-types.js";
 import { extractGrubDecision } from "../extensions/builtin/grub/grub-decision.js";
 import {
 	FeatureListDiffError,
@@ -46,7 +47,7 @@ function cleanup(path: string): void {
 	rmSync(path, { recursive: true, force: true });
 }
 
-function featureList(goal: string, count = 15) {
+function featureList(goal: string, count = 15): FeatureList {
 	return {
 		version: 1 as const,
 		goal,
@@ -60,8 +61,8 @@ function featureList(goal: string, count = 15) {
 	};
 }
 
-function enterExecutionPhase(controller: GrubController, goal: string, cwd: string) {
-	const task = controller.start(goal, cwd);
+function enterExecutionPhase(controller: GrubController, goal: string, cwd: string, locale: "en" | "zh" = "en") {
+	const task = controller.start(goal, cwd, { locale });
 	const baseline = featureList(task.goal);
 	writeFeatureList(task.featureListPath, baseline);
 	assert.equal(controller.validateFeatureListAfterTurn().ok, true);
@@ -73,6 +74,17 @@ function enterExecutionPhase(controller: GrubController, goal: string, cwd: stri
 	});
 	assert.equal(outcome.action, "continue");
 	return { task, baseline };
+}
+
+function prepareVerifiedChecklist(controller: GrubController, goal: string, cwd: string, locale: "en" | "zh" = "en") {
+	const { task, baseline } = enterExecutionPhase(controller, goal, cwd, locale);
+	controller.markDispatched();
+	writeFeatureList(task.featureListPath, {
+		...baseline,
+		features: baseline.features.map(item => ({ ...item, passes: true, evidence: `npm test passed ${item.id}` })),
+	});
+	recordPassingCheck(controller, cwd);
+	assert.equal(controller.validateFeatureListAfterTurn().ok, true);
 }
 
 test("grub controller starts with initializer phase and harness paths", () => {
@@ -260,6 +272,7 @@ test("resolveGrubTurn downgrades premature complete when checklist still has pen
 			),
 		});
 		controller.markDispatched();
+		recordPassingCheck(controller, cwd);
 
 		const result = resolveGrubTurn(
 			controller,
@@ -350,13 +363,7 @@ test("formatSnapshot omits next step for completed tasks", () => {
 	const cwd = createTempWorkspace();
 	try {
 		const controller = new GrubController();
-		const task = controller.start("Completed task with stray next step", cwd);
-		writeFeatureList(task.featureListPath, {
-			...featureList(task.goal, 3),
-			features: featureList(task.goal, 3).features.map((feature) => ({ ...feature, passes: true, evidence: "Passed npm test" })),
-		});
-		controller.markDispatched();
-		recordPassingCheck(controller, cwd);
+		prepareVerifiedChecklist(controller, "Completed task with stray next step", cwd);
 		controller.finishTurn({ status: "complete", summary: "Everything verified.", nextStep: "commit 2 + push" });
 
 		const snapshot = controller.getState().lastTerminal;
@@ -374,11 +381,7 @@ test("buildCompletionReport returns a concise English report for a completed tas
 	const cwd = createTempWorkspace();
 	try {
 		const controller = new GrubController();
-		const task = controller.start("Compile the completion report", cwd);
-		writeFeatureList(task.featureListPath, {
-			...featureList(task.goal, 3),
-			features: featureList(task.goal, 3).features.map((feature) => ({ ...feature, passes: true, evidence: "Passed npm test" })),
-		});
+		prepareVerifiedChecklist(controller, "Compile the completion report", cwd);
 		controller.accumulateRunResult({
 			turnCount: 18,
 			toolCallCount: 76,
@@ -392,8 +395,6 @@ test("buildCompletionReport returns a concise English report for a completed tas
 				cost: { input: 0.1, output: 0.2, cacheRead: 0.01, cacheWrite: 0.02, total: 0.33 },
 			},
 		});
-		controller.markDispatched();
-		recordPassingCheck(controller, cwd);
 		controller.finishTurn({ status: "complete", summary: "All good." });
 
 		const snapshot = controller.getState().lastTerminal;
@@ -415,11 +416,7 @@ test("buildCompletionReport returns a concise Chinese report for zh tasks", () =
 	const cwd = createTempWorkspace();
 	try {
 		const controller = new GrubController();
-		const task = controller.start("生成中文汇报", cwd, { locale: "zh" });
-		writeFeatureList(task.featureListPath, {
-			...featureList(task.goal, 3),
-			features: featureList(task.goal, 3).features.map((feature) => ({ ...feature, passes: true, evidence: "Passed npm test" })),
-		});
+		prepareVerifiedChecklist(controller, "生成中文汇报", cwd, "zh");
 		controller.accumulateRunResult({
 			turnCount: 18,
 			toolCallCount: 76,
@@ -433,8 +430,6 @@ test("buildCompletionReport returns a concise Chinese report for zh tasks", () =
 				cost: { input: 0.1, output: 0.2, cacheRead: 0.01, cacheWrite: 0.02, total: 0.33 },
 			},
 		});
-		controller.markDispatched();
-		recordPassingCheck(controller, cwd);
 		controller.finishTurn({ status: "complete", summary: "全部通过。" });
 
 		const snapshot = controller.getState().lastTerminal;
@@ -455,13 +450,7 @@ test("buildCompletionReport returns undefined without run stats", () => {
 	const cwd = createTempWorkspace();
 	try {
 		const controller = new GrubController();
-		const task = controller.start("No stats yet", cwd);
-		writeFeatureList(task.featureListPath, {
-			...featureList(task.goal, 3),
-			features: featureList(task.goal, 3).features.map((feature) => ({ ...feature, passes: true, evidence: "Passed npm test" })),
-		});
-		controller.markDispatched();
-		recordPassingCheck(controller, cwd);
+		prepareVerifiedChecklist(controller, "No stats yet", cwd);
 		controller.finishTurn({ status: "complete", summary: "Done." });
 
 		const snapshot = controller.getState().lastTerminal;
@@ -734,21 +723,13 @@ test("grub controller accepts passes and evidence updates after initializer", ()
 	const cwd = createTempWorkspace();
 	try {
 		const controller = new GrubController();
-		const task = controller.start("Multi feature goal", cwd);
-		const baseline = featureList(task.goal);
-		writeFeatureList(task.featureListPath, baseline);
-		assert.equal(controller.validateFeatureListAfterTurn().ok, true);
+		const { task, baseline } = enterExecutionPhase(controller, "Multi feature goal", cwd);
 		controller.markDispatched();
-		controller.finishTurn({
-			status: "continue",
-			summary: "initializer done",
-			nextStep: "first feature",
-		});
-
+		recordPassingCheck(controller, cwd);
 		writeFeatureList(task.featureListPath, {
 			...baseline,
 			features: baseline.features.map((feature, index) =>
-				index === 0 ? { ...feature, passes: true, evidence: "node --test" } : feature,
+				index === 0 ? { ...feature, passes: true, evidence: "npm test passed the first integration check" } : feature,
 			),
 		});
 		assert.equal(controller.validateFeatureListAfterTurn().ok, true);
@@ -756,6 +737,39 @@ test("grub controller accepts passes and evidence updates after initializer", ()
 	} finally {
 		cleanup(cwd);
 	}
+});
+
+test("unverified progress rolls back to the last verified checklist without discarding source edits", t => {
+	const cwd = createTempWorkspace();
+	t.after(() => cleanup(cwd));
+	const controller = new GrubController();
+	const { task, baseline } = enterExecutionPhase(controller, "Incremental progress", cwd);
+	const advance = '<loop-state>{"status":"continue","summary":"Verified change","nextStep":"Next feature"}</loop-state>';
+	const claim = (count: number, placeholder = false) => ({
+		...baseline,
+		features: baseline.features.map((item, i) => i < count
+			? { ...item, passes: true, evidence: placeholder && i === 1 ? "done" : `npm test passed ${item.id}` }
+			: item),
+	});
+	controller.markDispatched();
+	recordPassingCheck(controller, cwd);
+	writeFeatureList(task.featureListPath, claim(1));
+	resolveGrubTurn(controller, advance);
+	const previous = claim(1);
+	assert.deepEqual(loadState(task.stateFilePath)?.task.featureListBaseline, previous);
+
+	for (const attempt of ["previous turn", "placeholder evidence", "stale check"]) {
+		controller.markDispatched();
+		if (attempt !== "previous turn") recordPassingCheck(controller, cwd);
+		if (attempt === "stale check") writeFileSync(join(cwd, "app.js"), "edited");
+		writeFeatureList(task.featureListPath, claim(2, attempt === "placeholder evidence"));
+		resolveGrubTurn(controller, advance);
+		const saved = loadState(task.stateFilePath)!.task;
+		assert.match(saved.lastError!, attempt === "placeholder evidence" ? /evidence.*feature-2/ : /foreground.*feature-2/);
+		assert.deepEqual(saved.featureListBaseline, previous);
+		assert.deepEqual(JSON.parse(readFileSync(task.featureListPath, "utf-8")), previous);
+	}
+	assert.equal(readFileSync(join(cwd, "app.js"), "utf-8"), "edited");
 });
 
 test("validateCompletion rejects all passing flags without evidence", () => {
@@ -1135,18 +1149,13 @@ test("finishTurn with complete does not advance to next iteration", () => {
 	const cwd = createTempWorkspace();
 	try {
 		const controller = new GrubController();
-		const { task, baseline } = enterExecutionPhase(controller, "complete no advance", cwd);
-		writeFeatureList(task.featureListPath, {
-			...baseline,
-			features: baseline.features.map((f) => ({ ...f, passes: true, evidence: "Passed npm test" })),
-		});
-		controller.markDispatched();
+		prepareVerifiedChecklist(controller, "complete no advance", cwd);
 		const iterBefore = controller.getActiveTask()?.currentIteration;
-		recordPassingCheck(controller, cwd);
 		controller.finishTurn({ status: "complete", summary: "all done" });
 		// Task stopped, no iteration advancement
 		assert.equal(controller.getActiveTask(), undefined);
 		assert.equal(controller.getState().lastTerminal?.status, "complete");
+		assert.equal(controller.getState().lastTerminal?.completedIterations, iterBefore);
 	} finally {
 		cleanup(cwd);
 	}
@@ -1297,13 +1306,7 @@ test("formatSnapshot appends stats heading and recap when metrics exist", () => 
 	const cwd = createTempWorkspace();
 	try {
 		const controller = new GrubController();
-		const { task } = enterExecutionPhase(controller, "format snapshot stats", cwd);
-		// Mark all features passing so complete is honored, then accumulate.
-		const baseline = featureList(task.goal);
-		writeFeatureList(task.featureListPath, {
-			...baseline,
-			features: baseline.features.map((f) => ({ ...f, passes: true, evidence: "Passed npm test" })),
-		});
+		prepareVerifiedChecklist(controller, "format snapshot stats", cwd);
 		controller.accumulateRunResult({
 			turnCount: 2,
 			toolCallCount: 5,
@@ -1317,8 +1320,6 @@ test("formatSnapshot appends stats heading and recap when metrics exist", () => 
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 			},
 		});
-		controller.markDispatched();
-		recordPassingCheck(controller, cwd);
 		controller.finishTurn({ status: "complete", summary: "all checks green\nshipped v1" });
 
 		const snapshot = controller.getState().lastTerminal;

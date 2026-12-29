@@ -1,11 +1,12 @@
 /**
  * [WHO]: Provides ensureHarnessArtifacts(), buildInitScript()
- * [FROM]: Depends on node:fs, ./grub-feature-list, ./grub-i18n, ./grub-types for durable harness files
+ * [FROM]: Node filesystem, contract runners, checklist, locale and task types for durable files
  * [TO]: Consumed by ./index.ts when starting or resuming /grub tasks
  * [HERE]: extensions/builtin/grub/grub-harness.ts - filesystem artifact boundary for .grub/<id>/
  */
 
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { installRunners } from "./verification/verification.js";
 import {
 	createInitialFeatureList,
 	migrateChecklistToFeatureList,
@@ -50,11 +51,12 @@ export function ensureHarnessArtifacts(task: GrubTaskState): void {
 		mkdirSync(task.harnessDirectory, { recursive: true });
 	}
 
+	if (task.contract) installRunners(task);
 	if (!existsSync(task.featureListPath)) {
 		const migrated = existsSync(task.featureChecklistPath)
 			? migrateChecklistToFeatureList(task.featureChecklistPath, task.goal)
 			: null;
-		writeFeatureList(task.featureListPath, migrated ?? createInitialFeatureList(task.goal));
+		writeFeatureList(task.featureListPath, task.featureListBaseline ?? migrated ?? createInitialFeatureList(task.goal));
 	}
 
 	if (!existsSync(task.progressLogPath)) {

@@ -1,0 +1,11 @@
+# Matched repair protocol
+
+Before sampling, fix the three prior misses in order Forth, Bowling, React. Use the pinned JavaScript Polyglot subset (7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f) and the ordinary conditions driver. Previous raw files were discarded. Generate once per task with the previous write prompt and settings (deepseek-v4.1-flash-1214, temperature 0, thinking disabled, 1800 output tokens). Freeze the trimmed file and compare its digest across arms. No rerolls. Reuse the prior module plus smoke selection locally.
+
+On a reproducible public discrepancy, request at most one whole-file correction per arm, alternating which arm goes first. Both get the previous file, task, topic hint and identical public test semantics where needed. Include the same trace, generalize and rerun instruction in both arms. Only treatment adds the single public JSON line from the real context reminder. No grader details reach either request. Retain identical first outcomes without a retry on ceiling, truncation or missing evidence. Cap at nine requests with no automatic retries. Store source locally outside Git, record checksums and counts, and replay offline.
+
+Score independently on all upstream tests. Report independent correctness, delivered completion (accepted and correct), incorrect releases per assigned and per accepted task (undefined for zero accepted), passed tests and provider tokens. Compare repair-only and full per-arm usage charging the common first requests once to each standalone arm. Count shared requests once for actual spend. Three selected misses provide descriptive evidence only.
+
+## Separate follow-up for ceiling cases
+
+The primary trial consumed five requests. Before spending the four remaining slots, fix a separate control for each exercise that passed immediately (Forth and React). Use the pre-existing public calibration files produced by fixture.control().damaged, with case folding and callback removal disabled respectively. Keep the same prompt construction, tests and token limits. No new write or chooser calls. Alternate arm order again. Save the starting hashes and results separately, do not pool them with the primary data and do not substitute them for unavailable historical files. Stop after at most four additional requests. The follow-up was chosen after observing the two ceiling cases.

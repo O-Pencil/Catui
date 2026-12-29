@@ -353,7 +353,7 @@ directory that no longer exists.
 | `diagnostics` | builtin | Self-diagnostic event capture + structured log surface |
 | `discipline` | builtin | Built-in engineering workflow skills, `skill` tool, lightweight skill-use bootstrap. Also the home of the `interview` skill. |
 | `goal` | builtin | `/goal` long-running autonomous goal pursuit (codex-goal lineage) |
-| `grub` | builtin | `/grub` task harness with revision-bound tests or local manual acceptance |
+| `grub` | builtin | `/grub` checklist and focused verification, local acceptance, inferred output and test conditions, public counterexamples for repair and explicit `/verify` checks |
 | `humanizer` | builtin | Vendored writing-quality skill: removes AI-writing tells from prose without changing meaning or inventing facts |
 | `idle-think` | builtin | Idle-turn "thinking" hooks — fills silent pauses with background reasoning |
 | `insights` | builtin | Per-session / cross-session insights, dashboards, and HTML report export |
@@ -453,7 +453,8 @@ Built-in commands (`core/slash-commands.ts`):
 | `/login` | Configure API keys |
 | `/settings` | Open settings |
 | `/link-world` | Install internet access extension |
-| `/grub` | Start, inspect, resume or stop a harness. Use `--manual` and `/grub verify` for local acceptance |
+| `/grub` | Start, inspect, resume or stop a harness. Use `--checks` for whole checklists or `--bugfix`, `--feature` or `--refactor` for a focused task. Use `--manual` and `/grub verify` for local acceptance |
+| `/verify` | Inspect detected conditions and ordinary feedback, toggle local checks or arm the next normal request with a behavior policy and optional `--spec` |
 | `/tasks` | Inspect running work, message named children and manage shell and recoverable tasks |
 | `/context`, `/context sources` | Inspect request costs, history and instruction origin and order |
 | `/parallel [session-id]` | Open a foreground session while the original keeps running |
@@ -689,6 +690,14 @@ P3 headers serve as **context budget gatekeepers**:
 - [CLI automation](./docs/cli-automation.md) - Input, validated output and offline benchmarks
 - [CLI implementation review](./.dev-docs/architecture-review/agent-cli-review/README.md) - Scope, ownership and acceptance
 - [Benchmark fixtures](./scripts/benchmarks/AGENT.md) - Offline startup probes, model fixtures and evaluation script
+- [Grub bug repair review](./.dev-docs/architecture-review/grub-bugfix-review/README.md) - Verifier ownership, paired trials and acceptance gates
+- [Grub template review](./.dev-docs/architecture-review/grub-template-review/README.md) - Example tables, failure diagnosis and three-way trials
+- [Grub behavior contract review](./.dev-docs/architecture-review/grub-contract-review/README.md) - Feature checks, refactor snapshots, project specs and offline replay
+- [Grub workflow review](./.dev-docs/architecture-review/grub-workflow-review/README.md) - Checklist progress, whole-task verification and ordinary coding requests
+- [Grub Polyglot comparison](./.dev-docs/architecture-review/grub-polyglot-review/README.md) - Four-condition coding trials, independent grades and token counts
+- [Ordinary feedback review](./.dev-docs/architecture-review/ordinary-feedback-review/README.md) - Local format checks and targeted feedback after edits
+- [Automatic conditions review](./.dev-docs/architecture-review/ordinary-conditions-review/README.md) - Output constraints, relevant test discovery and paired trials
+- [Counterexample repair review](./.dev-docs/architecture-review/counterexample-repair-review/README.md) - Public discrepancies, bounded feedback and shared first answers
 - [README artwork](./assets/readme/AGENT.md) - Header asset and generation record
 
 - [.CATUI.md](./.CATUI.md) - Product personality charter

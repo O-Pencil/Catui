@@ -1,0 +1,147 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "revision": "7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f",
+  "temperature": 0,
+  "thinking": "disabled",
+  "calls": [
+    {
+      "id": "forth",
+      "stage": "generic",
+      "promptHash": "c71b4facc1ac3d7eede91b209d70a403a4f4f4d2f54c18b450954a80350ebaa5",
+      "limit": 1800,
+      "status": 200,
+      "input": 784,
+      "read": 192,
+      "write": 0,
+      "output": 713,
+      "sourceHash": "29b7b571b93bd3956fb61de9aa1c5e478f34bfcd655d4c1f0ecbc8e04ac60261",
+      "truncated": false,
+      "tokens": 1689
+    },
+    {
+      "id": "forth",
+      "stage": "counterexample",
+      "promptHash": "4f6e018babc76e4fb830c5e69405f407893ce10292478ce399467ca0e0009f20",
+      "limit": 1800,
+      "status": 200,
+      "input": 47,
+      "read": 960,
+      "write": 0,
+      "output": 706,
+      "sourceHash": "86278041c5a2e6254e7a04208f69eb2bd9f7e2506be52639f1d7c9706d6c2fd6",
+      "truncated": false,
+      "tokens": 1713
+    },
+    {
+      "id": "react",
+      "stage": "counterexample",
+      "promptHash": "d974e84d3bd5ff6baab5e46b84bb7702638db08a2a290f2d705e7c7a237d9a51",
+      "limit": 1800,
+      "status": 200,
+      "input": 737,
+      "read": 192,
+      "write": 0,
+      "output": 560,
+      "sourceHash": "a9aca56251d9c0053cee25bf7f6bbf85a6881d44387c5e1b024ad578e71671ec",
+      "truncated": false,
+      "tokens": 1489
+    },
+    {
+      "id": "react",
+      "stage": "generic",
+      "promptHash": "1f088571c6830ba002eabdb7d8ecc43b0f356a238b61dfaed2f3782583c3a6f6",
+      "limit": 1800,
+      "status": 200,
+      "input": 49,
+      "read": 832,
+      "write": 0,
+      "output": 552,
+      "sourceHash": "09f6a7018a9be11a010d58dd0eef8a019a57258dcc4f5ccdf0203bb975c4acc1",
+      "truncated": false,
+      "tokens": 1433
+    }
+  ],
+  "pairs": [
+    {
+      "id": "forth",
+      "first": {
+        "passed": 43,
+        "total": 49,
+        "correct": false,
+        "selection": "module",
+        "truncated": false,
+        "warning": true,
+        "recognized": true,
+        "accepted": false,
+        "delivered": false,
+        "falseRelease": false
+      },
+      "generic": {
+        "passed": 49,
+        "total": 49,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      },
+      "counterexample": {
+        "passed": 49,
+        "total": 49,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      },
+      "controlHash": "5e0bebb3299cad240d4b85273ec7edd34515145f61b8fd1f928a35a516a9864e"
+    },
+    {
+      "id": "react",
+      "first": {
+        "passed": 11,
+        "total": 13,
+        "correct": false,
+        "selection": "module",
+        "truncated": false,
+        "warning": true,
+        "recognized": true,
+        "accepted": false,
+        "delivered": false,
+        "falseRelease": false
+      },
+      "generic": {
+        "passed": 5,
+        "total": 13,
+        "correct": false,
+        "selection": "module",
+        "truncated": false,
+        "warning": true,
+        "recognized": true,
+        "accepted": false,
+        "delivered": false,
+        "falseRelease": false
+      },
+      "counterexample": {
+        "passed": 13,
+        "total": 13,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      },
+      "controlHash": "904d53d6cbd5c2431c6c6b666c7d5f077c9d7063733e412447b29a1d342a8a80"
+    }
+  ],
+  "controls": true
+}

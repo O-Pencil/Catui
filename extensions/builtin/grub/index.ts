@@ -1,6 +1,6 @@
 /**
- * [WHO]: grubExtension registers /grub, task controls, owned tool verification, local manual review and rendering
- * [FROM]: Depends on @catui/agent-core, @catui/tui, core/extensions-host/types, core/runtime/event-bus, ./grub-controller, ./grub-format, ./grub-parser, ./grub-types, ./grub-harness, ./grub-prompts, ./grub-persistence, ./grub-turn
+ * [WHO]: grubExtension registers /grub and /verify, task recovery, ordinary format and edit feedback, behavior checks and manual review
+ * [FROM]: Catui extension API, TUI and events, shared check receipts, Grub controller, dispatch, contract observers, public failure feedback, prompts, parsing, persistence and formatting
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/grub/index.ts - owner snapshot/remote command contract and durable lifecycle; GrubDispatch owns iteration prompts, abort and continuation
  */
@@ -11,16 +11,22 @@ import type { ExtensionAPI, ExtensionCommandContext } from "../../../core/extens
 import { getLocale, type Locale } from "../../../core/platform/i18n/index.js";
 import type { EventBus } from "../../../core/runtime/event-bus.js";
 import { CheckRecorder } from "../../shared/check-receipt.js";
+import { contractSummary } from "./verification/verification.js";
+import { PublicFailure } from "./verification/conditions/counterexample.js";
+import { CodingVerification } from "./verification/coding.js";
+import { ContractRun } from "./verification/observation.js";
+import { contractSystem } from "./verification/prompts.js";
 import { GrubController } from "./grub-controller.js";
 import { GrubDispatch } from "./grub-dispatch.js";
 import {
 	describeTaskState,
+	formatStatusJson,
 	formatSnapshot,
 	formatTaskState,
 } from "./grub-format.js";
 import { ensureHarnessArtifacts } from "./grub-harness.js";
 import { detectGrubLocale, grubText, languageName, type GrubLocale } from "./grub-i18n.js";
-import { buildGrubHelp, getGrubArgumentCompletions, parseGrubCommand } from "./grub-parser.js";
+import { buildGrubHelp, getGrubArgumentCompletions, getVerifyCompletions, parseGrubCommand } from "./grub-parser.js";
 import { discoverActiveTasks, pruneStale } from "./grub-persistence.js";
 import { buildGrubCodingPrompt, buildGrubInitializerPrompt } from "./grub-prompts.js";
 import { resolveGrubTurn } from "./grub-turn.js";
@@ -131,7 +137,14 @@ function resumeSummary(task: GrubTaskState): string {
 export default async function grubExtension(api: ExtensionAPI) {
 	const bus = api.events;
 	const controller = getController(bus);
+	const coding = new CodingVerification(api.cwd);
 	let checks: CheckRecorder | undefined;
+	let failure: PublicFailure | undefined;
+	const resetFeedback = () => {
+		coding.reset();
+		failure = undefined;
+	};
+	let verificationRun: ContractRun | undefined;
 	api.supervision?.registerSnapshot("grub", () => controller.getState());
 	const dispatch = new GrubDispatch(api, controller, () => {
 		const task = controller.getActiveTask()!;
@@ -164,6 +177,7 @@ export default async function grubExtension(api: ExtensionAPI) {
 	});
 
 	api.on("session_start", () => {
+		resetFeedback();
 		if (controller.hasActiveTask()) return;
 		const active = discoverActiveTasks(api.cwd);
 		if (active.length === 0) return;
@@ -178,8 +192,13 @@ export default async function grubExtension(api: ExtensionAPI) {
 		}
 	});
 
+	api.on("session_switch", resetFeedback);
+	api.on("session_fork", resetFeedback);
+	api.on("session_tree", resetFeedback);
 	api.on("session_shutdown", () => {
+		resetFeedback();
 		checks = undefined;
+		verificationRun = undefined;
 		dispatch.cancel();
 		// Persist is already called on every state transition; we only need to
 		// unbind the in-memory bindings so a future session starts fresh.
@@ -188,11 +207,17 @@ export default async function grubExtension(api: ExtensionAPI) {
 	});
 
 	api.on("before_agent_start", (event) => {
-		if (!dispatch.accepts(event.prompt)) return;
+		if (!dispatch.accepts(event.prompt)) {
+			const instructions = coding.begin(event.prompt);
+			return instructions ? { appendSystemPrompt: instructions } : undefined;
+		}
 		dispatch.begin(event.prompt);
 		const task = controller.getActiveTask();
 		const phase = task?.phase ?? "execution";
-		checks = phase === "execution" && !task?.manual ? new CheckRecorder(api.cwd) : undefined;
+		checks = phase === "execution" && !task?.manual ? new CheckRecorder(api.cwd, true) : undefined;
+		failure = checks ? new PublicFailure() : undefined;
+		verificationRun = task?.contract ? new ContractRun(task, api.cwd) : undefined;
+		if (task?.contract && task.contract.kind !== "checks") return { appendSystemPrompt: contractSystem(task) };
 		const locale = localeForTask(task);
 		return {
 			appendSystemPrompt: phase === "initializer" ? buildGrubInitializerPrompt(locale) : buildGrubCodingPrompt(locale),
@@ -200,13 +225,29 @@ export default async function grubExtension(api: ExtensionAPI) {
 	});
 
 	api.on("tool_execution_start", event => {
-		if (dispatch.ownsRun && event.toolName === "bash") checks?.start(event.toolCallId, event.args);
+		if (!dispatch.ownsRun) return coding.start(event);
+		failure?.start(event);
+		if (event.toolName !== "bash") return;
+		checks?.start(event.toolCallId, event.args);
+		verificationRun?.start(event.toolCallId, event.args);
+	});
+	api.on("tool_result", event => {
+		if (!dispatch.ownsRun) return coding.observe(event);
+		failure?.observe(event);
+		if (event.toolName !== "bash") return;
+		checks?.observe(event.toolCallId, event.input, event.isError);
+		verificationRun?.observe(event.toolCallId, event.input, event.isError);
 	});
 	api.on("tool_execution_end", event => {
-		if (dispatch.ownsRun && event.toolName === "bash") checks?.finish(event.toolCallId, event.result, event.isError);
+		if (!dispatch.ownsRun) return coding.finish(event);
+		if (event.toolName !== "bash") return;
+		checks?.finish(event.toolCallId, event.result, event.isError);
+		verificationRun?.finish(event.toolCallId, event.result, event.isError, checks?.receipt);
 	});
 
 	api.on("input", (event) => {
+		coding.acceptInput(event.text, event.source);
+		failure = undefined;
 		if (event.source !== "extension" || !event.text.startsWith("[GRUB:")) return;
 		if (!dispatch.accepts(event.text)) return { action: "handled" };
 		return { action: "continue" };
@@ -214,6 +255,14 @@ export default async function grubExtension(api: ExtensionAPI) {
 
 	api.on("context", (event) => {
 		const lastMessage = event.messages[event.messages.length - 1];
+		if (lastMessage?.role === "toolResult") {
+			// Attach feedback to an existing request only. Leave saved tool results untouched.
+			const text = dispatch.ownsRun ? failure?.take(lastMessage) : coding.takeReminder(lastMessage);
+			if (text) {
+				const reminder = { type: "text" as const, text };
+				return { messages: [...event.messages.slice(0, -1), { ...lastMessage, content: [...lastMessage.content, reminder] }] };
+			}
+		}
 		const lastUserText = extractUserText(lastMessage);
 		if (!lastUserText.startsWith("[GRUB:")) return;
 		if (controller.isGrubPrompt(lastUserText)) return;
@@ -224,7 +273,10 @@ export default async function grubExtension(api: ExtensionAPI) {
 		// Only fold into the running grub task. Stale events after the task has
 		// already terminated would otherwise pollute the next run.
 		const taskId = dispatch.takeResultTask();
-		if (!taskId) return;
+		if (!taskId) {
+			if (event.stopReason === "aborted" || event.stopReason === "error") coding.abort();
+			return;
+		}
 		controller.accumulateRunResult({
 			turnCount: event.turnCount,
 			toolCallCount: event.toolCallCount,
@@ -242,7 +294,10 @@ export default async function grubExtension(api: ExtensionAPI) {
 	});
 
 	api.on("agent_abort", () => {
+		coding.abort();
+		failure = undefined;
 		checks = undefined;
+		verificationRun = undefined;
 		const hadActiveTask = controller.hasActiveTask();
 		const locale = controller.getActiveTask()?.locale ?? currentGrubLocale;
 		if (hadActiveTask) {
@@ -251,10 +306,21 @@ export default async function grubExtension(api: ExtensionAPI) {
 		}
 	});
 	api.on("agent_end", (event, ctx) => {
-		if (!dispatch.end()) { dispatch.flush(ctx.hasPendingMessages()); return; }
+		failure = undefined;
+		if (!dispatch.end()) {
+			const result = coding.end(() => {
+				const last = event.messages.at(-1);
+				if (last?.role === "assistant" && last.stopReason === "stop") return extractAssistantText(last);
+			});
+			if (result && ctx.hasUI) ctx.ui.notify(result.message, result.warning ? "warning" : "info");
+			dispatch.flush(ctx.hasPendingMessages());
+			return;
+		}
 		const activeTask = controller.getActiveTask();
 		if (!activeTask?.awaitingTurn) return;
 		controller.recordCheck(activeTask.id, checks?.receipt);
+		controller.recordProof(activeTask.id, verificationRun?.result());
+		verificationRun = undefined;
 		checks = undefined;
 		currentGrubLocale = activeTask.locale;
 
@@ -267,6 +333,22 @@ export default async function grubExtension(api: ExtensionAPI) {
 		else dispatch.cancel();
 	});
 
+	const prepareTask = (task: GrubTaskState): boolean => {
+		try {
+			ensureHarnessArtifacts(task);
+			currentGrubLocale = task.locale;
+			return true;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			if (controller.getActiveTask()?.id === task.id) {
+				controller.stop(message, "failed");
+				dispatch.cancel();
+			}
+			publishGrubUpdate(api, bus, `${grubText(task.locale).prefix} ${message}`, "error");
+			return false;
+		}
+	};
+
 	const handleGrubCommand = async (args: string, ctx: ExtensionCommandContext) => {
 		if (ctx.ui.notify) {
 			notifyByBus.set(bus, ctx.ui.notify.bind(ctx.ui));
@@ -276,7 +358,7 @@ export default async function grubExtension(api: ExtensionAPI) {
 		const settingsLocale = localeFromSettings(ctx);
 		if (parsed.type === "help") {
 			const text = grubText(settingsLocale);
-			const reason = parsed.reason === "empty" ? text.missingGoal : undefined;
+			const reason = parsed.reason === "empty" ? text.missingGoal : parsed.reason;
 			publishGrubUpdate(api, bus, buildGrubHelp(reason, settingsLocale), "warning");
 			return;
 		}
@@ -284,7 +366,7 @@ export default async function grubExtension(api: ExtensionAPI) {
 		if (parsed.type === "status") {
 			const state = controller.getState();
 			if (parsed.json) {
-				publishGrubUpdate(api, bus, JSON.stringify(state, null, 2), "info");
+				publishGrubUpdate(api, bus, formatStatusJson(state), "info");
 				return;
 			}
 			const message = state.active
@@ -348,14 +430,13 @@ export default async function grubExtension(api: ExtensionAPI) {
 				try {
 					activeTask = controller.adoptResumedTask(persisted[0].task, true);
 					locale = activeTask.locale ?? settingsLocale;
-					currentGrubLocale = locale;
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					publishGrubUpdate(api, bus, grubText(settingsLocale).failedAdopt(message), "error");
 					return;
 				}
 			}
-			ensureHarnessArtifacts(activeTask);
+			if (!prepareTask(activeTask)) return;
 			publishGrubUpdate(api, bus, grubText(locale).resuming(activeTask.id), "info");
 			dispatch.claim();
 			dispatch.request(ctx.hasPendingMessages());
@@ -364,14 +445,15 @@ export default async function grubExtension(api: ExtensionAPI) {
 
 		try {
 			const locale = detectGrubLocale(parsed.goal, settingsLocale);
-			currentGrubLocale = locale;
 			const task = controller.start(parsed.goal, ctx.cwd, {
+				kind: parsed.kind,
+				spec: parsed.spec,
 				manual: parsed.manual,
 				maxIterations: parsed.maxIterations,
 				maxConsecutiveFailures: parsed.maxConsecutiveFailures,
 				locale,
 			});
-			ensureHarnessArtifacts(task);
+			if (!prepareTask(task)) return;
 			const text = grubText(locale);
 			publishGrubUpdate(
 				api,
@@ -380,7 +462,7 @@ export default async function grubExtension(api: ExtensionAPI) {
 					text.startedTask(task.id),
 					`${text.goal}: ${task.goal}`,
 					`${text.savedIn}: ${task.harnessDirectory}`,
-					text.initPhase,
+					task.contract ? contractSummary(task.contract) : text.initPhase,
 					text.safetyLimits(task.maxIterations, task.maxConsecutiveFailures),
 					`Language: ${languageName(locale)}`,
 				].join("\n"),
@@ -444,9 +526,18 @@ export default async function grubExtension(api: ExtensionAPI) {
 		}, ...saved];
 	});
 
+	api.registerCommand("verify", {
+		description: "Inspect ordinary feedback or verify the next coding request with frozen behavior checks.",
+		getArgumentCompletions: getVerifyCompletions,
+		handler: async (args, ctx) => {
+			const result = coding.command(args, ctx.isIdle() && !ctx.hasPendingMessages());
+			publishGrubUpdate(api, bus, result.message, result.warning ? "warning" : "info");
+		},
+	});
+
 	api.registerCommand("grub", {
 		supervision: {
-			usage: "/grub <task> [--max-iter N] [--max-fail N] [--manual] | status --json | stop | resume",
+			usage: "/grub <task> [--max-iter N] [--max-fail N] [--checks | --bugfix | --feature | --refactor | --manual] [--spec <file.mjs>] | status --json | stop | resume",
 			validate: args => {
 				if (parseGrubCommand(args).type === "verify") throw new Error("Manual acceptance is only available locally.");
 			},

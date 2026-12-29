@@ -1,11 +1,12 @@
 /**
  * [WHO]: GrubStatus, GrubDecisionStatus, GrubDecision, GrubPhase, GrubTaskState, GrubTaskSnapshot, GrubControllerState, ParsedGrubCommand, FeatureItem, FeatureList, PersistedGrubState
- * [FROM]: Agent usage and shared foreground verification receipts
+ * [FROM]: Agent usage, foreground receipts and optional frozen behavior contract state
  * [TO]: Consumed by ./grub-controller.ts, ./grub-parser.ts, ./grub-feature-list.ts, ./grub-persistence.ts, ./index.ts
  * [HERE]: extensions/builtin/grub/grub-types.ts - grub task type definitions including feature-list JSON schema and persistence envelope
  */
 import type { Usage } from "@catui/ai/types";
 import type { CheckReceipt } from "../../shared/check-receipt.js";
+import type { ContractKind, ContractState } from "./verification/verification.js";
 
 export type GrubStatus = "running" | "complete" | "blocked" | "stopped" | "failed";
 
@@ -20,6 +21,7 @@ export interface GrubDecision {
 }
 
 export interface GrubTaskState {
+	contract?: ContractState;
 	manual?: boolean;
 	awaitingReview?: string;
 	verification?: CheckReceipt;
@@ -59,6 +61,7 @@ export interface GrubTaskState {
 }
 
 export interface GrubTaskSnapshot {
+	contract?: ContractState;
 	verification?: CheckReceipt;
 	id: string;
 	goal: string;
@@ -91,7 +94,7 @@ export interface GrubControllerState {
 }
 
 export type ParsedGrubCommand =
-	| { type: "start"; goal: string; maxIterations?: number; maxConsecutiveFailures?: number; manual?: boolean }
+	| { type: "start"; goal: string; maxIterations?: number; maxConsecutiveFailures?: number; manual?: boolean; kind?: ContractKind; spec?: string }
 	| { type: "verify" }
 	| { type: "status"; json?: boolean }
 	| { type: "stop" }

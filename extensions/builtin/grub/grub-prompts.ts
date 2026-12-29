@@ -1,12 +1,13 @@
 /**
  * [WHO]: Provides buildGrubInitializerPrompt(), buildGrubCodingPrompt(), buildGrubTaskPrompt()
- * [FROM]: Depends on ./grub-i18n and ./grub-types for locale-aware task prompts
+ * [FROM]: Locale-aware task types, translations and focused or checklist contract prompts
  * [TO]: Consumed by ./index.ts and ./grub-controller.ts for /grub prompt injection and dispatch
  * [HERE]: extensions/builtin/grub/grub-prompts.ts - prompt construction boundary for the Grub harness
  */
 
 import { languageName, grubText, type GrubLocale } from "./grub-i18n.js";
 import type { GrubTaskState } from "./grub-types.js";
+import { checklistInstructions, contractPrompt } from "./verification/prompts.js";
 
 export function buildGrubInitializerPrompt(locale: GrubLocale): string {
 	const languageLine =
@@ -48,11 +49,11 @@ Required outputs this turn:
    - Append an Initialization section summarizing intent and harness
      decisions.
 
-Graduation: as soon as you emit a structurally valid list (15-40 features,
-real kebab-case ids, placeholder replaced) the harness AUTOMATICALLY advances
-to the execution phase on the next turn. Do NOT mark any feature passing now
+Graduation requires a valid list (15-40 features, real kebab-case ids,
+placeholder replaced) and any requested baseline verification.
+Do NOT mark any feature passing now
 and do NOT touch the goal text; if you accidentally do, the harness silently
-sanitimizes them (goal restored, passes reset to false) instead of failing —
+sanitizes them (goal restored, passes reset to false) instead of failing —
 but keep the list clean so nothing is lost.
 
 Rules for later coding agents (document them in progress-log.md):
@@ -93,6 +94,7 @@ Every turn you MUST:
 1) Run .grub/<id>/init.sh and verify the project still boots. Fix any
    regression before starting new work.
 2) Read feature-list.json. Pick EXACTLY one feature with passes:false.
+   If none remain, resolve outstanding verification issues and repeat the completion audit.
 3) Implement + verify that single feature end-to-end. Prefer real runtime
    or integration checks over unit-only evidence.
 4) Flip ONLY the "passes" field to true for that feature and set "evidence"
@@ -142,7 +144,7 @@ HTML comment (<!-- ... -->) instead.
 
 Bias toward action: act based on your best judgment rather than requesting confirmation.
 - Read files, search code, explore the project, run tests, check types, run linter—all without asking.
-- Make code changes. Commit when you reach a good stopping point.
+- Make code changes. Leave them uncommitted unless the user explicitly requests a commit.
 - If you're uncertain between two reasonable approaches, pick one and proceed. You can always correct course.
 
 Be concise: keep text output short and high-level. The user doesn't need a running commentary of your thought process—they can see your tool calls. Text output should focus on:
@@ -173,6 +175,7 @@ function sanitizeForPrompt(text: string): string {
 }
 
 export function buildGrubTaskPrompt(task: GrubTaskState): string {
+	if (task.contract && task.contract.kind !== "checks") return `${getPromptPrefix(task.id)}${task.currentIteration}]\n${contractPrompt(task)}`;
 	const text = grubText(task.locale);
 	const sections = [
 		`${getPromptPrefix(task.id)}${task.currentIteration}]`,
@@ -215,7 +218,7 @@ export function buildGrubTaskPrompt(task: GrubTaskState): string {
 				: "5. End this turn with loop-state status=continue unless the goal is already complete/blocked.",
 			task.locale === "zh"
 				? "6. 本阶段不要标记任何 feature 通过，也不要改动 goal——清单结构合格后，系统会自动进入执行阶段，届时再逐个标记 passes。"
-				: "6. Do not mark any feature as passing or change the goal in this phase—once the list is structurally valid the harness auto-advances to execution, where you mark passes one by one.",
+				: "6. Keep the goal unchanged. Mark features as passing only in the execution phase.",
 		);
 	} else {
 		sections.push(
@@ -226,7 +229,7 @@ export function buildGrubTaskPrompt(task: GrubTaskState): string {
 				: "1. Start by running the init script, then read feature-list.json and progress-log.md.",
 			task.locale === "zh"
 				? "2. 只选择一个 passes:false 的 feature，并端到端完成它。"
-				: "2. Pick exactly one feature with passes:false and execute it end-to-end.",
+				: "2. Pick one pending feature and execute it end-to-end. If none remain, finish verification.",
 			task.locale === "zh"
 				? "3. 运行相关验证（测试、烟测或运行时检查）。"
 				: "3. Run relevant verification (tests, smoke checks, or runtime checks).",
@@ -255,8 +258,9 @@ export function buildGrubTaskPrompt(task: GrubTaskState): string {
 	if (task.phase === "execution") {
 		sections.push(task.manual
 			? "Manual acceptance is required. Record inspectable evidence on every feature and request completion to pause for the user."
-			: "Before completion, run a standalone foreground test command such as npm test, node --test or pytest on the final code. Each feature must include inspectable evidence.");
+			: "Every turn that marks a feature as passing or requests completion needs a passing foreground Bash test after the last code edit. Run a standalone command such as npm test, node --test or pytest. Record specific evidence for each feature.");
 	}
+	if (task.contract?.kind === "checks") sections.push("", checklistInstructions(task));
 	sections.push(
 		"",
 		task.locale === "zh"

@@ -1,6 +1,6 @@
 /**
- * [WHO]: Provides persistState, loadState, discoverActiveTasks, pruneStale, stateFilePathFor
- * [FROM]: Depends on node:fs, node:path, ./grub-feature-list, ./grub-types
+ * [WHO]: Provides persistState, loadState, discoverActiveTasks, pruneStale, stateFilePathFor and validates saved checklist state
+ * [FROM]: Node filesystem, checklist and behavior contract state guards, local task types
  * [TO]: Consumed by ./grub-controller.ts and ./index.ts for cross-session persistence
  * [HERE]: extensions/builtin/grub/grub-persistence.ts - atomic JSON persistence for GrubTaskState under .grub/<id>/state.json
  */
@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isFeatureList } from "./grub-feature-list.js";
+import { validContract } from "./verification/verification.js";
 import {
 	PERSISTED_GRUB_STATE_VERSION,
 	type GrubDecision,
@@ -58,6 +59,7 @@ function isGrubTaskState(value: unknown): value is GrubTaskState {
 	if (!isNonEmptyString(task.id)) return false;
 	if (!isNonEmptyString(task.goal)) return false;
 	if (task.manual !== undefined && typeof task.manual !== "boolean") return false;
+	if (task.contract !== undefined && (task.manual || !validContract(task.contract, task.phase === "execution"))) return false;
 	if (task.awaitingReview !== undefined && (!task.manual || !isNonEmptyString(task.awaitingReview) ||
 		!/^[a-f0-9]{64}$/.test(task.awaitingReview))) return false;
 	if (typeof task.locale !== "string" || !VALID_LOCALES.has(task.locale)) return false;
@@ -78,6 +80,7 @@ function isGrubTaskState(value: unknown): value is GrubTaskState {
 	if (!isNonEmptyString(task.progressLogPath)) return false;
 	if (!isNonEmptyString(task.initScriptPath)) return false;
 	if (task.featureListBaseline !== undefined && !isFeatureList(task.featureListBaseline)) return false;
+	if (task.contract !== undefined && task.phase === "execution" && !task.featureListBaseline) return false;
 	if (task.lastDecision !== undefined && !isGrubDecision(task.lastDecision)) return false;
 	if (task.lastError !== undefined && typeof task.lastError !== "string") return false;
 	return true;
@@ -124,6 +127,13 @@ export function loadState(stateFilePath: string): PersistedGrubState | null {
 	try {
 		const raw = readFileSync(stateFilePath, "utf-8");
 		const parsed: unknown = JSON.parse(raw);
+		// Before verification modes, frozen repairs used a single bugfix field.
+		const task = (parsed as { task?: Record<string, unknown> } | null)?.task;
+		if (task && typeof task === "object" && "bugfix" in task) {
+			if ("contract" in task || !task.bugfix || typeof task.bugfix !== "object") return null;
+			task.contract = { ...task.bugfix, kind: "bugfix" };
+			delete task.bugfix;
+		}
 		if (!isPersistedShape(parsed)) return null;
 		return parsed;
 	} catch {
@@ -160,6 +170,7 @@ export function discoverActiveTasks(cwd: string, includeStopped = false): Persis
 		if (!persisted) continue;
 		const { task } = persisted;
 		if (task.id !== entry || resolve(task.harnessDirectory) !== resolve(harnessDir) ||
+			resolve(task.featureListPath) !== resolve(harnessDir, "feature-list.json") ||
 			[task.stateFilePath, task.featureListPath, task.featureChecklistPath, task.progressLogPath, task.initScriptPath]
 				.some(file => resolve(dirname(file)) !== resolve(harnessDir))) continue;
 		if (persisted.task.status !== "running" && !(includeStopped && persisted.task.status !== "complete")) continue;

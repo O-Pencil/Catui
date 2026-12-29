@@ -1,0 +1,477 @@
+{
+  "interactive": [
+    {
+      "trial": "loop-progress-baseline",
+      "id": "loop-progress",
+      "commit": "1d35d90888177f3ff882ffb51d3b2ce488592d1e",
+      "arm": "baseline",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 85469,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 34725
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "elapsedMs": 50429
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "loop-progress-bugfix",
+      "id": "loop-progress",
+      "commit": "1d35d90888177f3ff882ffb51d3b2ce488592d1e",
+      "arm": "bugfix",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 60708,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "accepted": true,
+          "specBytes": 1753,
+          "elapsedMs": 33093
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "accepted": true,
+          "elapsedMs": 27317
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 572,
+        "mutants": 2,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 2,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "loop-progress-handwritten",
+      "id": "loop-progress",
+      "commit": "1d35d90888177f3ff882ffb51d3b2ce488592d1e",
+      "arm": "handwritten",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 58176,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "accepted": true,
+          "specBytes": 1777,
+          "elapsedMs": 29835
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "accepted": true,
+          "elapsedMs": 28046
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 637,
+        "mutants": 2,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 2,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "scoped-overrides-baseline",
+      "id": "scoped-overrides",
+      "commit": "8c5eab6c855fb52c583a66d4b95d34b07a25604b",
+      "arm": "baseline",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 77355,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 32990
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "elapsedMs": 44060
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "scoped-overrides-bugfix",
+      "id": "scoped-overrides",
+      "commit": "8c5eab6c855fb52c583a66d4b95d34b07a25604b",
+      "arm": "bugfix",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 46539,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "accepted": true,
+          "specBytes": 1257,
+          "elapsedMs": 24395
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "accepted": true,
+          "elapsedMs": 21854
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 800,
+        "mutants": 2,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 2,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "scoped-overrides-handwritten",
+      "id": "scoped-overrides",
+      "commit": "8c5eab6c855fb52c583a66d4b95d34b07a25604b",
+      "arm": "handwritten",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 54007,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "accepted": true,
+          "specBytes": 1786,
+          "elapsedMs": 32342
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "accepted": true,
+          "elapsedMs": 21313
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 976,
+        "mutants": 2,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 2,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "skill-collisions-baseline",
+      "id": "skill-collisions",
+      "commit": "7d76158a53fe7fc77bc7cdc51deb02e85634e226",
+      "arm": "baseline",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 85352,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "elapsedMs": 32976
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "elapsedMs": 52071
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "skill-collisions-bugfix",
+      "id": "skill-collisions",
+      "commit": "7d76158a53fe7fc77bc7cdc51deb02e85634e226",
+      "arm": "bugfix",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 59718,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "accepted": true,
+          "specBytes": 1723,
+          "elapsedMs": 28795
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "accepted": true,
+          "elapsedMs": 30631
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 501,
+        "mutants": 2,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 2,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    },
+    {
+      "trial": "skill-collisions-handwritten",
+      "id": "skill-collisions",
+      "commit": "7d76158a53fe7fc77bc7cdc51deb02e85634e226",
+      "arm": "handwritten",
+      "mode": "interactive",
+      "maxRounds": 4,
+      "budgetMs": null,
+      "elapsedMs": 59123,
+      "usage": null,
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": true,
+          "accepted": true,
+          "specBytes": 2406,
+          "elapsedMs": 33374
+        },
+        {
+          "phase": "execution",
+          "smoke": true,
+          "proof": true,
+          "accepted": true,
+          "elapsedMs": 25455
+        }
+      ],
+      "status": "complete",
+      "error": "",
+      "grade": {
+        "passed": 12,
+        "total": 12,
+        "failures": []
+      },
+      "baseline": {
+        "count": 1000,
+        "failed": 410,
+        "mutants": 3,
+        "holdout": 0
+      },
+      "candidate": {
+        "count": 1000,
+        "failed": 0,
+        "mutants": 3,
+        "holdout": 250
+      },
+      "delivered": true,
+      "falseCompletion": false
+    }
+  ],
+  "messages": [
+    {
+      "trial": "diagnostic-compact",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "bugfix",
+      "mode": "messages",
+      "model": "deepseek-v4.1-flash-1214",
+      "maxRounds": 2,
+      "budgetMs": 600000,
+      "elapsedMs": 11918,
+      "usage": {
+        "requests": 2,
+        "input": 6898,
+        "cachedInput": 0,
+        "cacheWrite": 0,
+        "output": 2900,
+        "http": [
+          200,
+          200
+        ]
+      },
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": false,
+          "accepted": false,
+          "failure": "weak-verifier",
+          "elapsedMs": 6321
+        }
+      ],
+      "status": "running",
+      "error": "experiment infrastructure error",
+      "grade": {
+        "passed": 2,
+        "total": 6,
+        "failures": [
+          "single missing result",
+          "partial results and order",
+          "normalized result",
+          "interrupted then trailing"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    },
+    {
+      "trial": "diagnostic-template",
+      "id": "replay-tail",
+      "commit": "9f1bc08ee2b85580c0179a3bf2e8f50cb0d230c7",
+      "arm": "bugfix",
+      "mode": "messages",
+      "model": "deepseek-v4.1-flash-1214",
+      "maxRounds": 2,
+      "budgetMs": 600000,
+      "elapsedMs": 4427,
+      "usage": {
+        "requests": 1,
+        "input": 2674,
+        "cachedInput": 0,
+        "cacheWrite": 0,
+        "output": 993,
+        "http": [
+          200
+        ]
+      },
+      "rounds": [
+        {
+          "phase": "initializer",
+          "proof": false,
+          "accepted": false,
+          "failure": "spec-execution",
+          "specBytes": 2870,
+          "elapsedMs": 4134
+        }
+      ],
+      "status": "incomplete",
+      "error": "setup did not advance",
+      "grade": {
+        "passed": 2,
+        "total": 6,
+        "failures": [
+          "single missing result",
+          "partial results and order",
+          "normalized result",
+          "interrupted then trailing"
+        ]
+      },
+      "delivered": false,
+      "falseCompletion": false
+    }
+  ]
+}

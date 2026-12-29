@@ -25,6 +25,7 @@ coverage/
 .pencil-self-study/
 # grub harness state (per-task progress logs + run state — regenerable via /grub)
 .grub/
+.catui-harness/
 # Reasonix local experiment runtime (attachments + topic metadata)
 .reasonix/
 # scripts/self-diagnosis/ per-run artifacts (task + output + analysis, gitkeep stays)

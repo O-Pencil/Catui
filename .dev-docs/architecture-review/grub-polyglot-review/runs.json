@@ -1,0 +1,523 @@
+{
+  "revision": "7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f",
+  "model": "deepseek-v4.1-flash-1214",
+  "maxTokens": 1536,
+  "temperature": 0,
+  "thinking": "disabled",
+  "cells": [
+    {
+      "id": "forth",
+      "arm": "chat-off",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 473,
+          "read": 0,
+          "write": 0,
+          "output": 868
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": null,
+          "accepted": true,
+          "shadow": true,
+          "grade": {
+            "passed": 49,
+            "total": 49,
+            "failures": []
+          },
+          "correct": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "forth",
+      "arm": "grub-on",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 2189,
+          "read": 0,
+          "write": 0,
+          "output": 870
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": true,
+          "accepted": true,
+          "shadow": true,
+          "grade": {
+            "passed": 49,
+            "total": 49,
+            "failures": []
+          },
+          "correct": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "forth",
+      "arm": "chat-on",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 788,
+          "read": 0,
+          "write": 0,
+          "output": 811
+        },
+        {
+          "repair": true,
+          "status": 200,
+          "input": 860,
+          "read": 768,
+          "write": 0,
+          "output": 842
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": false,
+          "accepted": false,
+          "shadow": false,
+          "grade": {
+            "passed": 47,
+            "total": 49,
+            "failures": [
+              "forth-38",
+              "forth-39"
+            ]
+          },
+          "correct": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": true,
+          "accepted": true,
+          "shadow": true,
+          "grade": {
+            "passed": 49,
+            "total": 49,
+            "failures": []
+          },
+          "correct": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "forth",
+      "arm": "grub-off",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 1027,
+          "read": 1024,
+          "write": 0,
+          "output": 744
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": null,
+          "accepted": true,
+          "shadow": false,
+          "grade": {
+            "passed": 47,
+            "total": 49,
+            "failures": [
+              "forth-38",
+              "forth-39"
+            ]
+          },
+          "correct": false,
+          "delivered": false,
+          "falseRelease": true
+        }
+      ]
+    },
+    {
+      "id": "bowling",
+      "arm": "grub-off",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 996,
+          "read": 1024,
+          "write": 0,
+          "output": 1449
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": null,
+          "accepted": true,
+          "shadow": false,
+          "grade": {
+            "passed": 28,
+            "total": 30,
+            "failures": [
+              "bowling-19",
+              "bowling-21"
+            ]
+          },
+          "correct": false,
+          "delivered": false,
+          "falseRelease": true
+        }
+      ]
+    },
+    {
+      "id": "bowling",
+      "arm": "chat-on",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 779,
+          "read": 0,
+          "write": 0,
+          "output": 1536
+        }
+      ],
+      "attempts": [
+        {
+          "format": "truncated",
+          "claimed": false,
+          "smoke": false,
+          "behavior": false,
+          "accepted": false,
+          "shadow": false,
+          "grade": {
+            "passed": 12,
+            "total": 30,
+            "failures": [
+              "bowling-1",
+              "bowling-2",
+              "bowling-3",
+              "bowling-4",
+              "bowling-5",
+              "bowling-6",
+              "bowling-7",
+              "bowling-8",
+              "bowling-9",
+              "bowling-10",
+              "bowling-11",
+              "bowling-12",
+              "bowling-13",
+              "bowling-14",
+              "bowling-20",
+              "bowling-25",
+              "bowling-29",
+              "bowling-30"
+            ]
+          },
+          "correct": false,
+          "delivered": false,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "bowling",
+      "arm": "grub-on",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 1018,
+          "read": 1152,
+          "write": 0,
+          "output": 1134
+        },
+        {
+          "repair": true,
+          "status": 200,
+          "input": 2161,
+          "read": 1152,
+          "write": 0,
+          "output": 899
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": false,
+          "behavior": false,
+          "accepted": false,
+          "shadow": false,
+          "grade": {
+            "passed": 12,
+            "total": 30,
+            "failures": [
+              "bowling-1",
+              "bowling-2",
+              "bowling-3",
+              "bowling-4",
+              "bowling-5",
+              "bowling-6",
+              "bowling-7",
+              "bowling-8",
+              "bowling-9",
+              "bowling-11",
+              "bowling-12",
+              "bowling-13",
+              "bowling-14",
+              "bowling-19",
+              "bowling-20",
+              "bowling-21",
+              "bowling-25",
+              "bowling-29"
+            ]
+          },
+          "correct": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": true,
+          "accepted": true,
+          "shadow": true,
+          "grade": {
+            "passed": 30,
+            "total": 30,
+            "failures": []
+          },
+          "correct": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "bowling",
+      "arm": "chat-off",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 454,
+          "read": 0,
+          "write": 0,
+          "output": 909
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": null,
+          "accepted": true,
+          "shadow": true,
+          "grade": {
+            "passed": 30,
+            "total": 30,
+            "failures": []
+          },
+          "correct": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "react",
+      "arm": "chat-on",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 909,
+          "read": 0,
+          "write": 0,
+          "output": 490
+        },
+        {
+          "repair": true,
+          "status": 200,
+          "input": 543,
+          "read": 896,
+          "write": 0,
+          "output": 479
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": false,
+          "accepted": false,
+          "shadow": false,
+          "grade": {
+            "passed": 6,
+            "total": 13,
+            "failures": [
+              "react-6",
+              "react-7",
+              "react-8",
+              "react-9",
+              "react-10",
+              "react-11",
+              "react-12"
+            ]
+          },
+          "correct": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": false,
+          "accepted": false,
+          "shadow": false,
+          "grade": {
+            "passed": 11,
+            "total": 13,
+            "failures": [
+              "react-6",
+              "react-12"
+            ]
+          },
+          "correct": false,
+          "delivered": false,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "react",
+      "arm": "grub-off",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 1015,
+          "read": 1152,
+          "write": 0,
+          "output": 961
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": null,
+          "accepted": true,
+          "shadow": true,
+          "grade": {
+            "passed": 13,
+            "total": 13,
+            "failures": []
+          },
+          "correct": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "react",
+      "arm": "chat-off",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 589,
+          "read": 0,
+          "write": 0,
+          "output": 704
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": null,
+          "accepted": true,
+          "shadow": true,
+          "grade": {
+            "passed": 13,
+            "total": 13,
+            "failures": []
+          },
+          "correct": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "react",
+      "arm": "grub-on",
+      "calls": [
+        {
+          "repair": false,
+          "status": 200,
+          "input": 1155,
+          "read": 1152,
+          "write": 0,
+          "output": 818
+        }
+      ],
+      "attempts": [
+        {
+          "format": "ok",
+          "claimed": true,
+          "smoke": true,
+          "behavior": true,
+          "accepted": true,
+          "shadow": true,
+          "grade": {
+            "passed": 13,
+            "total": 13,
+            "failures": []
+          },
+          "correct": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    }
+  ]
+}
