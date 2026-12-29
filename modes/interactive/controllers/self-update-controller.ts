@@ -1,11 +1,11 @@
 /**
  * [WHO]: Provides SelfUpdateController, SelfUpdateContext — version check / update / reinstall / restart
  * [FROM]: Depends on @catui/tui (Container/Text/Spacer), config (VERSION/PACKAGE_NAME),
- *         theme, components/update-progress, node:child_process (spawn)
+ *         theme, components/update-progress, controllers/release-channel, node:child_process (spawn)
  * [TO]: Consumed by modes/interactive/interactive-mode.ts (constructs one, delegates /update, /reinstall, startup check)
  * [HERE]: modes/interactive/controllers/self-update-controller.ts — P5 UI slice (UI02, 纯搬)
  *
- * Extracted from InteractiveMode (P5 self-update). Owns the npm-based update/reinstall workflow
+ * Extracted from InteractiveMode (P5 self-update). Owns the GitHub Releases-based update/reinstall workflow
  * and the startup version check — an ops flow that happens to use the TUI for prompts. Reads chat
  * container / render / settings / selector through a narrow SelfUpdateContext (no InteractiveMode
  * reference). Owns estimated progress disposal and cached-chat refreshes. P5 keeps it inside
@@ -17,6 +17,7 @@ import { CachedContainer, type Container, Spacer, Text } from "@catui/tui";
 import { PACKAGE_NAME, VERSION } from "../../../config.js";
 import { UpdateProgressComponent } from "../components/update-progress.js";
 import { theme } from "../theme/theme.js";
+import { fetchLatestRelease, type LatestRelease, RELEASES_PAGE_URL } from "./release-channel.js";
 
 function spawnNpm(args: string[]) {
   if (process.platform === "win32") {
@@ -88,22 +89,14 @@ export class SelfUpdateController {
     this.render();
 
     try {
-      const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}`, {
-        signal: AbortSignal.timeout(10000),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to check for updates: ${response.status}`);
+      const release = await fetchLatestRelease();
+      if (!release) {
+        throw new Error("Failed to check for updates");
       }
 
-      const data = (await response.json()) as {
-        "dist-tags": { latest?: string };
-        homepage?: string;
-      };
-
-      const latestVersion = data["dist-tags"]?.latest ?? "unknown";
+      const latestVersion = release.version;
       const currentVersion = VERSION;
-      const versionComparison = latestVersion !== "unknown" ? this.compareVersion(latestVersion, currentVersion) : 0;
+      const versionComparison = this.compareVersion(latestVersion, currentVersion);
 
       const lines: string[] = [];
       lines.push(theme.fg("accent", "◌ Catui Update Checker"));
@@ -117,7 +110,7 @@ export class SelfUpdateController {
       );
       lines.push("");
 
-      if (latestVersion !== "unknown" && versionComparison > 0) {
+      if (versionComparison > 0) {
         lines.push(theme.fg("success", `✦ New version ${latestVersion} available!`));
         lines.push("");
 
@@ -126,15 +119,15 @@ export class SelfUpdateController {
         this.render();
 
         // Show interactive update options
-        await this.showUpdateOptions(latestVersion);
+        await this.showUpdateOptions(release);
         return;
-      } else if (latestVersion !== "unknown" && versionComparison < 0) {
+      } else if (versionComparison < 0) {
         lines.push(theme.fg("success", "✦ You're ahead!"));
         lines.push("");
         lines.push(
           theme.fg(
             "dim",
-            "You're running a pre-release or newer version than published on npm.",
+            "You're running a pre-release or newer version than the latest GitHub release.",
           ),
         );
       } else {
@@ -163,7 +156,7 @@ export class SelfUpdateController {
         new Text(
           theme.fg(
             "dim",
-            `Visit https://www.npmjs.com/package/${PACKAGE_NAME} to check manually`,
+            `Visit ${RELEASES_PAGE_URL} to check manually`,
           ),
           1,
           0,
@@ -175,9 +168,9 @@ export class SelfUpdateController {
   }
 
   /**
-   * Handle /reinstall command - force clean reinstall.
+   * Handle /reinstall command - force clean reinstall from the latest GitHub Release tarball.
    */
-  handleReinstallCommand(): void {
+  async handleReinstallCommand(): Promise<void> {
     this.chat.addChild(new Spacer(1));
     this.chat.addChild(
       new Text(theme.fg("accent", "◌ Force Reinstalling Catui..."), 1, 0),
@@ -190,6 +183,24 @@ export class SelfUpdateController {
       ),
     );
     this.render();
+
+    let installTarget: string | undefined;
+    try {
+      installTarget = (await fetchLatestRelease())?.tarballUrl;
+    } catch {
+      installTarget = undefined;
+    }
+    if (!installTarget) {
+      this.chat.addChild(
+        new Text(
+          theme.fg("warning", `× Could not find the latest GitHub release. Check ${RELEASES_PAGE_URL}`),
+          1,
+          0,
+        ),
+      );
+      this.render();
+      return;
+    }
 
     // Step 1: Uninstall
     const uninstall = spawnNpm(["uninstall", "-g", PACKAGE_NAME]);
@@ -217,7 +228,7 @@ export class SelfUpdateController {
         );
         this.render();
 
-        const install = spawnNpm(["install", "-g", "--force", `${PACKAGE_NAME}@latest`]);
+        const install = spawnNpm(["install", "-g", "--force", installTarget]);
 
         install.on("close", (installCode) => {
           if (installCode === 0) {
@@ -245,7 +256,7 @@ export class SelfUpdateController {
             );
             this.chat.addChild(
               new Text(
-                theme.fg("dim", `Try running manually: npm uninstall -g ${PACKAGE_NAME} && npm install -g ${PACKAGE_NAME}`),
+                theme.fg("dim", `Try running manually: npm uninstall -g ${PACKAGE_NAME} && npm install -g ${installTarget}`),
                 1,
                 0,
               ),
@@ -282,8 +293,9 @@ export class SelfUpdateController {
     if (autoUpdate === "never") return;
 
     try {
-      const latestVersion = await this.fetchLatestVersion();
-      if (!latestVersion) return;
+      const release = await this.fetchLatestReleaseIfAllowed();
+      if (!release) return;
+      const latestVersion = release.version;
 
       const skippedVersion = this.ctx.getSkippedVersion();
       if (skippedVersion === latestVersion) return;
@@ -292,7 +304,7 @@ export class SelfUpdateController {
 
       if (autoUpdate === "always") {
         // Silent background install — no prompt, no interaction
-        await this.silentInstall(latestVersion);
+        await this.silentInstall(release);
         return;
       }
 
@@ -308,7 +320,7 @@ export class SelfUpdateController {
       if (!choice) return;
 
       if (choice.includes("Update now")) {
-        await this.performUpdate(latestVersion);
+        await this.performUpdate(release);
       } else if (choice.includes("Skip")) {
         this.ctx.setSkippedVersion(latestVersion);
         this.chat.addChild(new Spacer(1));
@@ -332,8 +344,9 @@ export class SelfUpdateController {
 
     this.pollTimer = setInterval(async () => {
       try {
-        const latestVersion = await this.fetchLatestVersion();
-        if (!latestVersion) return;
+        const release = await this.fetchLatestReleaseIfAllowed();
+        if (!release) return;
+        const latestVersion = release.version;
 
         const skippedVersion = this.ctx.getSkippedVersion();
         if (skippedVersion === latestVersion) return;
@@ -344,7 +357,7 @@ export class SelfUpdateController {
         // reinstall it every 30 minutes.
         if (latestVersion === this.lastSilentInstallVersion) return;
 
-        await this.silentInstall(latestVersion);
+        await this.silentInstall(release);
       } catch {
         // Silently fail — don't disturb user
       }
@@ -364,43 +377,32 @@ export class SelfUpdateController {
   }
 
   /**
-   * Fetch the latest version from npm registry.
-   * Returns the version string or undefined if check fails.
+   * Fetch the latest GitHub Release unless the user disabled version checks.
    */
-  private async fetchLatestVersion(): Promise<string | undefined> {
+  private async fetchLatestReleaseIfAllowed(): Promise<LatestRelease | undefined> {
     if (process.env.CATUI_SKIP_VERSION_CHECK || process.env.CATUI_OFFLINE)
       return undefined;
 
-    const response = await fetch(
-      `https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}`,
-      { signal: AbortSignal.timeout(10000) },
-    );
-    if (!response.ok) return undefined;
-
-    const data = (await response.json()) as {
-      "dist-tags"?: { latest?: string };
-      version?: string;
-    };
-    return data["dist-tags"]?.latest ?? data.version ?? undefined;
+    return fetchLatestRelease();
   }
 
   /**
    * Silently install update in background. On success, show a persistent
    * notification banner. No interactive prompts — user discovers it passively.
    */
-  private async silentInstall(latestVersion: string): Promise<void> {
+  private async silentInstall(release: LatestRelease): Promise<void> {
     return new Promise((resolve) => {
-      const child = spawnNpm(["install", "-g", "--force", `${PACKAGE_NAME}@latest`]);
+      const child = spawnNpm(["install", "-g", "--force", release.tarballUrl]);
       child.stdout?.resume();
       child.stderr?.resume();
       let settled = false;
       child.on("close", (code) => {
         if (settled) return;
         settled = true;
-        if (code === 0) this.lastSilentInstallVersion = latestVersion;
+        if (code === 0) this.lastSilentInstallVersion = release.version;
         this.chat.addChild(new Spacer(1));
         this.chat.addChild(new Text(code === 0
-          ? `${theme.fg("success", "☻ Update installed")}\n${theme.fg("dim", `v${latestVersion} · Restart to apply.`)}`
+          ? `${theme.fg("success", "☻ Update installed")}\n${theme.fg("dim", `v${release.version} · Restart to apply.`)}`
           : `${theme.fg("error", "× Background update failed")}\n${theme.fg("dim", `Exit code ${code} · /update to retry`)}`, 1, 0));
         this.render();
         resolve();
@@ -412,7 +414,8 @@ export class SelfUpdateController {
   /**
    * Show interactive update options when a new version is available.
    */
-  private async showUpdateOptions(latestVersion: string): Promise<void> {
+  private async showUpdateOptions(release: LatestRelease): Promise<void> {
+    const latestVersion = release.version;
     const autoUpdate = this.ctx.getAutoUpdate();
     const skippedVersion = this.ctx.getSkippedVersion();
 
@@ -437,7 +440,7 @@ export class SelfUpdateController {
       }
 
       if (skipChoice.includes("Update now")) {
-        await this.performUpdate(latestVersion);
+        await this.performUpdate(release);
         return;
       } else if (skipChoice.includes("Clear skip")) {
         this.ctx.setSkippedVersion(undefined);
@@ -452,7 +455,7 @@ export class SelfUpdateController {
         );
         this.render();
         // Proceed with update
-        await this.performUpdate(latestVersion);
+        await this.performUpdate(release);
         return;
       }
       // Continue without updating
@@ -496,7 +499,7 @@ export class SelfUpdateController {
     }
 
     if (choice.includes("Update now")) {
-      await this.performUpdate(latestVersion);
+      await this.performUpdate(release);
     } else if (choice.includes("Exit")) {
       this.chat.addChild(new Spacer(1));
       this.chat.addChild(
@@ -508,7 +511,7 @@ export class SelfUpdateController {
       );
       this.chat.addChild(
         new Text(
-          theme.fg("dim", `  npm install -g ${PACKAGE_NAME}@latest`),
+          theme.fg("dim", `  npm install -g ${release.tarballUrl}`),
           1,
           0,
         ),
@@ -546,7 +549,7 @@ export class SelfUpdateController {
       );
       this.render();
       // Proceed with update after enabling auto-update
-      await this.performUpdate(latestVersion);
+      await this.performUpdate(release);
     } else if (choice.includes("Disable auto-update")) {
       this.ctx.setAutoUpdate("prompt");
       this.chat.addChild(new Spacer(1));
@@ -562,9 +565,10 @@ export class SelfUpdateController {
   }
 
   /**
-   * Perform the actual npm install update.
+   * Perform the update by installing the release tarball.
    */
-  private async performUpdate(latestVersion: string, retryCount = 0): Promise<void> {
+  private async performUpdate(release: LatestRelease, retryCount = 0): Promise<void> {
+    const latestVersion = release.version;
     this.chat.addChild(new Spacer(1));
     const progress = new UpdateProgressComponent(VERSION, latestVersion, () => this.renderProgress(progress));
     this.activeProgress.add(progress);
@@ -572,7 +576,7 @@ export class SelfUpdateController {
     this.render();
 
     return new Promise((resolve) => {
-      const child = spawnNpm(["install", "-g", "--force", `${PACKAGE_NAME}@latest`]);
+      const child = spawnNpm(["install", "-g", "--force", release.tarballUrl]);
       child.stdout?.resume();
 
       let errorOutput = "";
@@ -646,7 +650,7 @@ export class SelfUpdateController {
           resolve();
 
           // Offer retry option
-          this.showRetryOptions(latestVersion, retryCount);
+          this.showRetryOptions(release, retryCount);
         }
       });
 
@@ -674,7 +678,7 @@ export class SelfUpdateController {
         resolve();
 
         // Offer retry option
-        this.showRetryOptions(latestVersion, retryCount);
+        this.showRetryOptions(release, retryCount);
       });
     });
   }
@@ -682,7 +686,7 @@ export class SelfUpdateController {
   /**
    * Show retry options after a failed update attempt.
    */
-  private async showRetryOptions(latestVersion: string, retryCount: number): Promise<void> {
+  private async showRetryOptions(release: LatestRelease, retryCount: number): Promise<void> {
     await new Promise((r) => setTimeout(r, 500));
 
     const options: string[] = ["1. Try again", "2. Exit and update manually"];
@@ -693,7 +697,7 @@ export class SelfUpdateController {
 
     if (choice?.includes("Try again")) {
       if (retryCount < 3) {
-        await this.performUpdate(latestVersion, retryCount + 1);
+        await this.performUpdate(release, retryCount + 1);
       } else {
         this.chat.addChild(
           new Text(
@@ -704,7 +708,7 @@ export class SelfUpdateController {
         );
         this.chat.addChild(
           new Text(
-            theme.fg("dim", `  npm install -g ${PACKAGE_NAME}@latest`),
+            theme.fg("dim", `  npm install -g ${release.tarballUrl}`),
             1,
             0,
           ),
@@ -722,7 +726,7 @@ export class SelfUpdateController {
       );
       this.chat.addChild(
         new Text(
-          theme.fg("dim", `  npm install -g ${PACKAGE_NAME}@latest`),
+          theme.fg("dim", `  npm install -g ${release.tarballUrl}`),
           1,
           0,
         ),
