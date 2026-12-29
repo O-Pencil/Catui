@@ -1,11 +1,11 @@
 /**
  * [WHO]: OpenAICompletionsOptions, streamOpenAICompletions, streamSimpleOpenAICompletions, convertMessages
- * [FROM]: Depends on openai, ../env-api-keys.js, ../models.js, ../utils/event-stream.js, ../utils/json-parse.js
- * [TO]: Consumed by core/lib/ai/src/index.ts
- * [HERE]: core/lib/ai/src/providers/openai-completions.ts -
+ * [FROM]: OpenAI types, openai-client, message transforms, stream lifecycle and debug logging
+ * [TO]: Lazy provider registry and direct SDK callers
+ * [HERE]: core/lib/ai/src/providers/openai-completions.ts - Chat Completions adapter
  */
 
-import OpenAI from "openai";
+import type OpenAI from "openai";
 import type {
 	ChatCompletionAssistantMessageParam,
 	ChatCompletionChunk,
@@ -16,9 +16,8 @@ import type {
 	ChatCompletionToolMessageParam,
 } from "openai/resources/chat/completions.js";
 import { getEnvApiKey } from "../env-api-keys.js";
-import { calculateCost, supportsXhigh } from "../models.js";
+import { calculateCost } from "../models.js";
 import type {
-	AssistantMessage,
 	Context,
 	Message,
 	Model,
@@ -33,11 +32,11 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../types.js";
+import { copyErrorHeaders, createOutput, failStream, finishStream } from "../stream-message.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { parseStreamingJson } from "../utils/json-parse.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
-import { buildBaseOptions, clampReasoning } from "./simple-options.js";
+import { createOpenAIClient, simpleOpenAIOptions } from "./openai-client.js";
 import { transformMessages } from "./transform-messages.js";
 import { getDebugLogger } from "../debug-logger.js";
 
@@ -91,27 +90,11 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions", OpenA
 	const stream = new AssistantMessageEventStream();
 
 	(async () => {
-		const output: AssistantMessage = {
-			role: "assistant",
-			content: [],
-			api: model.api,
-			provider: model.provider,
-			model: model.id,
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now(),
-		};
+		const output = createOutput(model);
 
 		try {
 			const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
-			const client = createClient(model, context, apiKey, options?.headers);
+			const client = createOpenAIClient(model, context, apiKey, options?.headers);
 			const params = buildParams(model, context, options);
 			options?.onPayload?.(params);
 
@@ -446,34 +429,14 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions", OpenA
 
 			finishCurrentBlock(currentBlock);
 
-			if (options?.signal?.aborted) {
-				throw new Error("Request was aborted");
-			}
-
-			if (output.stopReason === "aborted" || output.stopReason === "error") {
-				throw new Error("An unknown error occurred");
-			}
-
-			stream.push({ type: "done", reason: output.stopReason, message: output });
-			stream.end();
+			finishStream(stream, output, options?.signal);
 		} catch (error) {
-			for (const block of output.content) delete (block as any).index;
-			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-			output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-			// Some providers via OpenRouter give additional information in this field.
-			const rawMetadata = (error as any)?.error?.metadata?.raw;
-			if (rawMetadata) output.errorMessage += `\n${rawMetadata}`;
-			// Extract HTTP headers from API errors for retry-after support
-			if (error && typeof error === "object" && "headers" in error) {
-				const headers = (error as { headers: Record<string, string> }).headers;
-				if (headers && typeof headers === "object") {
-					output.errorHeaders = Object.fromEntries(
-						Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]),
-					);
-				}
-			}
-			stream.push({ type: "error", reason: output.stopReason, error: output });
-			stream.end();
+			failStream(stream, output, options, error, (message, cause) => {
+				// OpenRouter can attach additional upstream details.
+				const raw = (cause as { error?: { metadata?: { raw?: unknown } } })?.error?.metadata?.raw;
+				if (raw) message.errorMessage += `\n${raw}`;
+				copyErrorHeaders(message, cause);
+			});
 		}
 	})();
 
@@ -485,59 +448,9 @@ export const streamSimpleOpenAICompletions: StreamFunction<"openai-completions",
 	context: Context,
 	options?: SimpleStreamOptions,
 ) => {
-	const apiKey = options?.apiKey || getEnvApiKey(model.provider);
-	if (!apiKey) {
-		throw new Error(`No API key for provider: ${model.provider}`);
-	}
-
-	const base = buildBaseOptions(model, options, apiKey);
-	const reasoningEffort = supportsXhigh(model) ? options?.reasoning : clampReasoning(options?.reasoning);
-	const toolChoice = (options as OpenAICompletionsOptions | undefined)?.toolChoice;
-
-	return streamOpenAICompletions(model, context, {
-		...base,
-		reasoningEffort,
-		toolChoice,
-	} satisfies OpenAICompletionsOptions);
+	const { toolChoice, ...request } = simpleOpenAIOptions(model, options);
+	return streamOpenAICompletions(model, context, { ...request, toolChoice: toolChoice as OpenAICompletionsOptions["toolChoice"] });
 };
-
-function createClient(
-	model: Model<"openai-completions">,
-	context: Context,
-	apiKey?: string,
-	optionsHeaders?: Record<string, string>,
-) {
-	if (!apiKey) {
-		if (!process.env.OPENAI_API_KEY) {
-			throw new Error(
-				"OpenAI API key is required. Set OPENAI_API_KEY environment variable or pass it as an argument.",
-			);
-		}
-		apiKey = process.env.OPENAI_API_KEY;
-	}
-
-	const headers = { ...model.headers };
-	if (model.provider === "github-copilot") {
-		const hasImages = hasCopilotVisionInput(context.messages);
-		const copilotHeaders = buildCopilotDynamicHeaders({
-			messages: context.messages,
-			hasImages,
-		});
-		Object.assign(headers, copilotHeaders);
-	}
-
-	// Merge options headers last so they can override defaults
-	if (optionsHeaders) {
-		Object.assign(headers, optionsHeaders);
-	}
-
-	return new OpenAI({
-		apiKey,
-		baseURL: model.baseUrl,
-		dangerouslyAllowBrowser: true,
-		defaultHeaders: headers,
-	});
-}
 
 function buildParams(model: Model<"openai-completions">, context: Context, options?: OpenAICompletionsOptions) {
 	const compat = getCompat(model);

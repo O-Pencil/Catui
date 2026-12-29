@@ -166,21 +166,14 @@ The complete file-level member list for defaults lives in `extensions/builtin/AG
 
 #### loop/ — Recurring Prompt Scheduler
 
-**P3 Contract:**
-`index.ts`: - [WHO]: Extension with /loop command, LOOP_MESSAGE_TYPE renderer, session-scoped recurring scheduler with pause/resume/run-now/max-runs/quiet
-    - [FROM]: core/extensions-host/types, @catui/tui
-    - [HERE]: loop extension entry
+`index.ts`: /loop command, schedule controls, cron tool registration, legacy migration and scheduler lifecycle
 
-`scheduler-controller.ts`: SchedulerController - in-memory recurring task store with pause/resume/run-now, MAX_SCHEDULED_TASKS=50
-
-`scheduler-parser.ts`: Loop command parsing with flags/subcommands, parseSchedulerCommand/parseDurationSpec/buildSchedulerHelp
-
-`scheduler-types.ts`: Scheduled loop types, LoopPayloadKind/ScheduledLoopTask/LoopStartSpec/ParsedSchedulerCommand
+`loop-skill.ts`: Builds usage text and model-facing instructions for /loop arguments
 
 `cron/`: Unified cron scheduler (modeled on CC) — durable task store at `<agentDir>/cron/scheduled_tasks.json` with one-shot migration from the legacy `<project>/.claude/scheduled_tasks.json` layout
   `cron-tasks.ts`: CronTask type + add/read/write/remove + getCronFilePath() under `<agentDir>/cron/scheduled_tasks.json`
   `cron-tasks-lock.ts`: Scheduler lease lock at `<agentDir>/cron/scheduled_tasks.lock` (O_EXCL atomic create, PID liveness probe, stale recovery)
-  `cron-scheduler.ts`: Non-React scheduler core; chokidar watcher on the cron file, 1s tick loop, jitter, missed-task detection
+  `cron-scheduler.ts`: Directory-backed scheduler with a chokidar watcher, 1s tick loop, jitter and missed-task detection
   `cron-parser.ts`: 5-field cron expression parser and next-fire-time computation
   `index.ts`: barrel for the cron sub-package
 
@@ -238,7 +231,7 @@ The complete file-level member list for defaults lives in `extensions/builtin/AG
 
 `workflow-template.ts`: Local /workflow templates with checked dependencies, role models, spend limits by assignment count and time, and confirmed team launch
 
-`team-parser.ts`: Team command parsing
+`team-parser.ts`: Team command parsing with root aliases and colon subcommands
 
 `team-types.ts`: Team-specific types
 

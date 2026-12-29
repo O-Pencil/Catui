@@ -1,6 +1,6 @@
 /**
  * [WHO]: TaskUpdate tool - updates a task's fields, status, and block relationships
- * [FROM]: Depends on @sinclair/typebox, ../task-store, ../task-types
+ * [FROM]: TypeBox, agent and TUI types, theme, task store and shared task schema
  * [TO]: Consumed by task extension via registerTool()
  * [HERE]: extensions/builtin/task/task-tools/task-update-tool.ts
  */
@@ -12,8 +12,7 @@ import type { ExtensionContext } from "../../../../core/extensions-host/types.js
 import { Container, Text, type Component } from "@catui/tui";
 import type { Theme } from "../../../../core/theme-contract.js";
 import { blockTask, deleteTask, getTask, updateTask, listTasks } from "../task-store.js";
-import { TaskStatusValues } from "../task-types.js";
-import type { TaskStatus, TaskUpdateStatus } from "../task-types.js";
+import { type Task, TaskUpdateStatusValues } from "../task-types.js";
 
 const taskUpdateSchema = Type.Object({
 	taskId: Type.String({ description: "The ID of the task to update" }),
@@ -27,7 +26,7 @@ const taskUpdateSchema = Type.Object({
 	),
 	status: Type.Optional(
 		Type.Union(
-			[...TaskStatusValues, "deleted"].map(s => Type.Literal(s)),
+			TaskUpdateStatusValues.map(s => Type.Literal(s)),
 			{ description: "New status for the task. Use 'deleted' to remove the task." },
 		),
 	),
@@ -180,32 +179,10 @@ Set up task dependencies:
 					};
 				}
 
-				const updatedFields: string[] = [];
-				const updates: Partial<{
-					subject: string;
-					description: string;
-					activeForm: string;
-					status: TaskStatus;
-					owner: string;
-					metadata: Record<string, unknown>;
-				}> = {};
-
-				// Update basic fields
-				if (params.subject !== undefined && params.subject !== existingTask.subject) {
-					updates.subject = params.subject;
-					updatedFields.push("subject");
-				}
-				if (params.description !== undefined && params.description !== existingTask.description) {
-					updates.description = params.description;
-					updatedFields.push("description");
-				}
-				if (params.activeForm !== undefined && params.activeForm !== existingTask.activeForm) {
-					updates.activeForm = params.activeForm;
-					updatedFields.push("activeForm");
-				}
-				if (params.owner !== undefined && params.owner !== existingTask.owner) {
-					updates.owner = params.owner;
-					updatedFields.push("owner");
+				const updates: Partial<Omit<Task, "id">> = {};
+				for (const key of ["subject", "description", "activeForm", "owner"] as const) {
+					const value = params[key];
+					if (value !== undefined && value !== existingTask[key]) updates[key] = value;
 				}
 
 				// Metadata merge
@@ -219,7 +196,6 @@ Set up task dependencies:
 						}
 					}
 					updates.metadata = merged;
-					updatedFields.push("metadata");
 				}
 
 				// Status handling
@@ -245,13 +221,13 @@ Set up task dependencies:
 					}
 
 					if (params.status !== existingTask.status) {
-						updates.status = params.status as TaskStatus;
-						updatedFields.push("status");
+						updates.status = params.status;
 					}
 				}
 
 				// Apply updates
-				if (Object.keys(updates).length > 0) {
+				const updatedFields = Object.keys(updates);
+				if (updatedFields.length > 0) {
 					await updateTask(ctx.agentDir, taskListId, params.taskId, updates);
 				}
 
@@ -274,10 +250,7 @@ Set up task dependencies:
 				}
 
 				// Build result
-				const statusChange =
-					params.status !== undefined && params.status !== existingTask.status && params.status !== "deleted"
-						? { from: existingTask.status, to: params.status }
-						: undefined;
+				const statusChange = updates.status !== undefined ? { from: existingTask.status, to: updates.status } : undefined;
 
 				let resultContent = `Updated task #${params.taskId} ${updatedFields.join(", ")}`;
 

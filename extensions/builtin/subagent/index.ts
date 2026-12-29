@@ -1,6 +1,6 @@
 /**
- * [WHO]: SubAgent commands, local task recovery and confirmation, per-turn /changes /diff /review /undo /checkpoint
- * [FROM]: Depends on @catui/tui, core/extensions-host/types, ./subagent-runner, ./subagent-parser, ./change-history
+ * [WHO]: SubAgent command dispatch and report delivery, local task recovery, /changes /diff /review /undo /checkpoint
+ * [FROM]: Depends on @catui/tui, core/extensions-host/types, ./subagent-runner, ./subagent-parser, ./subagent-types, ./change-history
  * [TO]: Consumed by builtin-extensions.ts as default extension
  * [HERE]: extensions/builtin/subagent/index.ts - entry point for subagent extension
  */
@@ -9,6 +9,7 @@ import { Box, Container, Spacer, Text } from "@catui/tui";
 import type { ExtensionAPI, ExtensionContext } from "../../../core/extensions-host/types.js";
 import { SubAgentRunner } from "./subagent-runner.js";
 import { buildSubAgentHelp, parseSubAgentCommand } from "./subagent-parser.js";
+import type { SubAgentRunReport } from "./subagent-types.js";
 import { ChangeHistory } from "./change-history.js";
 
 const SUBAGENT_MESSAGE_TYPE = "subagent";
@@ -25,6 +26,16 @@ const SUBAGENT_RUN_COMPLETIONS = [
 	{ value: "--write", label: "--write", description: "Allow changes in an isolated workspace" },
 ] as const;
 
+const subagentCommands = {
+	"subagent": "Run or inspect a background helper task",
+	"subagent:run": "Start a background helper task (/subagent:run <task> [--write])",
+	"subagent:stop": "Stop the active background helper task",
+	"subagent:status": "Show current background helper status",
+	"subagent:report": "Show the latest background helper report",
+	"subagent:merge": "Preview a three-way merge of non-overlapping text edits",
+	"subagent:apply": "Accept the reviewed patch or one file (/subagent:apply [path])",
+};
+
 const changeCommands = {
 	changes: "List captured file edits and shell checks (/changes [turn|list])",
 	diff: "Show the local patch for a recorded turn (/diff [turn])",
@@ -38,6 +49,10 @@ function printable(text: string): string {
 }
 
 export default async function subagentExtension(api: ExtensionAPI): Promise<void> {
+	function show(content: string, details?: SubAgentRunReport): void {
+		api.sendMessage({ customType: SUBAGENT_MESSAGE_TYPE, content, display: true, ...(details && { details }) });
+	}
+
 	const sessions = new Map<string, { runner: SubAgentRunner; history: ChangeHistory }>();
 	function local(ctx: ExtensionContext) {
 		const sessionId = ctx.sessionManager.getSessionId();
@@ -164,10 +179,9 @@ export default async function subagentExtension(api: ExtensionAPI): Promise<void
 		return container;
 	});
 
-	const commandNames = ["subagent", "subagent:run", "subagent:stop", "subagent:status", "subagent:report", "subagent:merge", "subagent:apply"] as const;
-	for (const commandName of commandNames) {
+	for (const [commandName, description] of Object.entries(subagentCommands)) {
 		api.registerCommand(commandName, {
-			description: getCommandDescription(commandName),
+			description,
 			getArgumentCompletions: (argumentPrefix, context) => getArgumentCompletions(commandName, argumentPrefix, context),
 			handler: async (args: string, ctx) => {
 				const parsed = parseSubAgentCommand(commandName, args);
@@ -182,7 +196,7 @@ export default async function subagentExtension(api: ExtensionAPI): Promise<void
 
 				switch (parsed.command) {
 					case "help": {
-						api.sendMessage({ customType: SUBAGENT_MESSAGE_TYPE, content: buildSubAgentHelp(), display: true });
+						show(buildSubAgentHelp());
 						break;
 					}
 
@@ -194,11 +208,9 @@ export default async function subagentExtension(api: ExtensionAPI): Promise<void
 
 						const model = ctx.model;
 
-						api.sendMessage({
-							customType: SUBAGENT_MESSAGE_TYPE,
-							content: `Starting SubAgent run (${parsed.options?.write ? "isolated write workspace" : "read-only"})...\n\nTask: ${parsed.task}${model ? `\nModel: ${model.id ?? model.name ?? "unknown"}` : ""}`,
-							display: true,
-						});
+						const access = parsed.options?.write ? "isolated write workspace" : "read-only";
+						const modelLine = model ? `\nModel: ${model.id ?? model.name ?? "unknown"}` : "";
+						show(`Starting SubAgent run (${access})...\n\nTask: ${parsed.task}${modelLine}`);
 
 						try {
 							const report = await subRunner.run(parsed.task, {
@@ -231,12 +243,7 @@ export default async function subagentExtension(api: ExtensionAPI): Promise<void
 								lines.push("Review the patch, then accept with /subagent:apply [path]. Preview disjoint text merges with /subagent:merge.");
 							}
 
-							api.sendMessage({
-								customType: SUBAGENT_MESSAGE_TYPE,
-								content: lines.join("\n"),
-								display: true,
-								details: report,
-							});
+							show(lines.join("\n"), report);
 						} catch (error: unknown) {
 							const message = error instanceof Error ? error.message : String(error);
 							ctx.ui.notify(printable(`Error: ${message}`), "error");
@@ -246,31 +253,19 @@ export default async function subagentExtension(api: ExtensionAPI): Promise<void
 
 					case "stop": {
 						await subRunner.stop();
-						api.sendMessage({
-							customType: SUBAGENT_MESSAGE_TYPE,
-							content: "Stopped. Any isolated workspace was retained for manual inspection." +
-								(lastReport?.workspacePath ? "\n" + lastReport.workspacePath : ""),
-							display: true,
-						});
+						show("Stopped. Any isolated workspace was retained for manual inspection." +
+								(lastReport?.workspacePath ? "\n" + lastReport.workspacePath : ""));
 						break;
 					}
 
 					case "status": {
-						api.sendMessage({
-							customType: SUBAGENT_MESSAGE_TYPE,
-							content: printable(subRunner.getStatusText()),
-							display: true,
-						});
+						show(printable(subRunner.getStatusText()));
 						break;
 					}
 
 					case "report": {
 						if (!lastReport) {
-							api.sendMessage({
-								customType: SUBAGENT_MESSAGE_TYPE,
-								content: "No SubAgent report available.",
-								display: true,
-							});
+							show("No SubAgent report available.");
 							break;
 						}
 						const lines = [
@@ -291,12 +286,7 @@ export default async function subagentExtension(api: ExtensionAPI): Promise<void
 							lastReport.summary || "(no summary)",
 							...(lastReport.patchPreview ? ["", "Patch Preview:", lastReport.patchPreview] : []),
 						];
-						api.sendMessage({
-							customType: SUBAGENT_MESSAGE_TYPE,
-							content: lines.join("\n"),
-							display: true,
-							details: lastReport,
-						});
+						show(lines.join("\n"), lastReport);
 						break;
 					}
 
@@ -343,23 +333,4 @@ function getArgumentCompletions(
 				: [];
 	const matches = values.filter((value) => value.value.startsWith(prefix));
 	return matches.length > 0 ? matches.map((value) => ({ ...value })) : null;
-}
-
-function getCommandDescription(commandName: string): string {
-	switch (commandName) {
-		case "subagent:run":
-			return "Start a background helper task (/subagent:run <task> [--write])";
-		case "subagent:stop":
-			return "Stop the active background helper task";
-		case "subagent:status":
-			return "Show current background helper status";
-		case "subagent:report":
-			return "Show the latest background helper report";
-		case "subagent:merge":
-			return "Preview a three-way merge of non-overlapping text edits";
-		case "subagent:apply":
-			return "Accept the reviewed patch or one file (/subagent:apply [path])";
-		default:
-			return "Run or inspect a background helper task";
-	}
 }

@@ -1,21 +1,20 @@
 /**
  * [WHO]: ApiProvider, registerApiProvider, registerApiProviderLoader, getApiProvider, ensureApiProvider, reset helpers
- * [FROM]: Depends on core AI stream/model types for provider contracts
+ * [FROM]: Depends on AI types, event streams and shared stream errors
  * [TO]: Consumed by core/lib/ai/src/stream.ts and providers/register-builtins.ts for provider dispatch
  * [HERE]: core/lib/ai/src/api-registry.ts - provider registry plus runtime lazy-loader registry
  */
 
 import type {
 	Api,
-	AssistantMessage,
 	AssistantMessageEventStreamContract,
 	Context,
 	Model,
 	SimpleStreamOptions,
 	StreamFunction,
 	StreamOptions,
-	Usage,
 } from "./types.js";
+import { MISSING_RESULT, streamError } from "./stream-message.js";
 import { AssistantMessageEventStream } from "./utils/event-stream.js";
 
 export type ApiStreamFunction = (
@@ -76,72 +75,15 @@ function wrapStream<TApi extends Api, TOptions extends StreamOptions>(
 	};
 }
 
-function wrapStreamSimple<TApi extends Api>(
-	api: TApi,
-	streamSimple: StreamFunction<TApi, SimpleStreamOptions>,
-): ApiStreamSimpleFunction {
-	return (model, context, options) => {
-		if (model.api !== api) {
-			throw new Error(`Mismatched api: ${model.api} expected ${api}`);
-		}
-		return streamSimple(model as Model<TApi>, context, options);
-	};
-}
-
-function emptyUsage(): Usage {
-	return {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	};
-}
-
-function getErrorMessage(error: unknown): string {
-	if (error instanceof Error) return error.message;
-	if (typeof error === "string") return error;
-	return JSON.stringify(error) ?? String(error);
-}
-
-function createProviderLoadErrorMessage<TApi extends Api>(
-	model: Pick<Model<TApi>, "api" | "provider" | "id">,
-	error: unknown,
-): AssistantMessage {
-	return {
-		role: "assistant",
-		content: [],
-		api: model.api,
-		provider: model.provider,
-		model: model.id,
-		stopReason: "error",
-		errorMessage: getErrorMessage(error),
-		usage: emptyUsage(),
-		timestamp: Date.now(),
-	};
-}
-
-function createMissingProviderResultMessage<TApi extends Api>(
-	model: Pick<Model<TApi>, "api" | "provider" | "id">,
-): AssistantMessage {
-	return createProviderLoadErrorMessage(model, new Error("Provider stream ended without a final assistant message"));
-}
-
 function createLazyProvider(api: Api): ApiProviderInternal {
-	return {
-		api,
-		stream: (model, context, options) => {
-			const stream = new AssistantMessageEventStream();
-			void pipeLazyProviderStream(api, model, context, options, stream, "stream");
-			return stream;
-		},
-		streamSimple: (model, context, options) => {
-			const stream = new AssistantMessageEventStream();
-			void pipeLazyProviderStream(api, model, context, options, stream, "streamSimple");
-			return stream;
-		},
-	};
+	function forward(method: "stream" | "streamSimple"): ApiStreamFunction {
+		return (model, context, options) => {
+			const output = new AssistantMessageEventStream();
+			void pipeLazyProviderStream(api, model, context, options, output, method);
+			return output;
+		};
+	}
+	return { api, stream: forward("stream"), streamSimple: forward("streamSimple") };
 }
 
 async function pipeLazyProviderStream(
@@ -157,18 +99,15 @@ async function pipeLazyProviderStream(
 		if (!provider) {
 			throw new Error(`No API provider registered for api: ${api}`);
 		}
-		const source =
-			method === "stream"
-				? provider.stream(model, context, options as StreamOptions)
-				: provider.streamSimple(model, context, options as SimpleStreamOptions);
+		const source = provider[method](model, context, options);
 		for await (const event of source) {
 			output.push(event);
 		}
 		if (!source.resultIfResolved()) {
-			output.push({ type: "error", reason: "error", error: createMissingProviderResultMessage(model) });
+			output.push({ type: "error", reason: "error", error: streamError(model, MISSING_RESULT) });
 		}
 	} catch (error) {
-		output.push({ type: "error", reason: "error", error: createProviderLoadErrorMessage(model, error) });
+		output.push({ type: "error", reason: "error", error: streamError(model, error) });
 	}
 }
 
@@ -180,7 +119,7 @@ export function registerApiProvider<TApi extends Api, TOptions extends StreamOpt
 		provider: {
 			api: provider.api,
 			stream: wrapStream(provider.api, provider.stream),
-			streamSimple: wrapStreamSimple(provider.api, provider.streamSimple),
+			streamSimple: wrapStream(provider.api, provider.streamSimple),
 		},
 		sourceId,
 	});

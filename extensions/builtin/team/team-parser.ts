@@ -1,6 +1,6 @@
 /**
- * [WHO]: Team command parser - /team:* subcommands including harness/preset/dashboard/status helpers
- * [FROM]: No external deps
+ * [WHO]: Team parser and argument completions for /team and /team:* commands
+ * [FROM]: Preset, role and mode types in ./team-types
  * [TO]: Consumed by index.ts
  * [HERE]: extensions/builtin/team/team-parser.ts
  *
@@ -204,6 +204,13 @@ export function getTeamArgumentCompletions(
 		: null;
 }
 
+// Keep legacy prefix matches for status, progress, psyche and task. Other
+// root aliases require a space before their argument or they are auto tasks.
+const ROOT_PREFIXES = [
+	"spawn ", "send ", "status", "stop ", "terminate ", "approve ", "mode ",
+	"preset ", "progress", "psyche", "task", "mail ", "allow-path ",
+];
+
 /**
  * Parse a /team command invocation.
  */
@@ -211,7 +218,7 @@ export function parseTeamCommand(commandName: string, args = ""): ParsedTeamComm
 	const trimmedArgs = args.trim();
 
 	switch (commandName) {
-		case "team":
+		case "team": {
 			if (!trimmedArgs) {
 				return { command: "list" };
 			}
@@ -221,53 +228,11 @@ export function parseTeamCommand(commandName: string, args = ""): ParsedTeamComm
 			if (trimmedArgs === "legacy" || trimmedArgs.startsWith("legacy rebuild ")) {
 				return parseTeamCommand("team:legacy", trimmedArgs.slice(6));
 			}
-			// Try to parse as subcommand with colon syntax fallback
-			if (trimmedArgs.startsWith("spawn ")) {
-				return parseSpawnArgs(trimmedArgs.slice(6));
-			}
-			if (trimmedArgs.startsWith("send ")) {
-				return parseSendArgs(trimmedArgs.slice(5));
-			}
-			if (trimmedArgs.startsWith("status")) {
-				return parseStatusArgs(trimmedArgs.slice(6).trim());
-			}
-			if (trimmedArgs.startsWith("stop ")) {
-				return { command: "stop", target: trimmedArgs.slice(5).trim() };
-			}
-			if (trimmedArgs.startsWith("terminate ")) {
-				return { command: "terminate", target: trimmedArgs.slice(10).trim() };
-			}
-			if (trimmedArgs === "approve") {
-				return { command: "approve" };
-			}
-			if (trimmedArgs.startsWith("approve ")) {
-				return { command: "approve", requestId: trimmedArgs.slice(8).trim() || undefined };
-			}
-			if (trimmedArgs.startsWith("mode ")) {
-				return parseModeArgs(trimmedArgs.slice(5));
-			}
-			if (trimmedArgs.startsWith("preset ")) {
-				return parsePresetArgs(trimmedArgs.slice(7));
-			}
-			if (trimmedArgs === "dashboard") {
-				return { command: "dashboard" };
-			}
-			if (trimmedArgs.startsWith("progress")) {
-				return parseTargetOnly("progress", trimmedArgs.slice(8).trim());
-			}
-			if (trimmedArgs.startsWith("psyche")) {
-				return parseTargetOnly("psyche", trimmedArgs.slice(6).trim());
-			}
-			if (trimmedArgs.startsWith("task")) {
-				return parseTaskArgs(trimmedArgs.slice(4).trim());
-			}
-			if (trimmedArgs.startsWith("mail ")) {
-				return parseMailArgs(trimmedArgs.slice(5));
-			}
-			if (trimmedArgs.startsWith("allow-path ")) {
-				return parseAllowPathArgs(trimmedArgs.slice(11));
-			}
+			if (trimmedArgs === "approve" || trimmedArgs === "dashboard") return { command: trimmedArgs };
+			const prefix = ROOT_PREFIXES.find(key => trimmedArgs.startsWith(key));
+			if (prefix) return parseTeamCommand("team:" + prefix.trimEnd(), trimmedArgs.slice(prefix.length));
 			return { command: "auto", taskDescription: trimmedArgs };
+		}
 
 		case "team:legacy": {
 			if (!trimmedArgs) return { command: "legacy" };
@@ -279,7 +244,7 @@ export function parseTeamCommand(commandName: string, args = ""): ParsedTeamComm
 		case "team:send":
 			return parseSendArgs(trimmedArgs);
 		case "team:status":
-			return parseStatusArgs(trimmedArgs);
+			return parseTargetOnly("status", trimmedArgs);
 		case "team:stop":
 			return trimmedArgs ? { command: "stop", target: trimmedArgs } : null;
 		case "team:terminate":
@@ -345,11 +310,6 @@ function parseSendArgs(rawArgs: string): ParsedTeamCommand | null {
 	return { command: "send", target, message };
 }
 
-function parseStatusArgs(rawArgs: string): ParsedTeamCommand | null {
-	const target = rawArgs.trim();
-	return { command: "status", target: target || undefined };
-}
-
 function parseModeArgs(rawArgs: string): ParsedTeamCommand | null {
 	const parts = rawArgs.trim().split(/\s+/);
 	if (parts.length < 2) return null;
@@ -375,7 +335,7 @@ function parsePresetArgs(rawArgs: string): ParsedTeamCommand | null {
 	return { command: "preset", presetName: preset, taskDescription };
 }
 
-function parseTargetOnly(command: "progress" | "psyche", rawArgs: string): ParsedTeamCommand {
+function parseTargetOnly(command: "status" | "progress" | "psyche", rawArgs: string): ParsedTeamCommand {
 	const target = rawArgs.trim();
 	return { command, target: target || undefined };
 }

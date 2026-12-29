@@ -1,0 +1,3 @@
+# E01. Tool calls
+
+Serial execution, concurrent batches and the compatibility orchestrator repeat policy, approval, validation, execution and finalization work. Share matching operations in an agent-core implementation file and reuse existing result and trace contracts. Keep compatibility entry points. Preserve tool input updates, skips, failures, cancellation, duration and trace boundaries, approval checkpoint identity, result truncation and message order. Keep steering and batch barriers with each scheduler. Compare deterministic event logs and per-call side effects in both implementations. Check the streaming executor's denial handling separately.

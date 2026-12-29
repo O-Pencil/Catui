@@ -1,5 +1,5 @@
 /**
- * [WHO]: Verifies loop extension scheduler lifecycle ownership and cleanup
+ * [WHO]: Verifies loop extension scheduler lifecycle ownership, disabled startup and cleanup
  * [FROM]: Depends on node:test, node:assert, node:fs, node:os, node:path, extensions/builtin/loop
  * [TO]: Guards built-in extension metadata lifecycle contract for the default loop extension
  * [HERE]: test/loop-lifecycle.test.ts - focused session_start/session_shutdown coverage for loop timers
@@ -11,6 +11,24 @@ import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "../core/extensions-host/types.js";
 import loopExtension from "../extensions/builtin/loop/index.js";
+import { createCronScheduler } from "../extensions/builtin/loop/cron/cron-scheduler.js";
+
+test("scheduler stays inactive without a directory, including assistant mode and restarts", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	for (const assistantMode of [false, true]) {
+		const scheduler = createCronScheduler({
+			assistantMode,
+			isLoading: () => assert.fail("inactive scheduler ticked"),
+			onFire: () => assert.fail("inactive scheduler fired"),
+		});
+		for (let run = 0; run < 2; run++) {
+			scheduler.start();
+			t.mock.timers.tick(10000);
+			assert.equal(scheduler.getNextFireTime(), null);
+			scheduler.stop();
+		}
+	}
+});
 
 function createApiHarness(agentDir: string) {
 	const handlers = new Map<string, Array<(event?: unknown, ctx?: unknown) => unknown>>();
@@ -43,7 +61,7 @@ test("loop clears owned scheduler timers on session shutdown", async () => {
 	const handles: unknown[] = [];
 	const cleared = new Set<unknown>();
 
-	globalThis.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+	globalThis.setInterval = ((handler: Parameters<typeof setInterval>[0], timeout?: number, ...args: unknown[]) => {
 		const handle = { handler, timeout, args };
 		handles.push(handle);
 		return handle as unknown as ReturnType<typeof setInterval>;

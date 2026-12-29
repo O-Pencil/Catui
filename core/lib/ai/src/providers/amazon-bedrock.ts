@@ -1,8 +1,8 @@
 /**
  * [WHO]: BedrockOptions, streamBedrock, streamSimpleBedrock
- * [FROM]: Depends on ../models.js, ../utils/event-stream.js, ../utils/json-parse.js, ../utils/sanitize-unicode.js, ./simple-options.js
- * [TO]: Consumed by core/lib/ai/src/index.ts
- * [HERE]: core/lib/ai/src/providers/amazon-bedrock.ts -
+ * [FROM]: Bedrock SDK, model costs, stream lifecycle, message transforms and simple options
+ * [TO]: Lazy provider registry and direct SDK callers
+ * [HERE]: core/lib/ai/src/providers/amazon-bedrock.ts - Converse streaming adapter
  */
 
 import {
@@ -29,7 +29,6 @@ import {
 
 import { calculateCost } from "../models.js";
 import type {
-	Api,
 	AssistantMessage,
 	CacheRetention,
 	Context,
@@ -46,10 +45,11 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../types.js";
+import { createOutput, failStream, finishStream } from "../stream-message.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { parseStreamingJson } from "../utils/json-parse.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-import { adjustMaxTokensForThinking, buildBaseOptions, clampReasoning } from "./simple-options.js";
+import { adjustMaxTokensForThinking, buildBaseOptions, clampReasoning, resolveCacheRetention } from "./simple-options.js";
 import { transformMessages } from "./transform-messages.js";
 
 export interface BedrockOptions extends StreamOptions {
@@ -74,23 +74,7 @@ export const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOpt
 	const stream = new AssistantMessageEventStream();
 
 	(async () => {
-		const output: AssistantMessage = {
-			role: "assistant",
-			content: [],
-			api: "bedrock-converse-stream" as Api,
-			provider: model.provider,
-			model: model.id,
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now(),
-		};
+		const output = createOutput(model, "bedrock-converse-stream");
 
 		const blocks = output.content as Block[];
 
@@ -195,25 +179,10 @@ export const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOpt
 				}
 			}
 
-			if (options.signal?.aborted) {
-				throw new Error("Request was aborted");
-			}
-
-			if (output.stopReason === "error" || output.stopReason === "aborted") {
-				throw new Error("An unknown error occurred");
-			}
-
-			stream.push({ type: "done", reason: output.stopReason, message: output });
-			stream.end();
+			finishStream(stream, output, options.signal);
 		} catch (error) {
-			for (const block of output.content) {
-				delete (block as Block).index;
-				delete (block as Block).partialJson;
-			}
-			output.stopReason = options.signal?.aborted ? "aborted" : "error";
-			output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-			stream.push({ type: "error", reason: output.stopReason, error: output });
-			stream.end();
+			for (const block of blocks) delete block.partialJson;
+			failStream(stream, output, options, error);
 		}
 	})();
 
@@ -419,23 +388,6 @@ function mapThinkingLevelToEffort(
 		default:
 			return "high";
 	}
-}
-
-/**
- * Resolve cache retention preference.
- * Defaults to "short" and uses CATUI_CACHE_RETENTION (or legacy NANOPENCIL_CACHE_RETENTION) for backward compatibility.
- */
-function resolveCacheRetention(cacheRetention?: CacheRetention): CacheRetention {
-	if (cacheRetention) {
-		return cacheRetention;
-	}
-	if (
-		typeof process !== "undefined" &&
-		(process.env.CATUI_CACHE_RETENTION ?? process.env.NANOPENCIL_CACHE_RETENTION) === "long"
-	) {
-		return "long";
-	}
-	return "short";
 }
 
 /**

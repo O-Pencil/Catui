@@ -1,11 +1,11 @@
 /**
- * [WHO]: buildBaseOptions, clampReasoning, adjustMaxTokensForThinking
- * [FROM]: No external dependencies
- * [TO]: Consumed by core/lib/ai/src/index.ts
- * [HERE]: core/lib/ai/src/providers/simple-options.ts -
+ * [WHO]: buildBaseOptions, clampReasoning, adjustMaxTokensForThinking, resolveCacheRetention
+ * [FROM]: AI option types and cache preference environment variables
+ * [TO]: SDK request builders
+ * [HERE]: core/lib/ai/src/providers/simple-options.ts - cross-provider request options
  */
 
-import type { Api, Model, SimpleStreamOptions, StreamOptions, ThinkingBudgets, ThinkingLevel } from "../types.js";
+import type { Api, CacheRetention, Model, SimpleStreamOptions, StreamOptions, ThinkingBudgets, ThinkingLevel } from "../types.js";
 
 export function buildBaseOptions(model: Model<Api>, options?: SimpleStreamOptions, apiKey?: string): StreamOptions {
 	return {
@@ -50,4 +50,21 @@ export function adjustMaxTokensForThinking(
 	}
 
 	return { maxTokens, thinkingBudget };
+}
+
+/**
+ * Resolve cache retention preference.
+ * Defaults to "short" and uses CATUI_CACHE_RETENTION (or legacy NANOPENCIL_CACHE_RETENTION) for backward compatibility.
+ */
+export function resolveCacheRetention(cacheRetention?: CacheRetention): CacheRetention {
+	if (cacheRetention) {
+		return cacheRetention;
+	}
+	if (
+		typeof process !== "undefined" &&
+		(process.env.CATUI_CACHE_RETENTION ?? process.env.NANOPENCIL_CACHE_RETENTION) === "long"
+	) {
+		return "long";
+	}
+	return "short";
 }

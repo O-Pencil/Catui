@@ -6,7 +6,7 @@ Member List
 - index.ts: AgentTeam extension entry and task controls, /team <task>, /team:legacy/:spawn/:preset/:send/:status/:progress/:psyche/:dashboard/:task/:mail/:allow-path/:stop/:terminate/:approve/:mode commands, TEAM_MESSAGE_TYPE speaker-stream renderer, realtime status/dashboard updates
 - team-types.ts: TeammateRole/TeammateMode/TeammateStatus/TeamTask/HarnessState/PsycheWeights/TeamUtterance/Handoff/LeaderPlan/AgentLiveView/TeammateIdentity/PersistedTeammate/TeamSpawnSpec/TeamSendResult types
 - team-state-store.ts: TeamStateStore, teamProject and workspaceIdentity scope teammates to their checkout. listLegacyTeammates reads only safe identity fields from unbound files.
-- team-parser.ts: Team command parser - parseTeamCommand/buildTeamHelp for /team:* subcommands
+- team-parser.ts: Team command parser, completion and help for /team root aliases and /team:* subcommands
 - team-runtime.ts: TeamRuntime owns checkout membership, profile-bound and cancellable sends, durable tasks, transcripts, mail and permissions
 - team-runtime-helpers.ts: Teammate prompts, model role routing, harness turns, live events, tool selection, path guards, labels and text helpers
 - team-ui.ts: Team message rendering, pending permission rows, list/status/task formatting, dashboard and live observer helpers

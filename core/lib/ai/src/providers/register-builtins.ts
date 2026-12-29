@@ -5,89 +5,40 @@
  * [HERE]: core/lib/ai/src/providers/register-builtins.ts - lazy registration boundary for built-in AI providers
  */
 
-import { clearApiProviders, registerApiProviderLoader } from "../api-registry.js";
+import { type ApiProvider, clearApiProviders, registerApiProviderLoader } from "../api-registry.js";
+
+import type { KnownApi, StreamOptions } from "../types.js";
+
+function register<Api extends KnownApi, Module, Options extends StreamOptions>(
+	api: Api,
+	load: () => Promise<Module>,
+	select: (module: Module) => [ApiProvider<Api, Options>["stream"], ApiProvider<Api>["streamSimple"]],
+): void {
+	registerApiProviderLoader(api, async () => {
+		const [stream, streamSimple] = select(await load());
+		return { api, stream, streamSimple };
+	});
+}
 
 export function registerBuiltInApiProviders(): void {
-	registerApiProviderLoader("anthropic-messages", async () => {
-		const { streamAnthropic, streamSimpleAnthropic } = await import("./anthropic.js");
-		return {
-			api: "anthropic-messages",
-			stream: streamAnthropic,
-			streamSimple: streamSimpleAnthropic,
-		};
-	});
-
-	registerApiProviderLoader("openai-completions", async () => {
-		const { streamOpenAICompletions, streamSimpleOpenAICompletions } = await import("./openai-completions.js");
-		return {
-			api: "openai-completions",
-			stream: streamOpenAICompletions,
-			streamSimple: streamSimpleOpenAICompletions,
-		};
-	});
-
-	registerApiProviderLoader("openai-responses", async () => {
-		const { streamOpenAIResponses, streamSimpleOpenAIResponses } = await import("./openai-responses.js");
-		return {
-			api: "openai-responses",
-			stream: streamOpenAIResponses,
-			streamSimple: streamSimpleOpenAIResponses,
-		};
-	});
-
-	registerApiProviderLoader("azure-openai-responses", async () => {
-		const { streamAzureOpenAIResponses, streamSimpleAzureOpenAIResponses } = await import("./azure-openai-responses.js");
-		return {
-			api: "azure-openai-responses",
-			stream: streamAzureOpenAIResponses,
-			streamSimple: streamSimpleAzureOpenAIResponses,
-		};
-	});
-
-	registerApiProviderLoader("openai-codex-responses", async () => {
-		const { streamOpenAICodexResponses, streamSimpleOpenAICodexResponses } = await import("./openai-codex-responses.js");
-		return {
-			api: "openai-codex-responses",
-			stream: streamOpenAICodexResponses,
-			streamSimple: streamSimpleOpenAICodexResponses,
-		};
-	});
-
-	registerApiProviderLoader("google-generative-ai", async () => {
-		const { streamGoogle, streamSimpleGoogle } = await import("./google.js");
-		return {
-			api: "google-generative-ai",
-			stream: streamGoogle,
-			streamSimple: streamSimpleGoogle,
-		};
-	});
-
-	registerApiProviderLoader("google-gemini-cli", async () => {
-		const { streamGoogleGeminiCli, streamSimpleGoogleGeminiCli } = await import("./google-gemini-cli.js");
-		return {
-			api: "google-gemini-cli",
-			stream: streamGoogleGeminiCli,
-			streamSimple: streamSimpleGoogleGeminiCli,
-		};
-	});
-
-	registerApiProviderLoader("google-vertex", async () => {
-		const { streamGoogleVertex, streamSimpleGoogleVertex } = await import("./google-vertex.js");
-		return {
-			api: "google-vertex",
-			stream: streamGoogleVertex,
-			streamSimple: streamSimpleGoogleVertex,
-		};
-	});
-
-	registerApiProviderLoader("bedrock-converse-stream", async () => {
-		const { streamBedrock, streamSimpleBedrock } = await import("./amazon-bedrock.js");
-		return {
-			api: "bedrock-converse-stream",
-			stream: streamBedrock,
-			streamSimple: streamSimpleBedrock,
-		};
-	});
+	register("anthropic-messages", () => import("./anthropic.js"),
+		m => [m.streamAnthropic, m.streamSimpleAnthropic]);
+	register("openai-completions", () => import("./openai-completions.js"),
+		m => [m.streamOpenAICompletions, m.streamSimpleOpenAICompletions]);
+	register("openai-responses", () => import("./openai-responses.js"),
+		m => [m.streamOpenAIResponses, m.streamSimpleOpenAIResponses]);
+	register("azure-openai-responses", () => import("./azure-openai-responses.js"),
+		m => [m.streamAzureOpenAIResponses, m.streamSimpleAzureOpenAIResponses]);
+	register("openai-codex-responses", () => import("./openai-codex-responses.js"),
+		m => [m.streamOpenAICodexResponses, m.streamSimpleOpenAICodexResponses]);
+	register("google-generative-ai", () => import("./google.js"),
+		m => [m.streamGoogle, m.streamSimpleGoogle]);
+	register("google-gemini-cli", () => import("./google-gemini-cli.js"),
+		m => [m.streamGoogleGeminiCli, m.streamSimpleGoogleGeminiCli]);
+	register("google-vertex", () => import("./google-vertex.js"),
+		m => [m.streamGoogleVertex, m.streamSimpleGoogleVertex]);
+	register("bedrock-converse-stream", () => import("./amazon-bedrock.js"),
+		m => [m.streamBedrock, m.streamSimpleBedrock]);
 }
 
 export function resetApiProviders(): void {

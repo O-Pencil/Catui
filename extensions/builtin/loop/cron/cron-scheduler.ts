@@ -8,9 +8,8 @@
  *
  * Modeled on Claude Code src/utils/cronScheduler.ts.
  *
- * Lifecycle: poll scheduledTasksEnabled until true (flag flips when
- * CronCreate runs) → load tasks + watch the file + start a 1s check
- * timer → on fire, call onFire(prompt). stop() tears everything down.
+ * With an agent directory, start loads tasks, watches the file and checks
+ * every second. Without a directory the scheduler stays inactive.
  */
 
 import type { FSWatcher } from "chokidar";
@@ -21,7 +20,6 @@ import {
 	DEFAULT_CRON_JITTER_CONFIG,
 	findMissedTasks,
 	getCronFilePath,
-	hasCronTasksSync,
 	jitteredNextCronRunMs,
 	markCronTasksFired,
 	nextCronRunMs,
@@ -61,10 +59,7 @@ type CronSchedulerOptions = {
 	onFire: (prompt: string) => void;
 	/** While true, firing is deferred to the next tick. */
 	isLoading: () => boolean;
-	/**
-	 * When true, bypasses the isLoading gate in check() and auto-enables the
-	 * scheduler without waiting for setScheduledTasksEnabled().
-	 */
+	/** When true, bypasses the isLoading gate in check(). */
 	assistantMode?: boolean;
 	/**
 	 * When provided, receives the full CronTask on normal fires (and onFire is
@@ -175,13 +170,11 @@ export function createCronScheduler(
 	// double-fire if the interval ticks again before removeCronTasks lands.
 	const inFlight = new Set<string>();
 
-	let enablePoll: ReturnType<typeof setInterval> | null = null;
 	let checkTimer: ReturnType<typeof setInterval> | null = null;
 	let lockProbeTimer: ReturnType<typeof setInterval> | null = null;
 	let watcher: FSWatcher | null = null;
 	let stopped = false;
 	let isOwner = false;
-	let scheduledTasksEnabled = false;
 
 	// Generate a stable session identity for the lock
 	const sessionId = lockIdentity ?? `session-${process.pid}-${Date.now()}`;
@@ -338,10 +331,6 @@ export function createCronScheduler(
 
 	async function enable() {
 		if (stopped) return;
-		if (enablePoll) {
-			clearInterval(enablePoll);
-			enablePoll = null;
-		}
 
 		const { default: chokidar } = await import("chokidar");
 		if (stopped) return;
@@ -418,34 +407,10 @@ export function createCronScheduler(
 	return {
 		start() {
 			stopped = false;
-			// If dir is provided, don't poll — enable immediately.
-			if (dir !== undefined) {
-				void enable();
-				return;
-			}
-			// Auto-enable when scheduled_tasks.json has entries.
-			if (dir && !scheduledTasksEnabled && (assistantMode || hasCronTasksSync(dir))) {
-				scheduledTasksEnabled = true;
-			}
-			if (scheduledTasksEnabled) {
-				void enable();
-				return;
-			}
-			enablePoll = setInterval(
-				(en) => {
-					if (scheduledTasksEnabled) void en();
-				},
-				CHECK_INTERVAL_MS,
-				enable,
-			);
-			enablePoll?.unref?.();
+			if (dir !== undefined) void enable();
 		},
 		stop() {
 			stopped = true;
-			if (enablePoll) {
-				clearInterval(enablePoll);
-				enablePoll = null;
-			}
 			if (checkTimer) {
 				clearInterval(checkTimer);
 				checkTimer = null;

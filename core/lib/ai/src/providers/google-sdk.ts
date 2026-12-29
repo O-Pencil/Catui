@@ -1,6 +1,6 @@
 /**
  * [WHO]: streamGoogleSdk and buildGoogleOptions for Gemini and Vertex
- * [FROM]: Google SDK types, message conversion, event streams, simple options and model costs
+ * [FROM]: Google SDK types, message conversion, stream lifecycle, simple options and model costs
  * [TO]: google.ts and google-vertex.ts keep separate clients, level mappings and tool ID counters
  * [HERE]: core/lib/ai/src/providers/google-sdk.ts - shared Google SDK requests and response events
  */
@@ -14,7 +14,6 @@ import type {
 } from "@google/genai";
 import { calculateCost } from "../models.js";
 import type {
-	AssistantMessage,
 	Context,
 	Model,
 	SimpleStreamOptions,
@@ -22,6 +21,7 @@ import type {
 	ThinkingContent,
 	ToolCall,
 } from "../types.js";
+import { createOutput, failStream, finishStream } from "../stream-message.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import type { GoogleOptions } from "./google.js";
@@ -54,23 +54,7 @@ export function streamGoogleSdk(
 	const stream = new AssistantMessageEventStream();
 
 	(async () => {
-		const output: AssistantMessage = {
-			role: "assistant",
-			content: [],
-			api: endpoint.api,
-			provider: model.provider,
-			model: model.id,
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now(),
-		};
+		const output = createOutput(model, endpoint.api);
 
 		try {
 			const client = endpoint.createClient();
@@ -196,27 +180,9 @@ export function streamGoogleSdk(
 
 			closeBlock();
 
-			if (options?.signal?.aborted) {
-				throw new Error("Request was aborted");
-			}
-
-			if (output.stopReason === "aborted" || output.stopReason === "error") {
-				throw new Error("An unknown error occurred");
-			}
-
-			stream.push({ type: "done", reason: output.stopReason, message: output });
-			stream.end();
+			finishStream(stream, output, options?.signal);
 		} catch (error) {
-			// Remove internal index property used during streaming
-			for (const block of output.content) {
-				if ("index" in block) {
-					delete (block as { index?: number }).index;
-				}
-			}
-			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-			output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-			stream.push({ type: "error", reason: output.stopReason, error: output });
-			stream.end();
+			failStream(stream, output, options, error);
 		}
 	})();
 

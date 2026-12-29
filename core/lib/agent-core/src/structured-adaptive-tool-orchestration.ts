@@ -3,7 +3,7 @@
  * Batches concurrency-safe tools, keeps stateful tools serial, and returns
  * ordered tool_result messages matching assistant tool_use order.
  * [WHO]: StructuredAdaptiveToolCall, StructuredAdaptiveToolRunResult, runStructuredAdaptiveTools, runToolBatch, resolveMaxToolConcurrency, buildToolMap, partitionStructuredAdaptiveToolCalls, isStructuredAdaptiveToolCallConcurrencySafe, resolveStructuredAdaptiveToolInterruptBehavior, runStructuredAdaptiveToolUse, extractApprovalRequired
- * [FROM]: @catui/ai
+ * [FROM]: AI schema validation, local tool contracts and the shared tool execution lifecycle
  * [TO]: Consumed by core/lib/agent-core/src/agent-loop.ts, core/lib/agent-core/src/index.ts, core/lib/agent-core/src/structured-adaptive-streaming-tool-executor.ts
  * [HERE]: core/lib/agent-core/src/structured-adaptive-tool-orchestration.ts - owned by core/lib/agent-core/AGENT.md
  */
@@ -11,21 +11,18 @@
 
 import {
 	type AssistantMessage,
-	type TextContent,
 	type ToolResultMessage,
 } from "@catui/ai/types";
 import { EventStream } from "@catui/ai/events";
 import { validateToolArguments } from "@catui/ai/schema";
-import { ToolNotFoundError, ToolPermissionDeniedError } from "./errors.js";
+import { executeToolUse, extractPermissionDenials, skipToolCall } from "./agent-loop-tool-execution.js";
 import type {
 	AgentEvent,
 	AgentLoopConfig,
 	AgentMessage,
 	AgentTool,
 	AgentToolPermissionDenial,
-	AgentToolResult,
 } from "./types.js";
-import { ToolPolicyPipeline } from "./tool-policy.js";
 
 const DEFAULT_SAFE_TOOL_NAMES = new Set([
 	"read",
@@ -75,20 +72,14 @@ export async function runStructuredAdaptiveTools(
 	const contextMessages: AgentMessage[] = [];
 	const permissionDenials: AgentToolPermissionDenial[] = [];
 	const toolByName = buildToolMap(tools);
+	const run = (call: StructuredAdaptiveToolCall) =>
+		runStructuredAdaptiveToolUse(
+			call, toolByName.get(call.name), signal, stream, canUseTool, toolPolicies,
+			checkpointStore, checkpointTtlMs, sessionId, messageCount,
+		);
 	if (toolPolicies?.some((policy) => policy.mayPause !== false)) {
 		for (const toolCall of toolCalls) {
-			const use = await runStructuredAdaptiveToolUse(
-				toolCall,
-				toolByName.get(toolCall.name),
-				signal,
-				stream,
-				canUseTool,
-				toolPolicies,
-				checkpointStore,
-				checkpointTtlMs,
-				sessionId,
-				messageCount,
-			);
+			const use = await run(toolCall);
 			const approval = extractApprovalRequired(use.toolResult);
 			if (approval) return { toolResults: results, contextMessages, permissionDenials, approvalRequired: approval };
 			results.push(use.toolResult);
@@ -101,23 +92,7 @@ export async function runStructuredAdaptiveTools(
 
 	let consumed = 0;
 	for (const batch of batches) {
-		const batchUses = await runToolBatch(
-			batch,
-			(toolCall) =>
-				runStructuredAdaptiveToolUse(
-					toolCall,
-					toolByName.get(toolCall.name),
-					signal,
-					stream,
-					canUseTool,
-					toolPolicies,
-					checkpointStore,
-					checkpointTtlMs,
-					sessionId,
-					messageCount,
-			),
-			maxConcurrency,
-		);
+		const batchUses = await runToolBatch(batch, run, maxConcurrency);
 		const batchResults = batchUses.map((use) => use.toolResult);
 		results.push(...batchResults);
 		contextMessages.push(...batchUses.flatMap((use) => use.contextMessages));
@@ -128,7 +103,7 @@ export async function runStructuredAdaptiveTools(
 			const steering = await getSteeringMessages();
 			if (steering.length > 0) {
 				for (const skipped of toolCalls.slice(consumed)) {
-					results.push(skipStructuredAdaptiveToolCall(skipped, stream));
+					results.push(skipToolCall(skipped, stream, undefined, {}, Date.now()));
 				}
 				return { toolResults: results, contextMessages, steeringMessages: steering, permissionDenials };
 			}
@@ -248,7 +223,7 @@ export function resolveStructuredAdaptiveToolInterruptBehavior(
 	return behavior ?? "block";
 }
 
-export async function runStructuredAdaptiveToolUse(
+export function runStructuredAdaptiveToolUse(
 	toolCall: StructuredAdaptiveToolCall,
 	tool: AgentTool<any> | undefined,
 	signal: AbortSignal | undefined,
@@ -260,155 +235,10 @@ export async function runStructuredAdaptiveToolUse(
 	sessionId?: string,
 	messageCount = 0,
 ): Promise<StructuredAdaptiveToolUseResult> {
-	const startedAt = Date.now();
-	stream.push({
-		type: "tool_execution_start",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		args: toolCall.arguments,
+	return executeToolUse(toolCall, tool, {
+		signal, stream, canUseTool, toolPolicies, checkpointStore, checkpointTtlMs, sessionId,
+		conversationBoundary: { messageCount },
 	});
-
-	let result: AgentToolResult<any>;
-	let isError = false;
-	let executedInput: unknown = toolCall.arguments;
-	let didExecute = false;
-
-	try {
-		if (!tool) throw new ToolNotFoundError(toolCall.name);
-		let validatedArgs = validateToolArguments(tool, toolCall);
-		const validationMessage = await tool.validateInput?.(validatedArgs);
-		if (typeof validationMessage === "string" && validationMessage.trim()) {
-			throw new Error(validationMessage);
-		}
-		const policyDecision = toolPolicies?.length
-			? await new ToolPolicyPipeline(toolPolicies, {
-				checkpointStore,
-				checkpointTtlMs,
-				sessionId,
-				conversationBoundary: { messageCount },
-			}).evaluateBefore({
-				toolCallId: toolCall.id,
-				toolName: tool.name,
-				requestedToolName: toolCall.name,
-				input: validatedArgs,
-				rawInput: toolCall.arguments,
-			})
-			: undefined;
-		if (policyDecision?.decision === "allow" && policyDecision.input !== undefined) validatedArgs = policyDecision.input;
-		executedInput = validatedArgs;
-		const permission = policyDecision && policyDecision.decision !== "allow" ? policyDecision : await canUseTool?.({
-			toolCallId: toolCall.id,
-			toolName: tool.name,
-			requestedToolName: toolCall.name,
-			input: validatedArgs,
-			rawInput: toolCall.arguments,
-			tool,
-		});
-		if (permission?.decision === "deny" || permission?.decision === "pause") {
-			const reason = permission.reason?.trim();
-			const policyId = "policyId" in permission ? permission.policyId : undefined;
-			const checkpointId = "checkpointId" in permission ? permission.checkpointId : undefined;
-			result = {
-				content: [
-					{ type: "text", text: reason ? `Permission denied: ${reason}` : `Permission denied for ${tool.name}` },
-				],
-				details: {
-					errorType: permission.decision === "pause" ? "approval_required" : "permission_denied",
-					reason,
-					policyId,
-					checkpointId,
-					toolName: tool.name,
-					toolCallId: toolCall.id,
-				},
-			};
-			isError = true;
-		} else {
-			didExecute = true;
-			result = await tool.execute(toolCall.id, validatedArgs, signal, (partialResult) => {
-				stream.push({
-					type: "tool_execution_update",
-					toolCallId: toolCall.id,
-					toolName: toolCall.name,
-					args: toolCall.arguments,
-					partialResult,
-				});
-			});
-			result = enforceMaxResultSize(result, tool.maxResultSizeChars);
-		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		const denied = error instanceof ToolPermissionDeniedError;
-		result = {
-			content: [{ type: "text", text: message }],
-			details: denied || isPermissionDeniedMessage(message)
-				? {
-						errorType: "permission_denied",
-						reason: message,
-						policyId: denied ? error.policyId : undefined,
-						toolName: tool?.name ?? toolCall.name,
-						toolCallId: toolCall.id,
-					}
-				: {},
-		};
-		isError = true;
-	}
-	if (tool && didExecute && toolPolicies?.length) {
-		const evaluated = await new ToolPolicyPipeline(toolPolicies).evaluateAfter({
-			toolCallId: toolCall.id,
-			toolName: tool.name,
-			requestedToolName: toolCall.name,
-			input: executedInput,
-			rawInput: toolCall.arguments,
-			result,
-			isError,
-		});
-		result = evaluated.result;
-		isError = evaluated.isError;
-	}
-
-	stream.push({
-		type: "tool_execution_end",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		result,
-		isError,
-		durationMs: Date.now() - startedAt,
-	});
-
-	const toolResult: ToolResultMessage = {
-		role: "toolResult",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		content: result.content,
-		details: result.details,
-		isError,
-		timestamp: Date.now(),
-	};
-
-	return {
-		toolResult,
-		contextMessages: result.contextMessages ?? [],
-	};
-}
-
-function isPermissionDeniedMessage(message: string): boolean {
-	return /^Permission (denied|request was cancelled)/i.test(message.trim());
-}
-
-function extractPermissionDenials(toolResults: ToolResultMessage[]): AgentToolPermissionDenial[] {
-	const denials: AgentToolPermissionDenial[] = [];
-	for (const result of toolResults) {
-		const details = result.details;
-		if (!details || typeof details !== "object") continue;
-		if ((details as { errorType?: unknown }).errorType !== "permission_denied") continue;
-		const reason = (details as { reason?: unknown }).reason;
-		denials.push({
-			toolCallId: result.toolCallId,
-			toolName: result.toolName,
-			reason: typeof reason === "string" && reason.length > 0 ? reason : undefined,
-		});
-	}
-	return denials;
 }
 
 export function extractApprovalRequired(result: ToolResultMessage): { checkpointId: string; policyId?: string; toolCallId: string } | undefined {
@@ -419,85 +249,5 @@ export function extractApprovalRequired(result: ToolResultMessage): { checkpoint
 		checkpointId: details.checkpointId,
 		policyId: typeof details.policyId === "string" ? details.policyId : undefined,
 		toolCallId: result.toolCallId,
-	};
-}
-
-function enforceMaxResultSize<T>(
-	result: AgentToolResult<T>,
-	maxResultSizeChars: number | undefined,
-): AgentToolResult<T> {
-	if (!maxResultSizeChars || maxResultSizeChars <= 0) return result;
-
-	let remaining = Math.floor(maxResultSizeChars);
-	let truncated = false;
-	const content = result.content.map((part) => {
-		if (part.type !== "text") return part;
-		if (remaining <= 0) {
-			truncated = true;
-			return { ...part, text: "" } satisfies TextContent;
-		}
-		if (part.text.length <= remaining) {
-			remaining -= part.text.length;
-			return part;
-		}
-		truncated = true;
-		const text = part.text.slice(0, remaining);
-		remaining = 0;
-		return { ...part, text } satisfies TextContent;
-	});
-
-	if (!truncated) return result;
-
-	const note = `\n\n[Tool result truncated to ${Math.floor(maxResultSizeChars)} characters.]`;
-	let lastTextIndex = -1;
-	for (let i = content.length - 1; i >= 0; i -= 1) {
-		if (content[i]?.type === "text") {
-			lastTextIndex = i;
-			break;
-		}
-	}
-	if (lastTextIndex >= 0) {
-		const part = content[lastTextIndex] as TextContent;
-		content[lastTextIndex] = { ...part, text: `${part.text}${note}` };
-	} else {
-		content.push({ type: "text", text: note.trimStart() });
-	}
-
-	return { ...result, content };
-}
-
-function skipStructuredAdaptiveToolCall(
-	toolCall: StructuredAdaptiveToolCall,
-	stream: EventStream<AgentEvent, AgentMessage[]>,
-): ToolResultMessage {
-	const startedAt = Date.now();
-	const result: AgentToolResult<any> = {
-		content: [{ type: "text", text: "Skipped due to queued user message." }],
-		details: {},
-	};
-
-	stream.push({
-		type: "tool_execution_start",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		args: toolCall.arguments,
-	});
-	stream.push({
-		type: "tool_execution_end",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		result,
-		isError: true,
-		durationMs: Date.now() - startedAt,
-	});
-
-	return {
-		role: "toolResult",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		content: result.content,
-		details: result.details,
-		isError: true,
-		timestamp: Date.now(),
 	};
 }
