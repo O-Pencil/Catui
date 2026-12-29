@@ -38,6 +38,77 @@ Profile-wide presence and idle exploration are disabled for limited or project-s
 
 Memory controls apply to NanoMem. They do not erase text already in a prompt or prevent session history, team assignments, shell logs, provider calls or independent extensions. Use `--no-session` separately when you want an ephemeral conversation.
 
+### How recall and learning work
+
+Each prompt starts a new ranking. A file path, a code identifier or an error
+such as `EACCES` can bring a relevant record forward. If a tool later reveals
+the clue, NanoMem can add a short hint to that tool result in the model's
+context. The original tool output and session journal stay unchanged. Check
+`/memory explain` for task and tool matches. The model can see recalled text.
+
+NanoMem reserves up to 5% of the estimated memory character budget for these
+hints, with at most three per request, 480 characters each and 1,200 total.
+The new lookup runs locally without an extra model call. In writable mode
+eligible memories may retain up to eight workspace paths with file metadata,
+six error codes and eight identifiers. A changed or missing stamped file
+causes NanoMem to withhold the old advice for revalidation. The check uses
+size and modification time, so it cannot detect every edit.
+
+Displaying a memory gives it no automatic credit. A matching edit or write
+followed by a recognized foreground check such as `npm test` can adjust its
+rank after a normal finish. A failing check lowers the rank. Ambiguous
+matches, interrupted runs and runs with permission denials receive no credit.
+These signals estimate usefulness. A passing build alone cannot prove which
+advice caused a fix.
+
+### Repair advice and local experiments
+
+NanoMem matches English and Chinese descriptions against local software
+concepts and diagnostic classes. It can suggest a likely cause, the next
+step and the check that passed on a previous repair. A saved sequence needs
+a failed foreground check, attributable edits, a passing rerun of that
+same command and clean completion. The diagnosis is a hypothesis. The
+adapter shows warnings before exact reversals, repeated failed changes or
+some unchanged reruns. A warning leaves the decision to you.
+
+Use `/memory learning` for the current workspace's weights and recent repair
+IDs. `/memory learning <id>` shows its evidence. `/memory explain` identifies
+the ranking signal and, for explicit matches, the next candidate by score.
+That comparison says which record would rank next. It cannot tell you
+whether the task would have succeeded without the first record.
+
+Two options are off by default. Set them before starting Catui.
+
+- `NANOMEM_TRANSFER=1` lets two opted-in workspaces in one profile reuse
+  a diagnostic class after two successful local repairs of the same kind.
+  Only a reviewed class code and timestamp enter this shared file. The
+  receiving workspace renders a fixed local suggestion. Project scope
+  disables this path. Turning the flag off stops reading shared guidance.
+  Previously shared evidence remains available to opted-in workspaces
+  until it expires or the source record is forgotten.
+- `NANOMEM_EXPERIMENT=1` enables a randomized comparison in writable mode.
+  One eligible memory may be withheld. It leaves preferences, explicit
+  continuity requests and pre-action warnings alone. A subsequent recognized
+  check supplies the observed result on a clean finish. Other outcomes
+  remain ungraded. `/memory learning <id>` shows both arms and the observed
+  difference in percentage points. Other recalled records can contain
+  similar information. Small samples are inconclusive.
+
+The workspace retains up to 96 repair records for reuse for 90 days and
+128 comparison counters. Repair metadata includes relative paths, file
+stamps, diagnostic IDs, identifiers, ordered operations and fingerprints
+of commands or changes. It excludes source snippets, raw arguments and
+tool output. Normal chat history and standard memory extraction have their
+own retention rules. Forgetting a record also removes its comparison and
+rebuilds the shared projection. Aggregate task weights remain.
+
+To correct a lasting preference or decision, give it a specific name and
+state both values. For example, “For this project's package manager, switch
+from npm to pnpm.” NanoMem can retire the old version when extraction finds
+a clear withdrawal, or when a new explicit save replaces the same named
+rule. Unclear or temporary exceptions can be skipped. A retired version is
+kept as history. Use `/memory forget <id>` to remove a stored record.
+
 ## Configure trusted model routes and file rules
 
 Put overrides in the active agent's own `settings.json`, usually under `~/.catui/agents/<id>/`. Project-local overrides are ignored for these two settings. Replace the example IDs and absolute workspace with your own. Use `catui --list-models` to find provider and model IDs.

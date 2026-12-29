@@ -1,15 +1,16 @@
 /**
- * [WHO]: Provides makeEpisodeMemoryId, mapEpisodeToV2, syncEpisodeToV2
- * [FROM]: Depends on ./store-v2.js for V2 I/O; ./procedural-v2.js for compileProcedureFromEpisode; ./scoring.js for extractTags; ./types.js, ./types-v2.js; ./engine-scoring-v2.js for currentStructuralAnchor
+ * [WHO]: Maps and syncs episodes without erasing verified outcomes or reviving retired procedures
+ * [FROM]: Node structural comparison, V2 store and types, scope ownership, procedural compilation, scoring and structural anchors
  * [TO]: Consumed by engine.ts (saveEpisode, runStartupMaintenance)
  * [HERE]: packages/mem-core/src/engine-episode-sync.ts - episode-to-V2 sync and mapping
  */
 
+import { isDeepStrictEqual } from "node:util";
 import { currentStructuralAnchor } from "./engine-scoring-v2.js";
+import { sameOwner } from "./memory-correction.js";
 import { compileProcedureFromEpisode } from "./procedural-v2.js";
 import { extractTags } from "./scoring.js";
 import {
-	getV2Paths,
 	loadV2Episodes,
 	loadV2Facets,
 	loadV2Links,
@@ -23,7 +24,7 @@ import {
 	type NanoMemV2Paths,
 } from "./store-v2.js";
 import type { Episode } from "./types.js";
-import type { EpisodeFacet, EpisodeMemory, FacetKind, MemoryLink } from "./types-v2.js";
+import type { EpisodeFacet, EpisodeMemory, FacetKind, MemoryLink, ProceduralMemory } from "./types-v2.js";
 
 export function makeEpisodeMemoryId(ep: Episode): string {
 	return `episode:${ep.sessionId}`;
@@ -108,6 +109,7 @@ export function mapEpisodeToV2(
 		return {
 			id: facetId,
 			kind: "facet" as const,
+			triggers: ep.triggers,
 			episodeId,
 			facetType: facet.facetType,
 			searchText: facet.searchText,
@@ -149,6 +151,7 @@ export function mapEpisodeToV2(
 	const episode: EpisodeMemory = {
 		id: episodeId,
 		kind: "episode",
+		triggers: ep.triggers,
 		sessionId: ep.sessionId,
 		title: ep.userGoal || ep.summary.slice(0, 80),
 		summary: ep.summary,
@@ -182,6 +185,37 @@ export function mapEpisodeToV2(
 	return { episode, facets, links };
 }
 
+type Derived = EpisodeMemory | EpisodeFacet | ProceduralMemory;
+
+/** Derived IDs survive episode rewrites, including positional facet IDs. Compare the actual advice. */
+function revision(entry: Derived) {
+	switch (entry.kind) {
+		case "episode": return [entry.title, entry.summary, entry.userGoal, entry.outcome, entry.filesModified, entry.facetIds];
+		case "facet": return [entry.facetType, entry.searchText, entry.anchorText, entry.summary, entry.detail];
+		case "procedural": return [entry.name, entry.summary, entry.searchText, entry.contextText, entry.boundaries,
+			entry.steps.map(step => [step.kind, step.text])];
+	}
+}
+
+function sameRevision(next: Derived, previous?: Derived): boolean {
+	return !!previous && previous.id === next.id && previous.scope?.project === next.scope?.project &&
+		sameOwner(previous.scope, next.scope) && isDeepStrictEqual(revision(next), revision(previous));
+}
+
+function preserveHistory<T extends Derived>(next: T, previous?: T): T {
+	if (!previous || !sameRevision(next, previous)) return next;
+	if (previous.kind === "procedural" && (previous.status === "deprecated" || previous.status === "superseded" || previous.supersededById)) {
+		return previous;
+	}
+	if (!previous.verification) return next;
+	return {
+		...next, verification: previous.verification, lastAccessedAt: previous.lastAccessedAt,
+		accessCount: previous.accessCount, salience: previous.salience, confidence: previous.confidence,
+		stability: previous.stability, retention: previous.retention, triggers: previous.triggers ?? next.triggers,
+		...(previous.kind === "procedural" ? { status: previous.status, version: previous.version } : {}),
+	};
+}
+
 export async function syncEpisodeToV2(
 	ep: Episode,
 	v2Paths: NanoMemV2Paths,
@@ -197,11 +231,14 @@ export async function syncEpisodeToV2(
 	const now = new Date().toISOString();
 	const episodeId = makeEpisodeMemoryId(ep);
 	const mapped = mapEpisodeToV2(ep, now);
+	const previousFacets = new Map(facets.filter(item => item.episodeId === episodeId).map(item => [item.id, item]));
+	const unchanged = mapped.facets.every(next => sameRevision(next, previousFacets.get(next.id)));
+	if (unchanged) mapped.episode = preserveHistory(mapped.episode, episodes.find(item => item.id === episodeId));
 	const nextEpisodes = episodes.filter((existing) => existing.id !== episodeId);
 	nextEpisodes.push(mapped.episode);
 
 	const nextFacets = facets.filter((facet) => facet.episodeId !== episodeId);
-	nextFacets.push(...mapped.facets);
+	nextFacets.push(...mapped.facets.map(next => preserveHistory(next, previousFacets.get(next.id))));
 
 	const facetIds = new Set(mapped.facets.map((facet) => facet.id));
 	const nextLinks = links.filter(
@@ -213,12 +250,13 @@ export async function syncEpisodeToV2(
 	);
 	nextLinks.push(...mapped.links);
 
-	const nextProcedural = procedural.filter((item) => !item.sourceEpisodeIds?.includes(episodeId));
+	// A merged procedure may reference this episode as evidence while belonging to a different source.
 	const compiledProcedure = compileProcedureFromEpisode(mapped.episode, mapped.facets, now);
+	const nextProcedural = procedural.filter(item => compiledProcedure ? item.id !== compiledProcedure.id :
+		item.sourceEpisodeIds?.length !== 1 || item.sourceEpisodeIds[0] !== episodeId);
 	if (compiledProcedure) {
-		nextProcedural.push(compiledProcedure);
+		nextProcedural.push(preserveHistory(compiledProcedure, procedural.find(item => item.id === compiledProcedure.id)));
 		mapped.episode.derivedProcedureIds = [compiledProcedure.id];
-		nextEpisodes[nextEpisodes.length - 1] = mapped.episode;
 	}
 
 	await Promise.all([

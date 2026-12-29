@@ -1,25 +1,31 @@
 /**
- * [WHO]: NanoMem lifecycle, policy-aware recall, memory diagnostics and tools
- * [FROM]: Depends on node:fs, node:fs/promises, node:path, @sinclair/typebox, catui-protocol
- * [TO]: Consumed by packages/mem-core/src/index.ts
+ * [WHO]: NanoMem lifecycle, task and action recall, outcome attribution, memory diagnostics and tools
+ * [FROM]: Adaptive advisor, event recall and feedback, memory policy, Node, @sinclair/typebox, catui-protocol
+ * [TO]: Loaded by the Catui extension host through catui-mem/extension
  * [HERE]: packages/mem-core/src/extension.ts - thin adapter bridging Catui events to host-agnostic NanoMemEngine
  */
 
 
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI, ExtensionContext } from "catui-protocol";
 import type { NanoMemEngine } from "./engine.js";
 import { memoryPolicy } from "./memory-policy.js";
+import { EventRecall } from "./event-recall.js";
+import { AdaptiveAdvisor } from "./adaptive/advisor.js";
+import { semanticToRuntimeEntry } from "./engine-v2-mapping.js";
+import { sameOwner } from "./memory-correction.js";
+import { evictExpiredEntries } from "./privacy.js";
+import { TriggerLog, toolKeys, workspaceFile, redactCredentials } from "./event-signals.js";
+import { createRecallFeedback, verificationName } from "./engine-reinforce.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { readDreamLockMtimeMs, rollbackDreamLock, tryAcquireDreamLock } from "./dream-lock.js";
 import { renderFullInsightsHtml } from "./full-insights-html.js";
-import { renderInsightsHtml } from "./insights-html.js";
 import { hasParseableLlmJson } from "./llm-json.js";
 import { extractTags } from "./scoring.js";
 import type { Episode, Meta, MemoryEntry, WorkEntry } from "./types.js";
-import { loadEntries, loadMeta } from "./store.js";
+import { loadMeta } from "./store.js";
 
 type LlmCapableContext = ExtensionContext & {
 	completeSimple?: (systemPrompt: string, userMessage: string, role?: "memory") => Promise<string | undefined>;
@@ -228,7 +234,7 @@ function buildTranscript(
 		const text = msg.role === "user" ? getMessageText(msg) : getAssistantMessageText(msg);
 		if (!text.trim()) continue;
 		const prefix = msg.role === "user" ? "User: " : "Assistant: ";
-		const line = prefix + text.trim().replace(/\n/g, " ");
+		const line = prefix + redactCredentials(text.trim().replace(/[\r\n]+/g, " "));
 		if (total + line.length > maxChars) break;
 		lines.push(line);
 		total += line.length;
@@ -236,36 +242,17 @@ function buildTranscript(
 	return lines.join("\n");
 }
 
-function extractObservation(
-	toolName: string,
-	args: Record<string, unknown>,
-	result: unknown,
-	isError: boolean,
-): { observation?: string; lesson?: string; file?: string } {
-	const filePath = (args.file_path ?? args.path ?? args.file) as string | undefined;
-	switch (toolName) {
-		case "read":
-			return { file: filePath };
-		case "edit":
-			if (filePath) {
-				const old = String(args.old_string ?? "").slice(0, 50);
-				const nw = String(args.new_string ?? "").slice(0, 50);
-				return { file: filePath, observation: `Edit ${basename(filePath)}: "${old}" -> "${nw}"` };
-			}
-			return {};
-		case "write":
-			return filePath ? { file: filePath, observation: `Write ${basename(filePath)}` } : {};
-		case "bash": {
-			const cmd = String(args.command ?? "").slice(0, 100);
-			if (isError && typeof result === "string") return { lesson: `\`${cmd}\` failed: ${result.slice(0, 120)}` };
-			return cmd ? { observation: `Run: ${cmd}` } : {};
-		}
-		case "grep":
-		case "find":
-			return { observation: `Search: ${String(args.pattern ?? args.glob ?? "")}` };
-		default:
-			return {};
+/** Retain bounded operations, never command lines, search bodies, diffs or tool output. */
+function extractObservation(root: string, cwd: string, tool: string, args: Record<string, unknown>) {
+	if (tool === "write" || tool === "edit") {
+		const file = workspaceFile(root, args.file_path ?? args.path ?? args.file, cwd);
+		if (file) return { file, observation: `${tool === "edit" ? "Edit" : "Write"} ${file}` };
 	}
+	if (tool === "bash") {
+		const check = verificationName(args.command);
+		if (check) return { observation: `Run ${check}` };
+	}
+	return {};
 }
 
 function parseBoolEnv(name: string, defaultValue: boolean): boolean {
@@ -285,7 +272,7 @@ function parseIntEnv(name: string, defaultValue: number): number {
 }
 
 const MEMORY_CHECK_PATTERN =
-	/(do you remember me|remember me|do you know me|who am i|do you remember)/i;
+	/(do you remember me|remember me|do you know me|who am i|do you remember|还记得我|我是谁|上次聊了|上次谈了)/i;
 const PAST_CONTEXT_PATTERN =
 	/(what did we talk about yesterday|what did we discuss yesterday|what did we talk about last time|what were we discussing|yesterday|last time|previous conversation)/i;
 
@@ -314,29 +301,25 @@ function formatEpisodeLine(entry: Episode): string {
 	return `- ${when}: ${entry.summary.slice(0, 180)}`;
 }
 
-async function buildMemoryRecallInjection(
-	engine: NanoMemEngine,
-	project: string,
+function buildMemoryRecallInjection(
+	recall: EventRecall,
 	userPrompt: string,
 	reasons: string[],
-): Promise<string | undefined> {
-	if (!isMemoryRecallPrompt(userPrompt)) return undefined;
-
-	const [allEntries, allWork, allEpisodes] = await Promise.all([
-		engine.getRuntimeIdentityEntries(),
-		engine.getAllWork(),
-		engine.getAllEpisodes(),
-	]);
-
-	const identityEntries = [...allEntries.preferences, ...allEntries.knowledge, ...allEntries.lessons, ...allEntries.facets]
+): string | undefined {
+	if (!isMemoryRecallPrompt(userPrompt) || !recall.selection) return;
+	// Reuse the scoped, freshness-checked selection, including its legacy fallback policy.
+	const { active, cue } = recall.selection;
+	const identityEntries = [active, cue].flatMap(group => [
+		...group.preferences, ...group.knowledge, ...group.lessons, ...group.facets,
+		...group.semanticMemories.map(semanticToRuntimeEntry),
+	])
+		.filter(entry => entry.type !== "event")
 		.sort((a, b) => scoreMemoryForRecall(b) - scoreMemoryForRecall(a))
 		.slice(0, 5);
-	const recentWork = [...allWork]
-		.filter((entry) => !entry.project || entry.project === project)
+	const recentWork = [...cue.work]
 		.sort((a, b) => (b.eventTime || b.created || "").localeCompare(a.eventTime || a.created || ""))
 		.slice(0, 3);
-	const recentEpisodes = [...allEpisodes]
-		.filter((entry) => !entry.project || entry.project === project)
+	const recentEpisodes = [...cue.episodes]
 		.sort((a, b) => (b.endedAt || b.startedAt || b.date || "").localeCompare(a.endedAt || a.startedAt || a.date || ""))
 		.slice(0, 3);
 
@@ -449,7 +432,13 @@ export default function nanomemExtension(host: ExtensionAPI) {
 	if (!policy) return;
 	const { api, root, engine, state, track } = policy;
 	const project = getProject(root);
-	const ctxTags = extractTags(root);
+	const feedback = createRecallFeedback(engine.cfg, project, root);
+	const sessionLog = new TriggerLog(root);
+	let turn: { generation: number; recall: EventRecall; log: TriggerLog; clean: boolean } | undefined;
+	let promptId = 0;
+	const current = () => turn?.generation === state.generation ? turn : undefined;
+	const visible = (entry: MemoryEntry) => (!entry.project || entry.project === project)
+		&& sameOwner(entry.scope, engine.cfg.defaultScope) && !entry.archivedAt && evictExpiredEntries([entry]).length > 0;
 	const memoryDir = engine.cfg.memoryDir;
 	const lockPath = join(memoryDir, ".dream-lock");
 	let dreamTask: DreamTaskState = { status: "idle" };
@@ -463,9 +452,6 @@ export default function nanomemExtension(host: ExtensionAPI) {
 	let sessionId = `nm-${Date.now()}`;
 	let sessionGoal: string | undefined;
 	let sessionStartedAt = getSystemTimeSnapshot();
-	let cachedInjection: { text: string; reasons: string[]; generation: number } | undefined;
-	let lastInjectionAt = 0;
-	let injectionRefreshInFlight: Promise<void> | undefined;
 	const bindLlm = (ctx: ExtensionContext) => {
 		const llmCtx = ctx as LlmCapableContext;
 		if (!llmCtx.completeSimple) return;
@@ -503,23 +489,6 @@ export default function nanomemExtension(host: ExtensionAPI) {
 				});
 			}
 			return text;
-		});
-	};
-
-	const loadInjection = async () => {
-		const generation = state.generation;
-		let reasons: string[] = [];
-		const text = await engine.getMemoryInjection(project, ctxTags, undefined, {
-			readOnly: state.readOnly, onSelection: lines => { reasons = lines; },
-		});
-		if (generation !== state.generation || !text) return;
-		lastInjectionAt = Date.now();
-		return cachedInjection = { text, reasons, generation };
-	};
-	const refreshInjection = () => {
-		if (injectionRefreshInFlight || state.paused || state.readOnly) return;
-		injectionRefreshInFlight = track(loadInjection()).then(() => {}, () => {}).finally(() => {
-			injectionRefreshInFlight = undefined;
 		});
 	};
 
@@ -661,17 +630,73 @@ export default function nanomemExtension(host: ExtensionAPI) {
 	});
 
 	api.on("before_agent_start", async (event) => {
-		if (sessionGoal === undefined && event.prompt?.trim()) sessionGoal = event.prompt.trim().slice(0, 300);
+		if (sessionGoal === undefined && event.prompt?.trim()) sessionGoal = redactCredentials(event.prompt.trim()).slice(0, 300);
 		const generation = state.generation;
+		const id = ++promptId;
+		turn = undefined;
+		feedback.begin(generation);
+		state.explanation = [];
+		const prompt = event.prompt ?? "";
+		const start = Date.now();
+		const advisor = await withTimeout(track(AdaptiveAdvisor.open(memoryDir, root, prompt,
+			{ ...state, experiment: state.experiment && !isMemoryRecallPrompt(prompt) })), 100);
+		if (generation !== state.generation || promptId !== id) return;
+		const recall = new EventRecall(root, prompt, engine.cfg.tokenBudget, advisor);
+		turn = { generation, recall, log: new TriggerLog(root), clean: false };
 		const reasons: string[] = [];
-		const immediate = await withTimeout(buildMemoryRecallInjection(engine, project, event.prompt ?? "", reasons), 250);
-		const cached = cachedInjection?.generation === generation && Date.now() - lastInjectionAt < 30_000;
-		const selected = cached ? cachedInjection : await withTimeout(track(loadInjection()), 600);
-		if (generation !== state.generation) return;
-		if (cached) refreshInjection();
-		state.explanation = [...(selected?.reasons ?? []), ...(immediate ? reasons : [])];
-		const additions = [selected?.text, immediate].filter(Boolean).join("\n\n");
+		let ranked: string[] = [];
+		const selected = await withTimeout(track(engine.getMemoryInjection(project, recall.tags, engine.cfg.defaultScope, {
+			readOnly: state.readOnly, eventRecall: recall, onSelection: lines => { ranked = lines; },
+		})), Math.max(1, 600 - (Date.now() - start)));
+		if (current()?.recall !== recall) return;
+		const immediate = selected === undefined ? undefined : buildMemoryRecallInjection(recall, event.prompt ?? "", reasons);
+		if (selected && !state.readOnly) feedback.expose(recall.exposed());
+		if (selected === undefined) turn = undefined;
+		const hint = selected !== undefined && advisor ?
+			await withTimeout(advisor.next(), Math.max(1, 600 - (Date.now() - start))) : undefined;
+		const advice = selected === undefined ? undefined : recall.preflight(reasons, hint);
+		if (generation !== state.generation || promptId !== id) return;
+		state.explanation = [...(selected ? ranked : []), ...reasons];
+		const additions = [selected, immediate, advice].filter(Boolean).join("\n\n");
 		return additions ? { appendSystemPrompt: additions } : undefined;
+	});
+
+	api.on("tool_call", async (event, ctx) => {
+		const request = current();
+		if (!request?.recall.advisor) return;
+		const args = event.input ?? {};
+		const path = workspaceFile(root, args.path ?? args.file_path ?? args.file, ctx.cwd ?? root);
+		const warning = await request.recall.advisor.warning(event.toolName, { ...args, path, file: undefined, file_path: undefined });
+		if (!warning || request !== current()) return;
+		state.explanation.push("Pre-action warning " + warning.id + " · " + warning.text);
+		ctx.ui.notify(warning.text, "warning");
+	});
+
+	// This hook is awaited by the tool policy. The execution event bridge is asynchronous.
+	api.on("tool_result", (event, ctx) => {
+		const request = current();
+		if (!request || event.toolName.startsWith("nanomem_")) return;
+		const args = event.input ?? {};
+		const text = (event.content ?? []).filter((p: { type: string }) => p.type === "text")
+			.map((p: { text: string }) => p.text).join("\n").slice(-8192);
+		const { keys, path } = toolKeys(root, ctx.cwd ?? root, event.toolName, args, text, !!event.isError);
+		const normalized = { ...args, path, file: undefined, file_path: undefined };
+		request.recall.advisor?.observe(event.toolName, normalized, !!event.isError, text, event.details?.exitCode);
+		if (!state.readOnly) {
+			request.log.record(event.toolName, keys, path);
+			sessionLog.record(event.toolName, keys, path);
+			feedback.observe(event.toolName, normalized, !!event.isError, text, event.details?.exitCode);
+		}
+		return request.recall.queue(event.toolCallId, keys, event.isError ? text : undefined);
+	});
+
+	api.on("context", event => current()?.recall.context(event.messages, entries => {
+		if (!state.readOnly) feedback.expose(entries);
+	}, state.explanation));
+
+	api.on("agent_result", event => {
+		const request = current();
+		if (request) request.clean = event.stopReason === "stop" && !event.errorMessage && !event.permissionDenialCount;
 	});
 
 	api.on("tool_execution_start", async (event) => {
@@ -679,29 +704,42 @@ export default function nanomemExtension(host: ExtensionAPI) {
 		toolsUsed[event.toolName] = (toolsUsed[event.toolName] || 0) + 1;
 	});
 
-	api.on("tool_execution_end", async (event) => {
+	api.on("tool_execution_end", async (event, ctx) => {
 		const args = pendingArgs.get(event.toolCallId) ?? {};
 		pendingArgs.delete(event.toolCallId);
-		const { observation, lesson, file } = extractObservation(event.toolName, args, event.result, event.isError);
-
+		if (event.isError) {
+			errors.push(`${event.toolName} failed`);
+			return;
+		}
+		const { observation, file } = extractObservation(root, ctx.cwd ?? root, event.toolName, args);
 		if (file) filesModified.add(file);
 		if (observation) observations.push(observation);
-		if (event.isError) errors.push(lesson ?? `${event.toolName} failed`);
 	});
 
 	api.on("agent_end", async (event, ctx) => {
 		bindLlm(ctx);
+		const request = current();
+		turn = undefined;
+		const labels = await feedback.finish(state.generation, !!request?.clean).catch(() => []);
+		if (request && request.generation === state.generation) {
+			await request.recall.advisor?.finish(request.clean, labels.map(({id, passed}) =>
+				({signal: request.recall.signal(id), passed}))).catch(() => {
+				state.explanation.push("Unable to save local learning evidence.");
+			});
+		}
+		if (state.paused || (request && request.generation !== state.generation)) return;
 
 		// Never re-learn the transcript from the interval where memory was paused.
 		const messages = event.messages as Array<{ role: string; content?: unknown }>;
 		const lastUser = state.resumed ? messages.map(m => m.role).lastIndexOf("user") : 0;
-		if (lastUser < 0) return;
+		if (!messages.length || lastUser < 0) return;
 		const transcript = buildTranscript(messages.slice(lastUser), getSystemTimeSnapshot());
 		if (!transcript.trim()) return;
 
 		// Avoid blocking the main turn lifecycle (which delays next user message rendering).
 		void track((async () => {
-			await engine.extractAndStore(transcript, project);
+			const triggers = await request?.log.snapshot();
+			await engine.extractAndStore(transcript, project, triggers);
 			// Always try to extract work if there's meaningful conversation
 			// (not just tool activity)
 			const hasSubstantialConversation = transcript.length > 100;
@@ -727,6 +765,7 @@ export default function nanomemExtension(host: ExtensionAPI) {
 
 		try {
 			await engine.saveEpisode({
+				triggers: await sessionLog.snapshot(),
 				sessionId,
 				project,
 				date: sessionEndedAt.date,
@@ -825,6 +864,7 @@ export default function nanomemExtension(host: ExtensionAPI) {
 
 				const now = getSystemTimeSnapshot();
 				await engine.saveEpisode({
+					triggers: await sessionLog.snapshot(),
 					sessionId,
 					project,
 					date: now.date,
@@ -1061,7 +1101,9 @@ export default function nanomemExtension(host: ExtensionAPI) {
 					detail: params.detail,
 				},
 				project,
+				await current()?.log.snapshot(),
 			);
+			if (entry) current()?.recall.invalidate([entry.id], entry);
 			const label = entry ? `${entry.type}${entry.id ? ` [ID: ${entry.id}]` : ""}` : params.type;
 			return {
 				content: [{ type: "text" as const, text: `Remembered ${label}: ${params.summary}` }],
@@ -1081,16 +1123,20 @@ export default function nanomemExtension(host: ExtensionAPI) {
 			id: Type.String({ description: "The memory entry ID shown in [ID: xxx] cues" }),
 		}),
 		async execute(_toolCallId, params) {
+			const match = await current()?.recall.lookup(params.id);
+			if (match) {
+				if (!state.readOnly) feedback.expose([match.entry]);
+				return { content: [{ type: "text" as const, text: match.text }], details: undefined };
+			}
 			const entry = await engine.getEntryById(params.id);
-			if (!entry) {
+			if (!entry || !visible(entry)) {
 				return {
 					content: [{ type: "text" as const, text: `No memory found with ID: ${params.id}` }],
 					details: undefined,
 				};
 			}
 
-			// Reinforce the entry (spaced repetition: bump accessCount, lastAccessed, strength)
-			if (!state.readOnly) await engine.reinforceEntryById(params.id);
+			if (!state.readOnly) feedback.expose([entry]);
 
 			const name = entry.name || "Untitled";
 			const summary = entry.summary || "";
@@ -1120,7 +1166,7 @@ export default function nanomemExtension(host: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params) {
 			const limit = params.limit ?? 10;
-			const results = await engine.searchAllEntries(params.query, limit);
+			const results = (await engine.searchAllEntries(params.query, limit)).filter(visible);
 			if (!results.length) {
 				return {
 					content: [{ type: "text" as const, text: `No memories found matching: ${params.query}` }],
@@ -1241,6 +1287,7 @@ export default function nanomemExtension(host: ExtensionAPI) {
 					? ({ [params.field]: Number(params.value) } as Record<string, unknown>)
 					: ({ [params.field]: params.value } as Record<string, unknown>);
 			const updated = await engine.editEntryById(params.id, patch as never);
+			if (updated) current()?.recall.invalidate([params.id], updated);
 			return {
 				content: [
 					{
@@ -1272,6 +1319,7 @@ export default function nanomemExtension(host: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params) {
 			const result = await engine.resolveConflictByIds(params.aId, params.bId, params.action);
+			if (result) current()?.recall.invalidate([params.aId, params.bId]);
 			return {
 				content: [
 					{

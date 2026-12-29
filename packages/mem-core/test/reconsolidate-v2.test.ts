@@ -1,16 +1,24 @@
+/**
+ * [WHO]: Regression tests for verified promotion and procedural consolidation
+ * [FROM]: reconsolidate-v2 and V2 records
+ * [TO]: NanoMem package test suite
+ * [HERE]: packages/mem-core/test/reconsolidate-v2.test.ts
+ */
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import { reconsolidateV2Memories } from "../src/reconsolidate-v2.js";
 import type { EpisodeFacet, EpisodeMemory, ProceduralMemory } from "../src/types-v2.js";
 
-test("reconsolidate-v2: promotes recalled draft procedures and merges duplicates", () => {
+test("reconsolidate-v2: promotes verified draft procedures and merges duplicates", () => {
+	const verified = { passed: 4, failed: 0, lastOutcome: "passed" as const, at: "2026-01-03T00:00:00.000Z" };
 	const episodes: EpisodeMemory[] = [
 		{
 			id: "episode:a",
 			kind: "episode",
 			sessionId: "a",
 			summary: "Fixed MCP transport with SSE fallback",
+			verification: verified,
 			createdAt: "2026-01-01T00:00:00.000Z",
 			updatedAt: "2026-01-01T00:00:00.000Z",
 			accessCount: 4,
@@ -37,6 +45,7 @@ test("reconsolidate-v2: promotes recalled draft procedures and merges duplicates
 			episodeId: "episode:a",
 			facetType: "insight",
 			searchText: "Use SSE fallback",
+			verification: verified,
 			createdAt: "2026-01-01T00:00:00.000Z",
 			updatedAt: "2026-01-01T00:00:00.000Z",
 			accessCount: 4,
@@ -59,6 +68,7 @@ test("reconsolidate-v2: promotes recalled draft procedures and merges duplicates
 			searchText: "Fix MCP transport mismatch",
 			steps: [{ id: "s1", text: "Use SSE fallback", kind: "step" }],
 			status: "draft",
+			verification: verified,
 			version: 1,
 			createdAt: "2026-01-01T00:00:00.000Z",
 			updatedAt: "2026-01-01T00:00:00.000Z",
@@ -107,6 +117,7 @@ test("reconsolidate-v2: promotes recalled draft procedures and merges duplicates
 	);
 
 	assert.equal(result.episodes[0]?.retention, "key-event");
+	assert.equal(result.changes.promotedProcedures, 1);
 	assert.equal(result.facets[0]?.stability, "stable");
 	assert.equal(result.procedural.length, 2);
 	const activeProcedure = result.procedural.find((entry) => entry.status === "active");

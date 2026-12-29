@@ -80,8 +80,8 @@ type FacetData =
 
 ### Key Algorithms
 
-**Spaced Repetition** (`scoring.ts`, `engine.ts`):
-- Memory `strength` grows with each successful recall (Ebbinghaus model)
+**Spaced Repetition** (`scoring.ts`, `engine-reinforce.ts`):
+- Memory `strength` grows after a matching edit and successful verification. Display alone gives no credit.
 - Growth factor configurable via `strengthGrowthFactor` (default: 1.5)
 - Strength used in retrieval scoring
 
@@ -136,9 +136,12 @@ The only module depending on the Catui host package. Bridges Catui events to the
 
 **Lifecycle hooks:**
 - `session_start` - Triggers consolidation
-- `before_agent_start` - Injects memory into system prompt
+- `before_agent_start` - Ranks eligible memories by task, loads local weights and suggests verified sequences
+- `tool_call` - Warns on repeated changes and risky check reruns without blocking execution
+- `tool_result` and `context` - Match tool evidence to bounded hints in cloned model context
+- `agent_result` - Gates verification on clean completion and permission status
 - `tool_execution_start/end` - Tracks tool usage and observations
-- `agent_end` - Extracts memories from conversation
+- `agent_end` - Persists verified outcomes and optional randomized comparisons, then starts extraction
 - `session_shutdown` - Saves episode summary
 
 The adapter wraps the host LLM functions. For known JSON-producing memory tasks (extraction, work extraction, consolidation, recommendations), it prefers the host `completeJson` structured channel so the model is constrained by a tool schema instead of prompt-only JSON instructions. If the host lacks `completeJson`, it falls back to `completeSimple` with an explicit JSON-only reminder. `extraction.ts` retries non-JSON memory/work extraction once with a repair prompt before routing a fallback diagnostic through `./diagnostics.ts` (the canonical bus shared with utils/diagnostics.ts through `Symbol.for`), and `consolidation.ts` routes its LLM-failure fallbacks through the same helper, so deep-utility errors land in the diagnostics buffer for silent auto-upload.
@@ -246,14 +249,24 @@ nanomem insights [--output <path>]  # Generate HTML report
 
 - `index.ts` - Barrel export (public API surface)
 - `engine.ts` - Main engine facade class (~2400 lines), orchestrates subsystems
-- `engine-scoring-v2.ts` - V2 memory scoring and structural proximity computation
+- `engine-scoring-v2.ts` - Shared V2 score breakdowns for multilingual task tags and structural proximity
 - `engine-injection-text.ts` - Injection text formatting and conversation preference detection
 - `engine-v2-mapping.ts` - V2 type mapping and extraction-to-semantic conversion
 - `engine-archive.ts` - Archive partitioning, merging, and staleness detection
 - `engine-links.ts` - V2 link materialization, conflict detection, procedural chain building
 - `engine-insights.ts` - Insights report generation (LLM + rules-based)
 - `engine-episode-sync.ts` - Episode-to-V2 sync and mapping
-- `engine-reinforce.ts` - Memory reinforcement and reconsolidation after recall
+- `engine-reinforce.ts` - Attribute matched actions and test outcomes to exposed records
+- `event-signals.ts` - Task tags, credential masking, normalized file paths, bounded identifiers and freshness checks
+- `event-recall.ts` - Exact and semantic evidence index, adaptive ranking and bounded tool context
+- [`adaptive/`](src/adaptive/AGENT.md) - Semantic matching, verified repair sequences, transfer, local policy and randomized evaluation
+- `test/adaptive-semantics.test.ts`, `test/adaptive-trace.test.ts`, `test/adaptive-memory.test.ts` - Meaning, ordered evidence, prediction, transfer, strategy and controlled comparisons
+- `memory-correction.ts` - Scoped retractions and replacement history across active and archived stores
+- `reconsolidate-v2.ts` - Verified promotion and scoped deduplication
+- `procedural-v2.ts` - Draft procedures derived from episode evidence
+- `types-v2.ts` - Layered records with optional verification history and triggers
+- `protocol-shim.d.ts` - Local ambient types for the published extension lifecycle
+- `test/event-memory.test.ts`, `test/memory-correction.test.ts`, `test/recall-feedback.test.ts` - Lifecycle, correction, and attribution regression coverage
 - `engine-recall-select.ts` - Recall entry selection and budget allocation for progressive recall
 - `full-insights-sections.ts` - Claude-style parallel insight section generation for comprehensive reports
 - `config.ts` - Configuration management
@@ -267,7 +280,7 @@ nanomem insights [--output <path>]  # Generate HTML report
 - `i18n.ts` - Internationalization (en/zh)
 - `eviction.ts` - Memory eviction algorithms
 - `update.ts` - Memory update operations
-- `extension.ts` - Catui extension adapter with role-aware extraction and per-prompt recall explanations
+- `extension.ts` - Catui extension adapter with role-aware extraction, tool evidence, verification and recall explanations
 - `memory-policy.ts` - Project storage, /memory commands and read-only or paused lifecycle guards
 - `forget-memory.ts` - Exact ID deletion from active and archived tables with dual-write mirror cleanup
 - `insights-html.ts` - HTML report generation

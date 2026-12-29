@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides selectRecallEntries — budget/tier/pick logic for progressive recall
+ * [WHO]: Provides selectRecallEntries — progressive recall with a bounded exact match and action reserve
  * [FROM]: Depends on ./scoring.js for pickTop, scoreEntry, scoreEpisode, scoreWorkEntry, tierEntries; ./linking.js for getGraphNeighborhoodBySeeds; ./engine-scoring-v2.js for V2 scoring; ./engine-injection-text.js for conversation prefs
  * [TO]: Consumed by engine.ts (getMemoryInjection)
  * [HERE]: packages/mem-core/src/engine-recall-select.ts - recall entry selection and budget allocation
@@ -21,7 +21,8 @@ import {
 	tierEntries,
 } from "./scoring.js";
 import type { ProgressiveRecallConfig } from "./config.js";
-import type { MemoryEntry, MemoryScope, WorkEntry, Episode } from "./types.js";
+import type { EventRecall } from "./event-recall.js";
+import type { MemoryEntry, WorkEntry, Episode } from "./types.js";
 import type { EpisodeFacet, EpisodeMemory, ProceduralMemory, SemanticMemory } from "./types-v2.js";
 
 export interface RecallSelectionResult {
@@ -85,6 +86,7 @@ export function selectRecallEntries(params: {
 	structuralWeight: number;
 	project: string;
 	contextTags: string[];
+	eventRecall?: EventRecall;
 }): RecallSelectionResult {
 	const {
 		knowledge, lessons, events, prefs, facets, work, episodes,
@@ -118,19 +120,27 @@ export function selectRecallEntries(params: {
 	// Budget calculation
 	const totalChars = tokenBudget * 4;
 	const activeChars = Math.floor(totalChars * pr.budgetActive);
-	const cueChars = Math.floor(totalChars * pr.budgetCue);
+	const cueChars = Math.max(0, Math.floor(totalChars * pr.budgetCue) - (params.eventRecall?.reserve ?? 0));
+	// Thresholding, active selection and cue fallback must use a single score per row.
+	const ranked = <T extends { id: string }>(score: (row: T) => number) => {
+		const scores = new Map<T, number>();
+		return (row: T) => {
+			if (!scores.has(row)) scores.set(row, score(row) + (params.eventRecall?.boost(row.id) ?? 0));
+			return scores.get(row)!;
+		};
+	};
 	const proceduralChars = Math.floor(totalChars * 0.18);
 
 	// Entry length helpers
 	const activeLen = (e: MemoryEntry) =>
 		(e.name?.length || 0) + (e.summary?.length || 0) + (e.detail?.length || 0) + 30;
 	const cueLen = (e: MemoryEntry) => (e.name?.length || 0) + (e.summary?.length || 0) + 30;
-	const scoreFn = (e: MemoryEntry) => scoreEntry(e, project, contextTags, hl, sw);
+	const scoreFn = ranked((e: MemoryEntry) => scoreEntry(e, project, contextTags, hl, sw));
 	const proceduralLen = (pItem: ProceduralMemory) =>
 		(pItem.name?.length || 0) + (pItem.summary?.length || 0) + pItem.steps.reduce((sum, step) => sum + step.text.length, 0) + 60;
 	const proceduralCueLen = (pItem: ProceduralMemory) =>
 		(pItem.name?.length || 0) + (pItem.summary?.length || 0) + 40;
-	const proceduralScoreFn = (pItem: ProceduralMemory) => scoreProceduralMemory(pItem, project, contextTags, structuralWeight);
+	const proceduralScoreFn = ranked((pItem: ProceduralMemory) => scoreProceduralMemory(pItem, project, contextTags, structuralWeight));
 	const episodeMemoryLen = (item: EpisodeMemory) => (item.title?.length || 0) + item.summary.length + 40;
 	const episodeFacetLen = (item: EpisodeFacet) =>
 		item.searchText.length + (item.anchorText?.length || 0) + (item.summary?.length || 0) + 40;
@@ -140,9 +150,9 @@ export function selectRecallEntries(params: {
 	const semanticMemoryLen = (item: SemanticMemory) =>
 		(item.name?.length || 0) + item.summary.length + (item.detail?.length || 0) + 40;
 	const semanticMemoryCueLen = (item: SemanticMemory) => (item.name?.length || 0) + item.summary.length + 36;
-	const episodeScoreFn = (item: EpisodeMemory) => scoreEpisodeMemory(item, project, contextTags, structuralWeight);
-	const episodeFacetScoreFn = (item: EpisodeFacet) => scoreEpisodeFacet(item, project, contextTags, structuralWeight);
-	const semanticMemoryScoreFn = (item: SemanticMemory) => scoreV2SemanticMemory(item, project, contextTags, structuralWeight);
+	const episodeScoreFn = ranked((item: EpisodeMemory) => scoreEpisodeMemory(item, project, contextTags, structuralWeight));
+	const episodeFacetScoreFn = ranked((item: EpisodeFacet) => scoreEpisodeFacet(item, project, contextTags, structuralWeight));
+	const semanticMemoryScoreFn = ranked((item: SemanticMemory) => scoreV2SemanticMemory(item, project, contextTags, structuralWeight));
 
 	// Active tier
 	const activeBudgetPer = Math.floor(activeChars / 5);
@@ -289,8 +299,8 @@ export function selectRecallEntries(params: {
 			semanticMemories: cueSemanticMemories,
 			procedural: cueProcedural,
 		},
-		allEntries,
-		graphContext,
+		allEntries: useLegacyFallback ? allEntries : legacyFacetBridgeActive,
+		graphContext: useLegacyFallback ? graphContext : [],
 		injectedActiveKnowledge, injectedActiveLessons, injectedActiveEvents, injectedActivePrefs,
 		injectedCueKnowledge, injectedCueLessons, injectedCueEvents, injectedCuePrefs, injectedCueEpisodes,
 		legacyFacetBridgeActive, legacyFacetBridgeCue,

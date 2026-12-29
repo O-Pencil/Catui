@@ -10,7 +10,8 @@
 - **Utility-based eviction**: Access frequency vs base impact
 - **A-MEM style linking**: Automatic memory association
 - **Mem0-style updates**: Add, update, delete, retract operations
-- **Spaced repetition**: Ebbinghaus forgetting curve reinforcement
+- **Event-driven recall** uses the task, workspace paths, identifiers and error codes to retrieve relevant experience.
+- **Verified learning** uses matching edits, subsequent checks and clean completion to adjust memory strength.
 - **Privacy protection**: PII filtering and TTL expiration
 - **Bilingual prompts**: Chinese and English support
 - **Insights reports**: Pattern/struggle analysis with recommendations
@@ -20,6 +21,38 @@
 ```bash
 npm install catui-mem
 ```
+
+### Using the Catui extension
+
+The extension builds a fresh local index on each request. When a tool reveals
+a relevant file, symbol or error, the next model request can include a short
+hint on the matching tool result. The session journal keeps the original
+result. Use `/memory explain` to see which records contributed.
+
+The adapter stores bounded event metadata with applicable V2 memories.
+Older records still load. A change in file size or modification time calls
+for revalidation. In writable mode, a successful edit followed by an
+attributable foreground check can reinforce an exposed memory. A failed check
+lowers its rank. A new procedure starts as a draft and needs two more
+verified successes than failures, with a passing latest result, for promotion.
+Direct engine callers can still supply their own context tags. Calling
+`getMemoryInjection` alone no longer counts as a successful use.
+
+### Adaptive advice
+
+English and Chinese task descriptions can match local diagnostic classes
+and software concepts. NanoMem stores a repair after a supported foreground
+check fails, an attributable edit succeeds and the same check passes.
+The next similar request can receive a possible cause and an ordered list
+of steps. A matching read or edit advances the suggested step. Reversing
+a known fix may produce a nonblocking warning. No stored command runs.
+
+Use `/memory learning` to inspect the workspace's verified cases and signal
+weights, or `/memory learning <id>` to inspect one record. Use
+`/memory forget <id>` to remove its local case and comparison. Weights
+aggregate multiple tasks and remain independent of individual records.
+The local files live under `adaptive/` in the configured memory directory.
+Automatic matching, learning and comparisons add no model calls.
 
 ## Quick Start
 
@@ -140,6 +173,8 @@ api.registerExtension(() => nanomemExtension);
 - `NANOMEM_MEMORY_DIR` - Override memory directory (default: `~/.nanomem/memory`)
 - `NANOMEM_TOKEN_BUDGET` - Token budget for injections (default: 6000)
 - `NANOMEM_LOCALE` - Locale for prompts (`en` or `zh`, default: `en`)
+- `NANOMEM_TRANSFER=1` allows sharing a reviewed diagnostic class with another opted-in workspace in the same profile after two verified successes. Project scope disables transfer.
+- `NANOMEM_EXPERIMENT=1` randomly shows or withholds one eligible suggestion for a comparison in writable mode. Preferences, explicit continuity questions and pre-action warnings are excluded.
 
 ## License
 

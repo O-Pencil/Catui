@@ -1,11 +1,12 @@
 /**
  * [WHO]: Provides currentStructuralAnchor, computeStructuralBoost, scoreEpisodeMemory, scoreEpisodeFacet, scoreV2SemanticMemory, scoreProceduralMemory
- * [FROM]: Depends on ./scoring.js for daysSince, extractTags, tagOverlap; ./types-v2.js for V2 memory types; ./turn-context.js for the generic per-turn hint bus
+ * [FROM]: Depends on ./scoring.js for daysSince, tagOverlap; ./event-signals.js for multilingual task tags; ./types-v2.js for V2 memory types; ./turn-context.js for the generic per-turn hint bus
  * [TO]: Consumed by engine.ts, engine-recall-select.ts, engine-episode-sync.ts, engine-v2-mapping.ts
  * [HERE]: packages/mem-core/src/engine-scoring-v2.ts - V2 memory scoring and structural proximity computation; reads structural anchors from any extension that publishes to the turn-context bus
  */
 
-import { daysSince, extractTags, tagOverlap } from "./scoring.js";
+import { taskTags } from "./event-signals.js";
+import { daysSince, tagOverlap } from "./scoring.js";
 import { getTurnContext } from "./turn-context.js";
 import type { BaseMemoryV2, EpisodeFacet, EpisodeMemory, ProceduralMemory, SemanticMemory } from "./types-v2.js";
 
@@ -96,7 +97,7 @@ export interface V2ScoreBreakdown {
 export function breakdownEpisodeMemory(entry: EpisodeMemory, project: string, contextTags: string[], structuralWeight: number): V2ScoreBreakdown {
 	const projectBoost = !project ? 0.8 : entry.scope?.project === project ? 1 : 0.55;
 	const tagScore = tagOverlap(entry.tags, contextTags);
-	const summaryTags = extractTags(`${entry.title ?? ""} ${entry.summary} ${entry.userGoal ?? ""} ${entry.outcome ?? ""}`);
+	const summaryTags = taskTags(`${entry.title ?? ""} ${entry.summary} ${entry.userGoal ?? ""} ${entry.outcome ?? ""}`);
 	const semanticScore = tagOverlap(summaryTags, contextTags);
 	const recency = 1 / (1 + daysSince(entry.updatedAt || entry.createdAt));
 	const salienceBoost = (entry.salience ?? entry.importance) / 10;
@@ -109,7 +110,7 @@ export function breakdownEpisodeMemory(entry: EpisodeMemory, project: string, co
 export function breakdownEpisodeFacet(entry: EpisodeFacet, project: string, contextTags: string[], structuralWeight: number): V2ScoreBreakdown {
 	const projectBoost = !project ? 0.8 : entry.scope?.project === project ? 1 : 0.55;
 	const tagScore = tagOverlap(entry.tags, contextTags);
-	const semanticTags = extractTags(`${entry.searchText} ${entry.anchorText ?? ""} ${entry.summary ?? ""}`);
+	const semanticTags = taskTags(`${entry.searchText} ${entry.anchorText ?? ""} ${entry.summary ?? ""}`);
 	const semanticScore = tagOverlap(semanticTags, contextTags);
 	const recency = 1 / (1 + daysSince(entry.updatedAt || entry.createdAt));
 	const salienceBoost = (entry.salience ?? entry.importance) / 10;
@@ -122,7 +123,7 @@ export function breakdownEpisodeFacet(entry: EpisodeFacet, project: string, cont
 export function breakdownV2Semantic(entry: SemanticMemory, project: string, contextTags: string[], structuralWeight: number): V2ScoreBreakdown {
 	const projectBoost = !project ? 0.8 : entry.scope?.project === project ? 1 : 0.55;
 	const tagScore = tagOverlap(entry.tags, contextTags);
-	const semanticTags = extractTags(`${entry.name} ${entry.summary} ${entry.detail ?? ""}`);
+	const semanticTags = taskTags(`${entry.name} ${entry.summary} ${entry.detail ?? ""}`);
 	const semanticScore = tagOverlap(semanticTags, contextTags);
 	const recency = 1 / (1 + daysSince(entry.updatedAt || entry.createdAt));
 	const salienceBoost = (entry.salience ?? entry.importance) / 10;
@@ -135,7 +136,7 @@ export function breakdownV2Semantic(entry: SemanticMemory, project: string, cont
 export function breakdownProcedural(entry: ProceduralMemory, project: string, contextTags: string[], structuralWeight: number): V2ScoreBreakdown {
 	const projectBoost = !project ? 0.8 : entry.scope?.project === project ? 1 : 0.55;
 	const tagScore = tagOverlap(entry.tags, contextTags);
-	const summaryTags = extractTags(`${entry.searchText} ${entry.summary} ${entry.contextText ?? ""}`);
+	const summaryTags = taskTags(`${entry.searchText} ${entry.summary} ${entry.contextText ?? ""}`);
 	const semanticScore = tagOverlap(summaryTags, contextTags);
 	const recency = 1 / (1 + daysSince(entry.updatedAt || entry.createdAt));
 	const statusBoost = entry.status === "active" ? 0.2 : entry.status === "draft" ? 0.05 : -0.2;
@@ -147,42 +148,17 @@ export function breakdownProcedural(entry: ProceduralMemory, project: string, co
 }
 
 export function scoreEpisodeMemory(entry: EpisodeMemory, project: string, contextTags: string[], structuralWeight: number): number {
-	const projectBoost = !project ? 0.8 : entry.scope?.project === project ? 1 : 0.55;
-	const tagScore = tagOverlap(entry.tags, contextTags);
-	const summaryTags = extractTags(`${entry.title ?? ""} ${entry.summary} ${entry.userGoal ?? ""} ${entry.outcome ?? ""}`);
-	const semanticScore = tagOverlap(summaryTags, contextTags);
-	const recency = 1 / (1 + daysSince(entry.updatedAt || entry.createdAt));
-	const salienceBoost = (entry.salience ?? entry.importance) / 10;
-	return projectBoost * (0.45 + 0.55 * Math.max(tagScore, semanticScore)) + recency * 0.18 + salienceBoost * 0.22 + computeStructuralBoost(entry) * structuralWeight;
+	return breakdownEpisodeMemory(entry, project, contextTags, structuralWeight).final;
 }
 
 export function scoreEpisodeFacet(entry: EpisodeFacet, project: string, contextTags: string[], structuralWeight: number): number {
-	const projectBoost = !project ? 0.8 : entry.scope?.project === project ? 1 : 0.55;
-	const tagScore = tagOverlap(entry.tags, contextTags);
-	const semanticTags = extractTags(`${entry.searchText} ${entry.anchorText ?? ""} ${entry.summary ?? ""}`);
-	const semanticScore = tagOverlap(semanticTags, contextTags);
-	const recency = 1 / (1 + daysSince(entry.updatedAt || entry.createdAt));
-	const salienceBoost = (entry.salience ?? entry.importance) / 10;
-	return projectBoost * (0.45 + 0.55 * Math.max(tagScore, semanticScore)) + recency * 0.15 + salienceBoost * 0.24 + computeStructuralBoost(entry) * structuralWeight;
+	return breakdownEpisodeFacet(entry, project, contextTags, structuralWeight).final;
 }
 
 export function scoreV2SemanticMemory(entry: SemanticMemory, project: string, contextTags: string[], structuralWeight: number): number {
-	const projectBoost = !project ? 0.8 : entry.scope?.project === project ? 1 : 0.55;
-	const tagScore = tagOverlap(entry.tags, contextTags);
-	const semanticTags = extractTags(`${entry.name} ${entry.summary} ${entry.detail ?? ""}`);
-	const semanticScore = tagOverlap(semanticTags, contextTags);
-	const recency = 1 / (1 + daysSince(entry.updatedAt || entry.createdAt));
-	const salienceBoost = (entry.salience ?? entry.importance) / 10;
-	return projectBoost * (0.45 + 0.55 * Math.max(tagScore, semanticScore)) + recency * 0.14 + salienceBoost * 0.2 + computeStructuralBoost(entry) * structuralWeight;
+	return breakdownV2Semantic(entry, project, contextTags, structuralWeight).final;
 }
 
 export function scoreProceduralMemory(entry: ProceduralMemory, project: string, contextTags: string[], structuralWeight: number): number {
-	const projectBoost = !project ? 0.8 : entry.scope?.project === project ? 1 : 0.55;
-	const tagScore = tagOverlap(entry.tags, contextTags);
-	const summaryTags = extractTags(`${entry.searchText} ${entry.summary} ${entry.contextText ?? ""}`);
-	const semanticScore = tagOverlap(summaryTags, contextTags);
-	const recency = 1 / (1 + daysSince(entry.updatedAt || entry.createdAt));
-	const statusBoost = entry.status === "active" ? 0.2 : entry.status === "draft" ? 0.05 : -0.2;
-	const salienceBoost = (entry.salience ?? entry.importance) / 10;
-	return projectBoost * (0.45 + 0.55 * Math.max(tagScore, semanticScore)) + recency * 0.15 + salienceBoost * 0.2 + statusBoost + computeStructuralBoost(entry) * structuralWeight;
+	return breakdownProcedural(entry, project, contextTags, structuralWeight).final;
 }

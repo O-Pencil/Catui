@@ -1,11 +1,13 @@
 /**
  * [WHO]: Provides inferSemanticRetention/Stability/Importance, mapExtractedItemToSemanticType, upsertSemanticFromExtractedItem, semanticKindToLegacyType, semanticToRuntimeEntry, proceduralToRuntimeEntry
- * [FROM]: Depends on ./privacy.js for filterPII; ./scoring.js for extractTags, tagOverlap; ./types.js, ./types-v2.js; ./engine-scoring-v2.js for currentStructuralAnchor
+ * [FROM]: Depends on privacy, scoring, version checks, event signals, memory types and structural anchors
  * [TO]: Consumed by engine.ts (extractAndStore, buildRuntimeMemoryView)
  * [HERE]: packages/mem-core/src/engine-v2-mapping.ts - V2 type mapping and extraction-to-semantic conversion
  */
 
 import { currentStructuralAnchor } from "./engine-scoring-v2.js";
+import type { MemoryTriggers } from "./event-signals.js";
+import { isCurrentSemantic, sameOwner, sameRule } from "./memory-correction.js";
 import { extractTags, tagOverlap } from "./scoring.js";
 import { filterPII } from "./privacy.js";
 import type { ExtractedItem, MemoryEntry, MemoryScope } from "./types.js";
@@ -84,7 +86,8 @@ export function upsertSemanticFromExtractedItem(
 	item: ExtractedItem,
 	project: string,
 	defaultScope: MemoryScope | undefined,
-): void {
+	triggers?: MemoryTriggers,
+): SemanticMemory | undefined {
 	if (item.type === "retract") return;
 	const detail = filterPII(item.detail || item.content || "");
 	const name = item.name || detail.slice(0, 30) || item.summary || "memory";
@@ -92,11 +95,13 @@ export function upsertSemanticFromExtractedItem(
 	const semanticType = mapExtractedItemToSemanticType(item);
 	const tags = extractTags(`${name} ${summary} ${detail}`);
 	const now = new Date().toISOString();
+	const rule = semanticType === "preference" || semanticType === "decision";
 	const existing = semantic.find(
 		(entry) =>
 			entry.semanticType === semanticType &&
-			entry.scope?.project === project &&
-			(tagOverlap(entry.tags, tags) >= 0.72 ||
+			entry.scope?.project === project && sameOwner(entry.scope, defaultScope) && isCurrentSemantic(entry) &&
+			(rule || entry.verification ? sameRule(entry, { ...item, name, summary, detail }) :
+				tagOverlap(entry.tags, tags) >= 0.72 ||
 				`${entry.name} ${entry.summary}`.trim().toLowerCase() === `${name} ${summary}`.trim().toLowerCase()),
 	);
 	if (existing) {
@@ -107,12 +112,13 @@ export function upsertSemanticFromExtractedItem(
 		existing.updatedAt = now;
 		existing.retention = inferSemanticRetention(item);
 		existing.stability = inferSemanticStability(item);
-		existing.salience = Math.max(existing.salience, inferSemanticImportance(item));
+		if (!existing.verification) existing.salience = Math.max(existing.salience, inferSemanticImportance(item));
 		existing.importance = Math.max(existing.importance, inferSemanticImportance(item));
-		return;
+		if (triggers && !existing.verification) existing.triggers = triggers;
+		return existing;
 	}
 
-	semantic.push({
+	const entry: SemanticMemory = {
 		id: `semantic:extract:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
 		kind: "semantic",
 		semanticType,
@@ -132,7 +138,10 @@ export function upsertSemanticFromExtractedItem(
 		updatedAt: now,
 		abstractionLevel: semanticType === "event" ? "instance" : "generalization",
 		structuralAnchor: currentStructuralAnchor(),
-	});
+		triggers,
+	};
+	semantic.push(entry);
+	return entry;
 }
 
 export function semanticKindToLegacyType(kind: SemanticMemory["semanticType"]): MemoryEntry["type"] {

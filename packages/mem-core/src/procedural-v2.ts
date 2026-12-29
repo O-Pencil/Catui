@@ -1,5 +1,5 @@
 /**
- * [WHO]: compileProceduralFromEpisode, extractProceduresFromEpisodes
+ * [WHO]: compileProcedureFromEpisode creates unverified draft procedures
  * [FROM]: Depends on ./scoring.js, ./types-v2.js
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/procedural-v2.ts - procedural bridge, turns lived episodes into reusable how-to memory
@@ -26,12 +26,6 @@ function uniqueLines(lines: Array<string | undefined>): string[] {
 
 function makeProcedureId(episode: EpisodeMemory): string {
 	return `procedure:${episode.sessionId}`;
-}
-
-function classifyProcedureStatus(episode: EpisodeMemory, hasErrors: boolean): ProceduralMemory["status"] {
-	if (hasErrors) return "draft";
-	if (episode.importance >= 7) return "active";
-	return "draft";
 }
 
 export function compileProcedureFromEpisode(
@@ -112,6 +106,7 @@ export function compileProcedureFromEpisode(
 	return {
 		id: makeProcedureId(episode),
 		kind: "procedural",
+		triggers: episode.triggers,
 		name,
 		summary: summary || outcomeText || name,
 		searchText: goalText || name,
@@ -119,7 +114,7 @@ export function compileProcedureFromEpisode(
 		boundaries: errorTexts.length > 0 ? errorTexts.join("; ") : undefined,
 		contextText: outcomeText || episode.summary,
 		steps,
-		status: classifyProcedureStatus(episode, errorTexts.length > 0),
+		status: "draft",
 		version: 1,
 		sourceFacetIds: facets.map((facet) => facet.id),
 		sourceSemanticIds: [],

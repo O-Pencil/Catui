@@ -1,10 +1,12 @@
 /**
  * [WHO]: LlmFn, MemoryScope, MemoryRetention, MemoryStability, FacetData, MemoryEntry, MemoryRelation, Episode, WorkEntry, EventData, StateData
- * [FROM]: No external dependencies
+ * [FROM]: Local event trigger metadata
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/types.ts - foundation layer type definitions for all memory data structures
  */
 
+
+import type { MemoryTriggers } from "./event-signals.js";
 
 /** Pluggable LLM function: system prompt + user message → raw text response */
 export type LlmFn = (systemPrompt: string, userMessage: string) => Promise<string>;
@@ -54,7 +56,7 @@ export interface MemoryEntry {
 	tags: string[];
 	project: string;
 	importance: number;
-	/** Adaptive memory strength (days). Grows with each successful recall — Ebbinghaus spaced repetition. */
+	/** Adaptive memory strength (days). Automatic credit requires a verified use. */
 	strength?: number;
 	/** Ingestion time: when the system recorded this entry */
 	created: string;
@@ -81,6 +83,7 @@ export interface MemoryEntry {
 }
 
 export interface Episode {
+	triggers?: MemoryTriggers;
 	sessionId: string;
 	project: string;
 	date: string;
