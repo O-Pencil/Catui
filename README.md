@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/O-Pencil/Catui/actions/workflows/ci.yml/badge.svg)](https://github.com/O-Pencil/Catui/actions/workflows/ci.yml)
 [![Quality](https://github.com/O-Pencil/Catui/actions/workflows/quality.yml/badge.svg)](https://github.com/O-Pencil/Catui/actions/workflows/quality.yml)
-[![npm version](https://img.shields.io/npm/v/catui-agent.svg)](https://www.npmjs.com/package/catui-agent)
+[![Release](https://img.shields.io/github/v/release/O-Pencil/Catui)](https://github.com/O-Pencil/Catui/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-339933)](https://nodejs.org/)
 
@@ -18,9 +18,11 @@ and extensible tools. Built with TypeScript and Node.js; published as `catui-age
 Requires Node.js 20 or later.
 
 ```bash
-npm install -g catui-agent
+npm install -g https://github.com/O-Pencil/Catui/releases/latest/download/catui-agent.tgz
 catui
 ```
+
+Releases are published as tarball assets on [GitHub Releases](https://github.com/O-Pencil/Catui/releases).
 
 Use `/login` to configure a provider, `/model` to select a model, and `/persona` to
 choose an identity. Provider credentials can also come from environment variables;

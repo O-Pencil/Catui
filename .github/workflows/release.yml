@@ -51,12 +51,15 @@ jobs:
             echo "Source commit: ${GITHUB_SHA}"
           } > release-notes.md
           echo "tarball=${tarball}" >> "$GITHUB_OUTPUT"
+          cp "$tarball" catui-agent.tgz
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
           generate_release_notes: true
           body_path: release-notes.md
-          files: ${{ steps.pack.outputs.tarball }}
+          files: |
+            ${{ steps.pack.outputs.tarball }}
+            catui-agent.tgz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
