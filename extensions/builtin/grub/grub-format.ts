@@ -1,13 +1,21 @@
 /**
- * [WHO]: Provides formatTaskState(), formatSnapshot(), describeDecision(), describeTerminalSnapshot(), describeTaskState(), buildCompletionReport()
- * [FROM]: Depends on ./grub-feature-list, ./grub-i18n, ./grub-types for human-readable /grub TUI copy
+ * [WHO]: Provides formatStatusJson(), formatTaskState(), formatSnapshot(), describeDecision(), describeTerminalSnapshot(), describeTaskState(), buildCompletionReport()
+ * [FROM]: Local feature list, translations, task types and contract proof summaries
  * [TO]: Consumed by ./index.ts and tests for status/result rendering
  * [HERE]: extensions/builtin/grub/grub-format.ts - user-facing formatting boundary for Grub status messages
  */
 
 import { readFeatureList } from "./grub-feature-list.js";
+import { contractSummary } from "./verification/verification.js";
 import { formatDuration, grubText, type GrubLocale } from "./grub-i18n.js";
-import type { GrubDecision, GrubTaskSnapshot, GrubTaskState } from "./grub-types.js";
+import type { GrubControllerState, GrubDecision, GrubTaskSnapshot, GrubTaskState } from "./grub-types.js";
+
+export function formatStatusJson({ active, lastTerminal }: GrubControllerState): string {
+	// Expose the original field for repair consumers, but persist just one contract.
+	const status = (task?: GrubTaskState | GrubTaskSnapshot) =>
+		task?.contract?.kind === "bugfix" ? { ...task, bugfix: task.contract } : task;
+	return JSON.stringify({ active: status(active), lastTerminal: status(lastTerminal) }, null, 2);
+}
 
 const EMPTY_USAGE = {
 	input: 0,
@@ -55,7 +63,8 @@ export function formatTaskState(task: GrubTaskState): string {
 		`${text.task}: ${task.goal}`,
 		`${text.state}: ${describeTaskState(task.status, task.phase, task.awaitingTurn, task.locale)}`,
 		`${text.round}: ${task.currentIteration}/${task.maxIterations}`,
-		task.awaitingReview ? "Waiting for local approval with /grub verify" :
+		task.contract ? contractSummary(task.contract) :
+			task.awaitingReview ? "Waiting for local approval with /grub verify" :
 			task.manual ? "Manual review required" : "Automated check required",
 	];
 
@@ -88,6 +97,7 @@ export function formatSnapshot(snapshot: GrubTaskSnapshot): string {
 		`${text.updated}: ${formatDate(snapshot.updatedAt, locale)}`,
 	];
 	const receipt = snapshot.verification;
+	if (snapshot.contract) lines.push(contractSummary(snapshot.contract));
 	if (receipt) {
 		const check = receipt.kind === "manual" ? "Accepted manually" : `${receipt.check} (exit ${receipt.exitCode})`;
 		lines.push(`${check} · ${receipt.revision.slice(0, 12)} · ${formatDate(receipt.checkedAt, locale)}`);

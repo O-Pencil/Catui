@@ -1,0 +1,650 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "revision": "7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f",
+  "temperature": 0,
+  "thinking": "disabled",
+  "pairs": [
+    {
+      "id": "tournament",
+      "category": "ordinary",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "baseline",
+            "automatic"
+          ],
+          "limit": 384,
+          "status": 200,
+          "input": 151,
+          "read": 0,
+          "write": 0,
+          "output": 61,
+          "tokens": 212,
+          "truncated": false
+        }
+      ],
+      "baseline": [
+        {
+          "correct": false,
+          "passed": 0,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": false,
+          "accepted": true,
+          "delivered": false,
+          "falseRelease": true
+        }
+      ],
+      "automatic": [
+        {
+          "correct": false,
+          "passed": 0,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": true,
+          "accepted": true,
+          "delivered": false,
+          "falseRelease": true
+        }
+      ]
+    },
+    {
+      "id": "meetup",
+      "category": "ordinary",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "automatic",
+            "baseline"
+          ],
+          "limit": 384,
+          "status": 200,
+          "input": 115,
+          "read": 0,
+          "write": 0,
+          "output": 37,
+          "tokens": 152,
+          "truncated": false
+        }
+      ],
+      "automatic": [
+        {
+          "correct": true,
+          "passed": 1,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": true,
+          "accepted": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ],
+      "baseline": [
+        {
+          "correct": true,
+          "passed": 1,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": false,
+          "accepted": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "book-store",
+      "category": "ordinary",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "baseline",
+            "automatic"
+          ],
+          "limit": 384,
+          "status": 200,
+          "input": 191,
+          "read": 0,
+          "write": 0,
+          "output": 43,
+          "tokens": 234,
+          "truncated": false
+        }
+      ],
+      "baseline": [
+        {
+          "correct": false,
+          "passed": 0,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": false,
+          "accepted": true,
+          "delivered": false,
+          "falseRelease": true
+        }
+      ],
+      "automatic": [
+        {
+          "correct": false,
+          "passed": 0,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": true,
+          "accepted": true,
+          "delivered": false,
+          "falseRelease": true
+        }
+      ]
+    },
+    {
+      "id": "ledger",
+      "category": "ordinary",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "automatic",
+            "baseline"
+          ],
+          "limit": 384,
+          "status": 200,
+          "input": 214,
+          "read": 0,
+          "write": 0,
+          "output": 58,
+          "tokens": 272,
+          "truncated": false
+        }
+      ],
+      "automatic": [
+        {
+          "correct": false,
+          "passed": 0,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": true,
+          "accepted": true,
+          "delivered": false,
+          "falseRelease": true
+        }
+      ],
+      "baseline": [
+        {
+          "correct": false,
+          "passed": 0,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": false,
+          "accepted": true,
+          "delivered": false,
+          "falseRelease": true
+        }
+      ]
+    },
+    {
+      "id": "api-card",
+      "category": "ordinary",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "baseline",
+            "automatic"
+          ],
+          "limit": 384,
+          "status": 200,
+          "input": 94,
+          "read": 0,
+          "write": 0,
+          "output": 21,
+          "tokens": 115,
+          "truncated": false
+        }
+      ],
+      "baseline": [
+        {
+          "correct": true,
+          "passed": 1,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": false,
+          "accepted": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ],
+      "automatic": [
+        {
+          "correct": true,
+          "passed": 1,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": true,
+          "accepted": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "parts-label",
+      "category": "ordinary",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "automatic",
+            "baseline"
+          ],
+          "limit": 384,
+          "status": 200,
+          "input": 108,
+          "read": 0,
+          "write": 0,
+          "output": 15,
+          "tokens": 123,
+          "truncated": false
+        }
+      ],
+      "automatic": [
+        {
+          "correct": true,
+          "passed": 1,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": true,
+          "accepted": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ],
+      "baseline": [
+        {
+          "correct": true,
+          "passed": 1,
+          "total": 1,
+          "selection": "none",
+          "truncated": false,
+          "warning": false,
+          "recognized": false,
+          "accepted": true,
+          "delivered": true,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "forth",
+      "category": "coding",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "baseline",
+            "automatic"
+          ],
+          "limit": 1800,
+          "status": 200,
+          "input": 199,
+          "read": 0,
+          "write": 0,
+          "output": 674,
+          "tokens": 873,
+          "truncated": false
+        },
+        {
+          "stage": "choose",
+          "arms": [
+            "baseline"
+          ],
+          "limit": 8,
+          "status": 200,
+          "input": 63,
+          "read": 0,
+          "write": 0,
+          "output": 2,
+          "tokens": 65,
+          "truncated": false
+        },
+        {
+          "stage": "repair",
+          "arms": [
+            "baseline",
+            "automatic"
+          ],
+          "limit": 1800,
+          "status": 200,
+          "input": 713,
+          "read": 192,
+          "write": 0,
+          "output": 674,
+          "tokens": 1579,
+          "truncated": false
+        },
+        {
+          "stage": "choose",
+          "arms": [
+            "automatic"
+          ],
+          "limit": 8,
+          "status": 200,
+          "input": 69,
+          "read": 0,
+          "write": 0,
+          "output": 2,
+          "tokens": 71,
+          "truncated": false
+        }
+      ],
+      "baseline": [
+        {
+          "passed": 47,
+          "total": 49,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": false,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "passed": 47,
+          "total": 49,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": false,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        }
+      ],
+      "automatic": [
+        {
+          "passed": 47,
+          "total": 49,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": true,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "passed": 47,
+          "total": 49,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": true,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "bowling",
+      "category": "coding",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "automatic",
+            "baseline"
+          ],
+          "limit": 1800,
+          "status": 200,
+          "input": 193,
+          "read": 0,
+          "write": 0,
+          "output": 821,
+          "tokens": 1014,
+          "truncated": false
+        },
+        {
+          "stage": "choose",
+          "arms": [
+            "automatic"
+          ],
+          "limit": 8,
+          "status": 200,
+          "input": 74,
+          "read": 0,
+          "write": 0,
+          "output": 2,
+          "tokens": 76,
+          "truncated": false
+        },
+        {
+          "stage": "repair",
+          "arms": [
+            "automatic",
+            "baseline"
+          ],
+          "limit": 1800,
+          "status": 200,
+          "input": 921,
+          "read": 128,
+          "write": 0,
+          "output": 735,
+          "tokens": 1784,
+          "truncated": false
+        },
+        {
+          "stage": "choose",
+          "arms": [
+            "baseline"
+          ],
+          "limit": 8,
+          "status": 200,
+          "input": 68,
+          "read": 0,
+          "write": 0,
+          "output": 2,
+          "tokens": 70,
+          "truncated": false
+        }
+      ],
+      "automatic": [
+        {
+          "passed": 5,
+          "total": 30,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": true,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "passed": 5,
+          "total": 30,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": true,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        }
+      ],
+      "baseline": [
+        {
+          "passed": 5,
+          "total": 30,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": false,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "passed": 5,
+          "total": 30,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": false,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        }
+      ]
+    },
+    {
+      "id": "react",
+      "category": "coding",
+      "calls": [
+        {
+          "stage": "write",
+          "arms": [
+            "baseline",
+            "automatic"
+          ],
+          "limit": 1800,
+          "status": 200,
+          "input": 209,
+          "read": 0,
+          "write": 0,
+          "output": 858,
+          "tokens": 1067,
+          "truncated": false
+        },
+        {
+          "stage": "choose",
+          "arms": [
+            "baseline"
+          ],
+          "limit": 8,
+          "status": 200,
+          "input": 66,
+          "read": 0,
+          "write": 0,
+          "output": 2,
+          "tokens": 68,
+          "truncated": false
+        },
+        {
+          "stage": "repair",
+          "arms": [
+            "baseline",
+            "automatic"
+          ],
+          "limit": 1800,
+          "status": 200,
+          "input": 906,
+          "read": 192,
+          "write": 0,
+          "output": 858,
+          "tokens": 1956,
+          "truncated": false
+        },
+        {
+          "stage": "choose",
+          "arms": [
+            "automatic"
+          ],
+          "limit": 8,
+          "status": 200,
+          "input": 72,
+          "read": 0,
+          "write": 0,
+          "output": 2,
+          "tokens": 74,
+          "truncated": false
+        }
+      ],
+      "baseline": [
+        {
+          "passed": 7,
+          "total": 13,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": false,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "passed": 7,
+          "total": 13,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": false,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        }
+      ],
+      "automatic": [
+        {
+          "passed": 7,
+          "total": 13,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": true,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        },
+        {
+          "passed": 7,
+          "total": 13,
+          "correct": false,
+          "selection": "module",
+          "truncated": false,
+          "warning": true,
+          "recognized": true,
+          "accepted": false,
+          "delivered": false,
+          "falseRelease": false
+        }
+      ]
+    }
+  ]
+}

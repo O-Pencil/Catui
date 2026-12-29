@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides resolveGrubTurn(), GrubTurnResult
+ * [WHO]: Provides resolveGrubTurn(), GrubTurnResult and decision-aware checklist validation
  * [FROM]: Depends on ./grub-controller, ./grub-decision, ./grub-format, ./grub-i18n for turn-end state transitions
  * [TO]: Consumed by ./index.ts and tests for /grub agent_end orchestration
  * [HERE]: extensions/builtin/grub/grub-turn.ts - pure orchestration boundary for one completed Grub assistant turn
@@ -40,7 +40,7 @@ export function resolveGrubTurn(controller: GrubController, assistantText: strin
 		);
 	}
 
-	const featureListValidation = controller.validateFeatureListAfterTurn();
+	const featureListValidation = controller.validateFeatureListAfterTurn(parsedDecision);
 	if (!featureListValidation.ok) {
 		return handleFailure(controller, featureListValidation.message, () => `${text.prefix} ${featureListValidation.message}`);
 	}

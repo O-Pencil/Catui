@@ -68,7 +68,19 @@ Use `/team:legacy` to inspect older unbound identities. `/team:legacy rebuild <i
 
 The Team coordinator checks dependencies, remaining assignments and handoffs before reporting completion. A harness member must finish its checklist and verification phase. A normal research member can finish by delivering its result.
 
-For automated Grub tasks, mark each feature with specific evidence and run a supported foreground check, such as `npm test`, `node --test` or `pytest`. Catui records the tool call, exit status and a digest of the workspace before and after the check. A later edit invalidates the evidence. The checks exclude harness bookkeeping and ignored files. A digest requires at most 30,000 paths and 256 MiB. An unreadable or oversized workspace cannot receive automatic credit. A passing command alone cannot establish test coverage.
+Ordinary requests can check explicit record counts, keys, order, uniqueness, bullets and text limits. Catui can suggest a nearby test file and check whether an explicitly requested foreground test passed on the final edits. Use `/verify status` to inspect detected conditions and `/verify off` or `/verify on` to control local feedback. For a frozen baseline, run `/verify --refactor`, `/verify --feature`, `/verify --bugfix` or `/verify --checks`, then send the next coding request normally. Add `--spec checks/name.mjs` to reuse a project module. See [examples and limits](../extensions/builtin/grub/README.md#ordinary-coding-requests).
+
+For automated Grub tasks, record specific evidence for each item. Every iteration that marks new items passing and the final iteration must run a supported foreground check, such as `npm test`, `node --test` or `pytest`. Catui records the tool call, exit status and a digest of the workspace before and after the check. A later edit invalidates the evidence. The checks exclude harness bookkeeping and ignored files. A digest requires at most 30,000 paths and 256 MiB. An unreadable or oversized workspace cannot receive automatic credit. A passing command alone cannot establish test coverage.
+
+To freeze acceptance criteria across a whole Grub checklist, use `/grub --checks <goal>` or `/grub --spec checks/name.mjs <goal>`. The baseline may already pass. The candidate must pass on the final edited revision. For one focused change, choose the relevant behavior before editing.
+
+```text
+/grub --bugfix Fix the missing tool result at the end of a transcript
+/grub --feature Add a default result limit to grep
+/grub --refactor --spec checks/commands.mjs Simplify the argument parser
+```
+
+Repairs require a failing example and a passing control. Features may start with every example unmet. Refactors must preserve sampled inputs and outputs from the original implementation. All three modes accept a reusable project `.mjs` spec. Without one the agent writes the spec during setup. Use `/grub status --json` to inspect the counts. See [behavior checks and standalone usage](../extensions/builtin/grub/README.md#behavior-checks).
 
 For work requiring human judgment, start with `/grub Draft the release notes --manual`. Review the checklist and files, then use `/grub verify` in a local interactive session to accept the current revision. A remote supervisor cannot grant this approval.
 

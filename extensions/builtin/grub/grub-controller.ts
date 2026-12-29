@@ -1,6 +1,6 @@
 /**
- * [WHO]: GrubController - drives autonomous iterative tasks with durable state and completion validation
- * [FROM]: Node crypto/path, shared verification receipts, local task, persistence, checklist and prompt modules
+ * [WHO]: GrubController - drives durable tasks, verifies checklist progress and gates completion
+ * [FROM]: Node crypto/path, shared receipts, frozen contract proofs, local task, persistence, checklist and prompts
  * [TO]: Consumed by extension entry point (./index.ts)
  * [HERE]: extensions/builtin/grub/grub-controller.ts - state machine for /grub iterations with cross-session persistence and feature-list-gated completion
  */
@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { currentReceipt, workspaceRevision, type CheckReceipt } from "../../shared/check-receipt.js";
+import { contractIssue, startContract, validContract, type ContractKind, type Proof } from "./verification/verification.js";
 import { allPassing, firstPending, readFeatureList, readFeatureListResult, sanitizeInitializerFeatureList, validateFeatureListDiff, writeFeatureList } from "./grub-feature-list.js";
 import { type GrubLocale } from "./grub-i18n.js";
 import { loadState, persistState, stateFilePathFor } from "./grub-persistence.js";
@@ -31,6 +32,27 @@ const DEFAULT_MAX_INITIALIZER_FAILURES = 5;
 const BLOCKED_THRESHOLD = 3;
 const INITIALIZER_MIN_FEATURES = 15;
 const INITIALIZER_MAX_FEATURES = 40;
+
+function evidenceIssue(features: FeatureList["features"]): string | undefined {
+	const missing = features.find(item => !item.evidence?.trim() || /^(?:ok|done|verified|passed|n\/a|todo|-)$/i.test(item.evidence.trim()));
+	if (missing) return `Provide inspectable evidence for ${missing.id} in feature-list.json.`;
+}
+
+function hasCurrentCheck(task: GrubTaskState): boolean {
+	return task.awaitingTurn && task.verification?.kind === "test" &&
+		currentReceipt(task.verification, dirname(dirname(task.harnessDirectory)));
+}
+
+function progressIssue(task: GrubTaskState, before: FeatureList, after: FeatureList): string | undefined {
+	if (task.manual || (task.contract && task.contract.kind !== "checks")) return;
+	const claimed = after.features.filter((item, index) => item.passes && !before.features[index].passes);
+	if (!claimed.length) return;
+	const missing = evidenceIssue(claimed);
+	if (missing) return missing;
+	if (!hasCurrentCheck(task)) {
+		return `Run a passing foreground test on the current code this turn before marking ${claimed[0].id} as passing.`;
+	}
+}
 
 function emptyUsage(): Usage {
 	return {
@@ -62,6 +84,8 @@ function addUsage(target: Usage, incoming: Usage | undefined): Usage {
 }
 
 export interface GrubStartOptions {
+	kind?: ContractKind;
+	spec?: string;
 	manual?: boolean;
 	maxIterations?: number;
 	maxConsecutiveFailures?: number;
@@ -70,6 +94,7 @@ export interface GrubStartOptions {
 }
 
 export class GrubController {
+	private proofProblem?: string;
 	private activeTask?: GrubTaskState;
 	private lastTerminalTask?: GrubTaskSnapshot;
 
@@ -100,6 +125,8 @@ export class GrubController {
 		const now = Date.now();
 		const id = this.generateTaskId();
 		const harnessDirectory = join(cwd, ".grub", id);
+		const kind = options.kind ?? (options.spec !== undefined ? "checks" : undefined);
+		if (kind && options.manual) throw new Error("Manual approval cannot replace a behavior contract.");
 		const task: GrubTaskState = {
 			id,
 			goal: trimmedGoal,
@@ -128,6 +155,20 @@ export class GrubController {
 			cumulativeDurationMs: 0,
 			cumulativeUsage: emptyUsage(),
 		};
+		if (kind) task.contract = startContract(cwd, kind, options.spec);
+		if (kind && kind !== "checks") {
+			const focus = {
+				bugfix: ["repair", "Reproduce the defect", "Fix the cause"],
+				feature: ["feature", "Freeze expected behavior", "Implement the new behavior"],
+				refactor: ["refactor", "Capture original behavior", "Restructure without changing behavior"],
+			}[kind];
+			const [id, baseline, change] = focus;
+			task.featureListBaseline = {
+				version: 1, goal: task.goal,
+				features: [{ id, category: "functional", description: task.goal,
+					steps: [baseline, change, "Verify compatibility and fresh cases"], passes: false }],
+			};
+		}
 
 		this.activeTask = task;
 		this.safePersist(task);
@@ -159,6 +200,7 @@ export class GrubController {
 			cumulativeDurationMs: task.cumulativeDurationMs ?? 0,
 			cumulativeUsage: task.cumulativeUsage ?? emptyUsage(),
 		};
+		if (resumed.contract) resumed.contract = { ...resumed.contract, candidate: undefined };
 		this.activeTask = resumed;
 		this.safePersist(resumed);
 		return resumed;
@@ -179,6 +221,7 @@ export class GrubController {
 		this.safePersist(finalTask);
 
 		const snapshot: GrubTaskSnapshot = {
+			...(finalTask.contract && { contract: finalTask.contract }),
 			verification: finalTask.verification,
 			id: finalTask.id,
 			goal: finalTask.goal,
@@ -271,8 +314,14 @@ export class GrubController {
 			throw new Error("No active grub task.");
 		}
 		this.activeTask.awaitingTurn = true;
+		this.proofProblem = undefined;
 		this.activeTask.awaitingReview = undefined;
 		this.activeTask.verification = undefined;
+		const contract = this.activeTask.contract;
+		if (contract) {
+			this.activeTask.contract = { ...contract, candidate: undefined,
+				baseline: this.activeTask.phase === "execution" ? contract.baseline : undefined };
+		}
 		this.activeTask.updatedAt = Date.now();
 		this.safePersist(this.activeTask);
 		return this.activeTask;
@@ -283,7 +332,7 @@ export class GrubController {
 	 * initializer may replace the placeholder with the first complete list; after
 	 * that, every turn may only change passes/evidence fields.
 	 */
-	validateFeatureListAfterTurn(): { ok: true } | { ok: false; message: string } {
+	validateFeatureListAfterTurn(decision?: GrubDecision): { ok: true } | { ok: false; message: string } {
 		if (!this.activeTask) {
 			return { ok: true };
 		}
@@ -301,6 +350,18 @@ export class GrubController {
 		}
 		const list = readResult.list;
 
+		if (task.contract && task.phase === "initializer") {
+			const focused = task.contract.kind !== "checks";
+			if (focused && !isDeepStrictEqual(list, task.featureListBaseline)) {
+				return { ok: false, message: "Leave the original checklist unchanged until the baseline is frozen." };
+			}
+			// A blocked report can stop setup, but can never authorize edits.
+			if (decision?.status === "blocked") return { ok: true };
+			const issue = this.proofProblem ?? contractIssue(task);
+			if (issue) return { ok: false, message: issue };
+			if (focused) return { ok: true };
+		}
+
 		if (task.phase === "initializer") {
 			// Only genuinely unfixable structural problems should fail the turn
 			// and force a retry. Recoverable hygiene issues (wrong goal,
@@ -315,13 +376,7 @@ export class GrubController {
 				try {
 					writeFeatureList(task.featureListPath, sanitized);
 				} catch {
-					// Write failed — use the on-disk list as baseline to avoid
-					// divergence between memory and disk that would cause every
-					// subsequent validateFeatureListDiff to reject the turn.
-					const onDisk = readFeatureList(task.featureListPath);
-					task.featureListBaseline = this.cloneFeatureList(onDisk ?? list);
-					this.safePersist(task);
-					return { ok: true };
+					return { ok: false, message: "Could not reset the initial checklist. Fix feature-list.json and retry." };
 				}
 			}
 			task.featureListBaseline = this.cloneFeatureList(sanitized);
@@ -329,14 +384,10 @@ export class GrubController {
 			return { ok: true };
 		}
 
-		if (!task.featureListBaseline) {
-			task.featureListBaseline = this.cloneFeatureList(list);
-			this.safePersist(task);
-			return { ok: true };
-		}
-
+		// Older ordinary tasks can lack a saved checklist. Treat their on-disk passes as new claims.
+		const before = task.featureListBaseline ?? sanitizeInitializerFeatureList(list, task.goal).list;
 		try {
-			validateFeatureListDiff(task.featureListBaseline, list);
+			validateFeatureListDiff(before, list);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return {
@@ -348,6 +399,16 @@ export class GrubController {
 			};
 		}
 
+		const issue = progressIssue(task, before, list);
+		if (issue) {
+			try {
+				writeFeatureList(task.featureListPath, before);
+			} catch {
+				return { ok: false, message: `${issue} Could not restore feature-list.json. Repair it before retrying.` };
+			}
+			return { ok: false, message: `${issue} Restored the previous checklist. Your source edits remain.` };
+		}
+
 		task.featureListBaseline = this.cloneFeatureList(list);
 		this.safePersist(task);
 		return { ok: true };
@@ -357,6 +418,16 @@ export class GrubController {
 		const task = this.activeTask;
 		if (!task?.awaitingTurn || task.id !== taskId || task.manual || check?.kind !== "test") return;
 		task.verification = check;
+	}
+
+	recordProof(taskId: string, proof: Proof | undefined): void {
+		const task = this.activeTask;
+		if (!proof || !task?.awaitingTurn || !task.contract || task.id !== taskId) return;
+		const phase = task.phase === "initializer" ? "baseline" : "candidate";
+		if (phase !== proof.phase) return;
+		const next = { ...task.contract, [phase]: proof };
+		if (validContract(next, phase === "candidate")) task.contract = next;
+		else this.proofProblem = contractIssue({ ...task, contract: next });
 	}
 
 	/** Re-read both workspace and checklist after the local user has confirmed the review. */
@@ -396,14 +467,20 @@ export class GrubController {
 		if (allPassing(list)) {
 			const task = this.activeTask;
 			const root = dirname(dirname(task.harnessDirectory));
-			const missing = list.features.find(item => !item.evidence?.trim() || /^(?:ok|done|verified|passed|n\/a|todo|-)$/i.test(item.evidence.trim()));
+			const missing = evidenceIssue(list.features);
 			let reason: string;
-			if (missing) reason = `Provide inspectable evidence for ${missing.id} in feature-list.json.`;
-			else if (task.manual) {
+			if (missing) reason = missing;
+			else if (!isDeepStrictEqual(list, task.featureListBaseline)) {
+				reason = "The checklist changed since validation. Verify the current checklist before completing.";
+			} else if (task.contract) {
+				const issue = this.proofProblem ?? contractIssue(task);
+				if (!issue && task.phase === "execution") return { decision, downgraded: false };
+				reason = issue ?? "Complete the changes in the execution phase.";
+			} else if (task.manual) {
 				const review = workspaceRevision(root);
 				reason = review ? "Waiting for local acceptance. Use /grub verify to review the current work." : "Cannot identify the workspace revision for manual review.";
 				if (review) return { decision, downgraded: true, reason, review };
-			} else if (task.verification?.kind === "test" && currentReceipt(task.verification, root)) {
+			} else if (hasCurrentCheck(task)) {
 				return { decision, downgraded: false };
 			} else reason = "Run a passing foreground test command on the current workspace before completing this task.";
 			return { decision: { status: "continue", summary: decision.summary, nextStep: reason }, downgraded: true, reason };
@@ -436,6 +513,10 @@ export class GrubController {
 		}
 
 		const task = this.activeTask;
+		const blockedSetup = task.contract && task.phase === "initializer" && decision.status === "blocked";
+		if (task.contract && task.phase === "initializer" && !blockedSetup && !task.contract.baseline) {
+			return this.recordFailure(this.proofProblem ?? "Verify the baseline on the unchanged source first.");
+		}
 		const validation = this.validateCompletion(decision);
 		decision = validation.decision;
 		task.awaitingTurn = false;
@@ -492,7 +573,7 @@ export class GrubController {
 			};
 		}
 
-		if (task.phase === "initializer") {
+		if (task.phase === "initializer" && !blockedSetup) {
 			task.phase = "execution";
 		}
 		task.currentIteration += 1;

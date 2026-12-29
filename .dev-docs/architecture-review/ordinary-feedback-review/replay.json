@@ -1,0 +1,212 @@
+[
+  {
+    "label": "plain",
+    "before": {
+      "hints": [],
+      "notices": []
+    },
+    "after": {
+      "hints": [],
+      "notices": []
+    }
+  },
+  {
+    "label": "json",
+    "before": {
+      "hints": [],
+      "notices": []
+    },
+    "after": {
+      "hints": [],
+      "notices": [
+        "The requested JSON reply did not parse. Expected a single value without Markdown or commentary."
+      ]
+    }
+  },
+  {
+    "label": "valid",
+    "before": {
+      "hints": [],
+      "notices": []
+    },
+    "after": {
+      "hints": [],
+      "notices": []
+    }
+  },
+  {
+    "label": "quoted",
+    "before": {
+      "hints": [],
+      "notices": []
+    },
+    "after": {
+      "hints": [],
+      "notices": []
+    }
+  },
+  {
+    "label": "article",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Unverified · No passing foreground test on the current revision."
+      ]
+    },
+    "after": {
+      "hints": [],
+      "notices": []
+    }
+  },
+  {
+    "label": "markdown",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Unverified · No passing foreground test on the current revision."
+      ]
+    },
+    "after": {
+      "hints": [
+        "Check for an unclosed Markdown fence on line 1."
+      ],
+      "notices": [
+        "Check for an unclosed Markdown fence on line 1."
+      ]
+    }
+  },
+  {
+    "label": "data",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Unverified · No passing foreground test on the current revision."
+      ]
+    },
+    "after": {
+      "hints": [],
+      "notices": []
+    }
+  },
+  {
+    "label": "invalid",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Unverified · No passing foreground test on the current revision."
+      ]
+    },
+    "after": {
+      "hints": [
+        "Saved content is invalid as strict JSON. Check format."
+      ],
+      "notices": [
+        "Saved content is invalid as strict JSON. Check format."
+      ]
+    }
+  },
+  {
+    "label": "repair",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Unverified · No passing foreground test on the current revision."
+      ]
+    },
+    "after": {
+      "hints": [
+        "Saved content is invalid as strict JSON. Check format."
+      ],
+      "notices": []
+    }
+  },
+  {
+    "label": "first",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Test passed · npm test on the current revision. Coverage depends on the test."
+      ]
+    },
+    "after": {
+      "hints": [
+        "Run a relevant foreground test with a boundary case, or report the gap."
+      ],
+      "notices": [
+        "Test passed · npm test on the current revision. Coverage depends on the test."
+      ]
+    }
+  },
+  {
+    "label": "stale",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Unverified · No passing foreground test on the current revision."
+      ]
+    },
+    "after": {
+      "hints": [
+        "Run a relevant foreground test with a boundary case, or report the gap.",
+        "Files changed since the pass. Retest final edits."
+      ],
+      "notices": [
+        "Unverified · No passing foreground test on the current revision."
+      ]
+    }
+  },
+  {
+    "label": "wrong",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Unverified · No passing foreground test on the current revision."
+      ]
+    },
+    "after": {
+      "hints": [
+        "Run a relevant foreground test with a boundary case, or report the gap.",
+        "Earlier test unresolved. Rerun the same check or report it."
+      ],
+      "notices": [
+        "Unverified · An earlier foreground check is unresolved. Rerun the same check."
+      ]
+    }
+  },
+  {
+    "label": "rerun",
+    "before": {
+      "hints": [
+        "Run a relevant foreground test on the final edits. If unchecked, say so."
+      ],
+      "notices": [
+        "Test passed · npm test on the current revision. Coverage depends on the test."
+      ]
+    },
+    "after": {
+      "hints": [
+        "Run a relevant foreground test with a boundary case, or report the gap.",
+        "Earlier test unresolved. Rerun the same check or report it."
+      ],
+      "notices": [
+        "Test passed · npm test on the current revision. Coverage depends on the test."
+      ]
+    }
+  }
+]

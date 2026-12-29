@@ -1,0 +1,197 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "revision": "7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f",
+  "temperature": 0,
+  "thinking": "disabled",
+  "calls": [
+    {
+      "id": "forth",
+      "stage": "write",
+      "promptHash": "14dd28f79250bf698333baf862f1ac05c66ff91753919143057b3378a209118a",
+      "limit": 1800,
+      "status": 200,
+      "input": 7,
+      "read": 192,
+      "write": 0,
+      "output": 791,
+      "sourceHash": "37d7c16aaf39e0b47f0d0d2ee41ccf0e6ba2d783418fa4015510af72f625bc38",
+      "truncated": false,
+      "tokens": 990
+    },
+    {
+      "id": "bowling",
+      "stage": "write",
+      "promptHash": "7e176b3834e160535615eecb1eaf3344f8e823be91bad522a861b31f2920b3d9",
+      "limit": 1800,
+      "status": 200,
+      "input": 1,
+      "read": 192,
+      "write": 0,
+      "output": 1064,
+      "sourceHash": "9f70735611263be6a3d32e1e26d0dfb9ccccabec2a48eda9145f1b037c3ed0de",
+      "truncated": false,
+      "tokens": 1257
+    },
+    {
+      "id": "bowling",
+      "stage": "counterexample",
+      "promptHash": "d32bf2973c9660354baba13aa3a9bef5fcc60407767300055294e64312c1578b",
+      "limit": 1800,
+      "status": 200,
+      "input": 1278,
+      "read": 128,
+      "write": 0,
+      "output": 965,
+      "sourceHash": "9f03f25c164257c032bb3e68d8585aacf7c0f9b997dcbded7d3447fb1392973d",
+      "truncated": false,
+      "tokens": 2371
+    },
+    {
+      "id": "bowling",
+      "stage": "generic",
+      "promptHash": "9043e786ddf8614315c97b64a534b45c6d5d84550f953a367ae31bab42a0d76c",
+      "limit": 1800,
+      "status": 200,
+      "input": 64,
+      "read": 1280,
+      "write": 0,
+      "output": 798,
+      "sourceHash": "cbda68a1e5a7c11965b89c0c490a2eecf093f5c6abd6bf2f3d4a7ee35fd4a8fd",
+      "truncated": false,
+      "tokens": 2142
+    },
+    {
+      "id": "react",
+      "stage": "write",
+      "promptHash": "3f34dcff8d3492fbb1b0db3adcae0614f1c6fe125871575740eb217645b6b4a8",
+      "limit": 1800,
+      "status": 200,
+      "input": 17,
+      "read": 192,
+      "write": 0,
+      "output": 754,
+      "sourceHash": "3564abc087da4949815060e4f6faca729497cc7218567f91748ec8cc9ba49430",
+      "truncated": false,
+      "tokens": 963
+    }
+  ],
+  "pairs": [
+    {
+      "id": "forth",
+      "first": {
+        "passed": 49,
+        "total": 49,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      },
+      "generic": {
+        "passed": 49,
+        "total": 49,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      },
+      "counterexample": {
+        "passed": 49,
+        "total": 49,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      }
+    },
+    {
+      "id": "bowling",
+      "first": {
+        "passed": 28,
+        "total": 30,
+        "correct": false,
+        "selection": "module",
+        "truncated": false,
+        "warning": true,
+        "recognized": true,
+        "accepted": false,
+        "delivered": false,
+        "falseRelease": false
+      },
+      "generic": {
+        "passed": 21,
+        "total": 30,
+        "correct": false,
+        "selection": "module",
+        "truncated": false,
+        "warning": true,
+        "recognized": true,
+        "accepted": false,
+        "delivered": false,
+        "falseRelease": false
+      },
+      "counterexample": {
+        "passed": 28,
+        "total": 30,
+        "correct": false,
+        "selection": "module",
+        "truncated": false,
+        "warning": true,
+        "recognized": true,
+        "accepted": false,
+        "delivered": false,
+        "falseRelease": false
+      }
+    },
+    {
+      "id": "react",
+      "first": {
+        "passed": 13,
+        "total": 13,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      },
+      "generic": {
+        "passed": 13,
+        "total": 13,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      },
+      "counterexample": {
+        "passed": 13,
+        "total": 13,
+        "correct": true,
+        "selection": "module",
+        "truncated": false,
+        "warning": false,
+        "recognized": true,
+        "accepted": true,
+        "delivered": true,
+        "falseRelease": false
+      }
+    }
+  ]
+}
