@@ -90,7 +90,7 @@ components/model-selector.ts: Model picker UI, fuzzy filter with Ctrl+N append; 
 components/session-selector.ts: Session picker UI, external editor for descriptions
 components/scoped-models-selector.ts: Scoped models selector, project-specific model config
 components/provider-selector.ts: Provider picker UI, custom protocol provider support
-components/settings-selector.ts: Settings UI with theme preview, image toggles, thinking level and transport selection
+components/settings-selector.ts: Ordered settings rows and change callbacks, optional image and evolution toggles, pet selection, thinking level and theme preview
 components/approval-selector.ts: ApprovalSelectorComponent, ApprovalDecision, ApprovalChoice, CliApprovalClient — pre-execution approval gate with 60s deny, listener cleanup and stdin exclusion during terminal handoff
 
 Rule: Members complete, one item per line, parent links valid, precise terms first

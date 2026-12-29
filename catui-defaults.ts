@@ -1,14 +1,13 @@
 /**
- * [WHO]: Provider constants, ensureCatuiDefaultConfig(), ensureCatuiCodingPlanAuth() with local-server first-run entry
- * [FROM]: Depends on node:fs, node:path, ai, config
- * [TO]: Consumed by main.ts
- * [HERE]: catui-defaults.ts - default configuration for Chinese AI providers
+ * [WHO]: Provider catalogue, ordered model upgrades, ensureCatuiDefaultConfig() and ensureCatuiCodingPlanAuth()
+ * [FROM]: Depends on Node files, paths and readline, config, custom providers, auth and model registry types
+ * [TO]: Consumed by main.ts and interactive startup and provider configuration
+ * [HERE]: catui-defaults.ts - first-run configuration and upgrades for installed profiles
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { createInterface } from "readline";
-import { getAgentDir, getModelsPath } from "./config.js";
-import { defaultAgentDirContext, type AgentDirContext } from "./core/agent-dir/agent-dir-context.js";
+import { getAgentDir } from "./config.js";
 import { ensureCustomProtocolProvidersInModels } from "./core/model/custom-providers.js";
 import type { AuthStorage } from "./core/platform/config/auth-storage.js";
 import type { ModelRegistry } from "./core/model-registry.js";
@@ -54,820 +53,193 @@ const OLLAMA_BASE_URL = "http://localhost:11434/v1";
 export const CATUI_WHATS_NEW =
 	"Lightweight CLI writing agent: read, write, edit, bash. DashScope, Ali Token Plan, Qianfan, Ark Coding Plan, local Ollama. Optional nanomem. Type / for commands, ! for bash. Config in ~/.catui/agents/.";
 
-type DefaultModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_DEFAULT_PROVIDER]["models"][number];
+// Preserve literal IDs, input tuples and limits for consumers of the default catalogue.
+function model<
+	Id extends string, Name extends string, const Input extends readonly ("text" | "image")[],
+	Context extends number, Limit extends number,
+>(id: Id, name: Name, input: Input, contextWindow: Context, maxTokens: Limit) {
+	return { id, name, input, contextWindow, maxTokens } as const;
+}
 
-type QianfanModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_QIANFAN_CODING_PROVIDER]["models"][number];
+function tokenPlanModel<
+	Id extends string, Name extends string, Reasoning extends boolean,
+	const Input extends readonly ("text" | "image")[], Context extends number, Limit extends number,
+>(id: Id, name: Name, reasoning: Reasoning, input: Input, contextWindow: Context, maxTokens: Limit) {
+	return {
+		openai: {
+			id, name: `${name} (Ali Token Plan OpenAI)`, reasoning, input,
+			compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false },
+			contextWindow, maxTokens,
+		},
+		anthropic: {
+			id, name: `${name} (Ali Token Plan Anthropic)`, reasoning, input: [...input],
+			contextWindow, maxTokens,
+		},
+	} as const;
+}
 
-type ArkModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_ARK_CODING_PROVIDER]["models"][number];
+// The two APIs share model attributes but expose different subsets in different orders.
+const ali = {
+	qwen38Max: tokenPlanModel("qwen3.8-max", "Qwen3.8 Max", true, ["text", "image"], 1_000_000, 131_072),
+	qwen38Flash: tokenPlanModel("qwen3.8-flash", "Qwen3.8 Flash", true, ["text", "image"], 1_000_000, 65_536),
+	qwen37Plus: tokenPlanModel("qwen3.7-plus", "Qwen3.7 Plus", true, ["text"], 1_000_000, 65_536),
+	qwen37Max: tokenPlanModel("qwen3.7-max", "Qwen3.7 Max", true, ["text"], 1_000_000, 65_536),
+	qwen36Plus: tokenPlanModel("qwen3.6-plus", "Qwen3.6 Plus", true, ["text"], 262_144, 65_536),
+	qwen36Flash: tokenPlanModel("qwen3.6-flash", "Qwen3.6 Flash", true, ["text"], 262_144, 65_536),
+	deepseekV4Pro: tokenPlanModel("deepseek-v4-pro", "DeepSeek V4 Pro", true, ["text"], 262_144, 65_536),
+	deepseekV4Flash: tokenPlanModel("deepseek-v4-flash", "DeepSeek V4 Flash", true, ["text"], 262_144, 65_536),
+	deepseekV32: tokenPlanModel("deepseek-v3.2", "DeepSeek V3.2", false, ["text"], 262_144, 65_536),
+	kimiK26: tokenPlanModel("kimi-k2.6", "Kimi K2.6", true, ["text"], 262_144, 65_536),
+	kimiK25: tokenPlanModel("kimi-k2.5", "Kimi K2.5", true, ["text"], 262_144, 65_536),
+	glm51: tokenPlanModel("glm-5.1", "GLM-5.1", false, ["text"], 202_752, 16_384),
+	glm5: tokenPlanModel("glm-5", "GLM-5", true, ["text"], 202_752, 16_384),
+	minimaxM25: tokenPlanModel("MiniMax-M2.5", "MiniMax M2.5", true, ["text"], 204_800, 65_536),
+	qwenImage2: tokenPlanModel("qwen-image-2.0", "Qwen Image 2.0", false, ["text"], 32_768, 4_096),
+	qwenImage2Pro: tokenPlanModel("qwen-image-2.0-pro", "Qwen Image 2.0 Pro", false, ["text"], 32_768, 4_096),
+	wan27Image: tokenPlanModel("wan2.7-image", "Wan2.7 Image", false, ["text"], 32_768, 4_096),
+	wan27ImagePro: tokenPlanModel("wan2.7-image-pro", "Wan2.7 Image Pro", false, ["text"], 32_768, 4_096),
+	qwenImage3Pro: tokenPlanModel("qwen-image-3.0-pro", "Qwen Image 3.0 Pro", false, ["text"], 32_768, 4_096),
+	qwenAudio3AsrFlash: tokenPlanModel("qwen-audio-3.0-asr-flash", "Qwen Audio 3.0 ASR Flash", false, ["text"], 32_768, 8_192),
+	qwenAudio3RealtimePlus: tokenPlanModel("qwen-audio-3.0-realtime-plus", "Qwen Audio 3.0 Realtime Plus", false, ["text"], 32_768, 8_192),
+	qwenAudio3TtsPlus: tokenPlanModel("qwen-audio-3.0-tts-plus", "Qwen Audio 3.0 TTS Plus", false, ["text"], 32_768, 8_192),
+	happyHorseI2V: tokenPlanModel("happyhorse-1.1-i2v", "HappyHorse 1.1 I2V", false, ["text", "image"], 32_768, 4_096),
+	happyHorseT2V: tokenPlanModel("happyhorse-1.1-t2v", "HappyHorse 1.1 T2V", false, ["text"], 32_768, 4_096),
+	happyHorseR2V: tokenPlanModel("happyhorse-1.1-r2v", "HappyHorse 1.1 R2V", false, ["text", "image"], 32_768, 4_096),
+	deepseekV4Pro0813: tokenPlanModel("deepseek-v4-pro-0813", "DeepSeek V4 Pro 0813", true, ["text"], 262_144, 65_536),
+	deepseekV4Flash0731: tokenPlanModel("deepseek-v4-flash-0731", "DeepSeek V4 Flash 0731", true, ["text"], 262_144, 65_536),
+	glm52: tokenPlanModel("glm-5.2", "GLM-5.2", true, ["text"], 202_752, 16_384),
+};
 
-type MinimaxModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_MINIMAX_CODING_PROVIDER]["models"][number];
-
-type ZhipuModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_ZHIPU_CODING_PROVIDER]["models"][number];
-
-type AliTokenPlanOpenAIModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_ALI_TOKEN_PLAN_OPENAI_PROVIDER]["models"][number];
-
-type AliTokenPlanAnthropicModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_ALI_TOKEN_PLAN_ANTHROPIC_PROVIDER]["models"][number];
-
-/** Default models.json content: dashscope-coding (Bailian), qianfan-coding (Qianfan), ark-coding (Ark), minimax-coding (MiniMax), zhipu-coding (Zhipu) + ollama (local). Each Coding Plan has no apiKey, user input stored in auth.json; ollama uses placeholder "ollama". */
+/** Full first-run catalogue. Only Ollama uses a placeholder credential in models.json. */
 export const CATUI_DEFAULT_MODELS_JSON = {
 	providers: {
 		[CATUI_DEFAULT_PROVIDER]: {
 			baseUrl: CODING_PLAN_BASE_URL,
 			api: "openai-completions",
 			models: [
-				{
-					id: "qwen3.5-plus",
-					name: "Qwen3.5 Plus",
-					input: ["text", "image"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.6-plus",
-					name: "Qwen3.6 Plus",
-					input: ["text", "image"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.7-plus",
-					name: "Qwen3.7 Plus",
-					input: ["text", "image"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.8-flash",
-					name: "Qwen3.8 Flash",
-					input: ["text", "image"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.8-max",
-					name: "Qwen3.8 Max",
-					input: ["text", "image"],
-					contextWindow: 1000000,
-					maxTokens: 131072,
-				},
-				{
-					id: "qwen3-max-2026-01-23",
-					name: "Qwen3 Max",
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3-coder-next",
-					name: "Qwen3 Coder Next",
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3-coder-plus",
-					name: "Qwen3 Coder Plus",
-					input: ["text"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "MiniMax-M2.5",
-					name: "MiniMax-M2.5",
-					input: ["text"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "glm-5.2",
-					name: "GLM-5.2",
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "glm-5",
-					name: "GLM-5",
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "glm-4.7",
-					name: "GLM-4.7",
-					input: ["text"],
-					contextWindow: 169984,
-					maxTokens: 65536,
-				},
-				{
-					id: "kimi-k2.5",
-					name: "Kimi K2.5",
-					input: ["text", "image"],
-					contextWindow: 262144,
-					maxTokens: 32768,
-				},
+				model("qwen3.5-plus", "Qwen3.5 Plus", ["text", "image"], 1_000_000, 65_536),
+				model("qwen3.6-plus", "Qwen3.6 Plus", ["text", "image"], 1_000_000, 65_536),
+				model("qwen3.7-plus", "Qwen3.7 Plus", ["text", "image"], 1_000_000, 65_536),
+				model("qwen3.8-flash", "Qwen3.8 Flash", ["text", "image"], 1_000_000, 65_536),
+				model("qwen3.8-max", "Qwen3.8 Max", ["text", "image"], 1_000_000, 131_072),
+				model("qwen3-max-2026-01-23", "Qwen3 Max", ["text"], 262_144, 65_536),
+				model("qwen3-coder-next", "Qwen3 Coder Next", ["text"], 262_144, 65_536),
+				model("qwen3-coder-plus", "Qwen3 Coder Plus", ["text"], 1_000_000, 65_536),
+				model("MiniMax-M2.5", "MiniMax-M2.5", ["text"], 1_000_000, 65_536),
+				model("glm-5.2", "GLM-5.2", ["text"], 202_752, 16_384),
+				model("glm-5", "GLM-5", ["text"], 202_752, 16_384),
+				model("glm-4.7", "GLM-4.7", ["text"], 169_984, 65_536),
+				model("kimi-k2.5", "Kimi K2.5", ["text", "image"], 262_144, 32_768),
 			],
 		},
 		[CATUI_ALI_TOKEN_PLAN_OPENAI_PROVIDER]: {
 			baseUrl: ALI_TOKEN_PLAN_OPENAI_BASE_URL,
 			api: "openai-completions",
 			models: [
-				{
-					id: "qwen3.8-max",
-					name: "Qwen3.8 Max (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text", "image"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 1000000,
-					maxTokens: 131072,
-				},
-				{
-					id: "qwen3.8-flash",
-					name: "Qwen3.8 Flash (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text", "image"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.7-plus",
-					name: "Qwen3.7 Plus (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.7-max",
-					name: "Qwen3.7 Max (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.6-plus",
-					name: "Qwen3.6 Plus (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.6-flash",
-					name: "Qwen3.6 Flash (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "deepseek-v4-pro",
-					name: "DeepSeek V4 Pro (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "deepseek-v4-flash",
-					name: "DeepSeek V4 Flash (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "deepseek-v3.2",
-					name: "DeepSeek V3.2 (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "kimi-k2.6",
-					name: "Kimi K2.6 (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "kimi-k2.5",
-					name: "Kimi K2.5 (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "glm-5.1",
-					name: "GLM-5.1 (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "glm-5",
-					name: "GLM-5 (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "MiniMax-M2.5",
-					name: "MiniMax M2.5 (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 204800,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen-image-2.0",
-					name: "Qwen Image 2.0 (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 4096,
-				},
-				{
-					id: "qwen-image-2.0-pro",
-					name: "Qwen Image 2.0 Pro (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 4096,
-				},
-				{
-					id: "wan2.7-image",
-					name: "Wan2.7 Image (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 4096,
-				},
-				{
-					id: "wan2.7-image-pro",
-					name: "Wan2.7 Image Pro (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 4096,
-				},
-				{
-					id: "qwen-image-3.0-pro",
-					name: "Qwen Image 3.0 Pro (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 4096,
-				},
-				{
-					id: "qwen-audio-3.0-asr-flash",
-					name: "Qwen Audio 3.0 ASR Flash (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 8192,
-				},
-				{
-					id: "qwen-audio-3.0-realtime-plus",
-					name: "Qwen Audio 3.0 Realtime Plus (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 8192,
-				},
-				{
-					id: "qwen-audio-3.0-tts-plus",
-					name: "Qwen Audio 3.0 TTS Plus (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 8192,
-				},
-				{
-					id: "happyhorse-1.1-i2v",
-					name: "HappyHorse 1.1 I2V (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text", "image"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 4096,
-				},
-				{
-					id: "happyhorse-1.1-t2v",
-					name: "HappyHorse 1.1 T2V (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 4096,
-				},
-				{
-					id: "happyhorse-1.1-r2v",
-					name: "HappyHorse 1.1 R2V (Ali Token Plan OpenAI)",
-					reasoning: false,
-					input: ["text", "image"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 32768,
-					maxTokens: 4096,
-				},
-				{
-					id: "deepseek-v4-pro-0813",
-					name: "DeepSeek V4 Pro 0813 (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "deepseek-v4-flash-0731",
-					name: "DeepSeek V4 Flash 0731 (Ali Token Plan OpenAI)",
-					reasoning: true,
-					input: ["text"],
-					compat: {
-						supportsStore: false,
-						supportsDeveloperRole: false,
-						supportsReasoningEffort: false,
-					},
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
+				ali.qwen38Max.openai,
+				ali.qwen38Flash.openai,
+				ali.qwen37Plus.openai,
+				ali.qwen37Max.openai,
+				ali.qwen36Plus.openai,
+				ali.qwen36Flash.openai,
+				ali.deepseekV4Pro.openai,
+				ali.deepseekV4Flash.openai,
+				ali.deepseekV32.openai,
+				ali.kimiK26.openai,
+				ali.kimiK25.openai,
+				ali.glm51.openai,
+				ali.glm5.openai,
+				ali.minimaxM25.openai,
+				ali.qwenImage2.openai,
+				ali.qwenImage2Pro.openai,
+				ali.wan27Image.openai,
+				ali.wan27ImagePro.openai,
+				ali.qwenImage3Pro.openai,
+				ali.qwenAudio3AsrFlash.openai,
+				ali.qwenAudio3RealtimePlus.openai,
+				ali.qwenAudio3TtsPlus.openai,
+				ali.happyHorseI2V.openai,
+				ali.happyHorseT2V.openai,
+				ali.happyHorseR2V.openai,
+				ali.deepseekV4Pro0813.openai,
+				ali.deepseekV4Flash0731.openai,
 			],
 		},
 		[CATUI_ALI_TOKEN_PLAN_ANTHROPIC_PROVIDER]: {
 			baseUrl: ALI_TOKEN_PLAN_ANTHROPIC_BASE_URL,
 			api: "anthropic-messages",
 			models: [
-				{
-					id: "qwen3.8-max",
-					name: "Qwen3.8 Max (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text", "image"],
-					contextWindow: 1000000,
-					maxTokens: 131072,
-				},
-				{
-					id: "qwen3.8-flash",
-					name: "Qwen3.8 Flash (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text", "image"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.7-plus",
-					name: "Qwen3.7 Plus (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.7-max",
-					name: "Qwen3.7 Max (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.6-plus",
-					name: "Qwen3.6 Plus (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "qwen3.6-flash",
-					name: "Qwen3.6 Flash (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "deepseek-v4-pro-0813",
-					name: "DeepSeek V4 Pro 0813 (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "deepseek-v4-flash-0731",
-					name: "DeepSeek V4 Flash 0731 (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "deepseek-v4-pro",
-					name: "DeepSeek V4 Pro (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "kimi-k2.6",
-					name: "Kimi K2.6 (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "kimi-k2.5",
-					name: "Kimi K2.5 (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "glm-5.1",
-					name: "GLM-5.1 (Ali Token Plan Anthropic)",
-					reasoning: false,
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "glm-5",
-					name: "GLM-5 (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "glm-5.2",
-					name: "GLM-5.2 (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "MiniMax-M2.5",
-					name: "MiniMax M2.5 (Ali Token Plan Anthropic)",
-					reasoning: true,
-					input: ["text"],
-					contextWindow: 204800,
-					maxTokens: 65536,
-				},
+				ali.qwen38Max.anthropic,
+				ali.qwen38Flash.anthropic,
+				ali.qwen37Plus.anthropic,
+				ali.qwen37Max.anthropic,
+				ali.qwen36Plus.anthropic,
+				ali.qwen36Flash.anthropic,
+				ali.deepseekV4Pro0813.anthropic,
+				ali.deepseekV4Flash0731.anthropic,
+				ali.deepseekV4Pro.anthropic,
+				ali.kimiK26.anthropic,
+				ali.kimiK25.anthropic,
+				ali.glm51.anthropic,
+				ali.glm5.anthropic,
+				ali.glm52.anthropic,
+				ali.minimaxM25.anthropic,
 			],
 		},
 		[CATUI_MINIMAX_CODING_PROVIDER]: {
 			baseUrl: MINIMAX_CODING_BASE_URL,
 			api: "openai-completions",
 			models: [
-				{
-					id: "MiniMax-M3",
-					name: "MiniMax M3",
-					input: ["text"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "MiniMax-M2.7",
-					name: "MiniMax M2.7",
-					input: ["text"],
-					contextWindow: 204800,
-					maxTokens: 65536,
-				},
-				{
-					id: "MiniMax-M2.5",
-					name: "MiniMax M2.5",
-					input: ["text"],
-					contextWindow: 204800,
-					maxTokens: 65536,
-				},
-				{
-					id: "MiniMax-M2.1",
-					name: "MiniMax M2.1",
-					input: ["text"],
-					contextWindow: 204800,
-					maxTokens: 65536,
-				},
-				{
-					id: "MiniMax-M2",
-					name: "MiniMax M2",
-					input: ["text"],
-					contextWindow: 204800,
-					maxTokens: 65536,
-				},
+				model("MiniMax-M3", "MiniMax M3", ["text"], 1_000_000, 65_536),
+				model("MiniMax-M2.7", "MiniMax M2.7", ["text"], 204_800, 65_536),
+				model("MiniMax-M2.5", "MiniMax M2.5", ["text"], 204_800, 65_536),
+				model("MiniMax-M2.1", "MiniMax M2.1", ["text"], 204_800, 65_536),
+				model("MiniMax-M2", "MiniMax M2", ["text"], 204_800, 65_536),
 			],
 		},
 		[CATUI_ZHIPU_CODING_PROVIDER]: {
 			baseUrl: ZHIPU_CODING_BASE_URL,
 			api: "openai-completions",
 			models: [
-				{
-					id: "glm-5.2",
-					name: "GLM-5.2",
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "glm-5",
-					name: "GLM-5",
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "glm-4.7",
-					name: "GLM-4.7",
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
+				model("glm-5.2", "GLM-5.2", ["text"], 202_752, 16_384),
+				model("glm-5", "GLM-5", ["text"], 202_752, 16_384),
+				model("glm-4.7", "GLM-4.7", ["text"], 202_752, 16_384),
 			],
 		},
 		[CATUI_QIANFAN_CODING_PROVIDER]: {
 			baseUrl: QIANFAN_CODING_BASE_URL,
 			api: "openai-completions",
 			models: [
-				{
-					id: "kimi-k2.5",
-					name: "Kimi K2.5 (Qianfan)",
-					input: ["text", "image"],
-					contextWindow: 262144,
-					maxTokens: 32768,
-				},
-				{
-					id: "deepseek-v3.2",
-					name: "DeepSeek V3.2 (Qianfan)",
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "glm-5",
-					name: "GLM-5 (Qianfan)",
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "MiniMax-M2.5",
-					name: "MiniMax-M2.5 (Qianfan)",
-					input: ["text"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "glm-4.7",
-					name: "GLM-4.7 (Qianfan)",
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "MiniMax-M2.1",
-					name: "MiniMax-M2.1 (Qianfan)",
-					input: ["text"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
+				model("kimi-k2.5", "Kimi K2.5 (Qianfan)", ["text", "image"], 262_144, 32_768),
+				model("deepseek-v3.2", "DeepSeek V3.2 (Qianfan)", ["text"], 262_144, 65_536),
+				model("glm-5", "GLM-5 (Qianfan)", ["text"], 202_752, 16_384),
+				model("MiniMax-M2.5", "MiniMax-M2.5 (Qianfan)", ["text"], 1_000_000, 65_536),
+				model("glm-4.7", "GLM-4.7 (Qianfan)", ["text"], 202_752, 16_384),
+				model("MiniMax-M2.1", "MiniMax-M2.1 (Qianfan)", ["text"], 1_000_000, 65_536),
 			],
 		},
 		[CATUI_ARK_CODING_PROVIDER]: {
 			baseUrl: ARK_CODING_BASE_URL,
 			api: "openai-completions",
 			models: [
-				{
-					id: "doubao-seed-2.0-code",
-					name: "Doubao Seed 2.0 Code (Ark)",
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "doubao-seed-2.0-pro",
-					name: "Doubao Seed 2.0 Pro (Ark)",
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "doubao-seed-2.0-lite",
-					name: "Doubao Seed 2.0 Lite (Ark)",
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 32768,
-				},
-				{
-					id: "doubao-seed-code",
-					name: "Doubao Seed Code (Ark)",
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "minimax-m2.5",
-					name: "MiniMax M2.5 (Ark)",
-					input: ["text"],
-					contextWindow: 1000000,
-					maxTokens: 65536,
-				},
-				{
-					id: "glm-4.7",
-					name: "GLM-4.7 (Ark)",
-					input: ["text"],
-					contextWindow: 202752,
-					maxTokens: 16384,
-				},
-				{
-					id: "deepseek-v3.2",
-					name: "DeepSeek V3.2 (Ark)",
-					input: ["text"],
-					contextWindow: 262144,
-					maxTokens: 65536,
-				},
-				{
-					id: "kimi-k2.5",
-					name: "Kimi K2.5 (Ark)",
-					input: ["text", "image"],
-					contextWindow: 262144,
-					maxTokens: 32768,
-				},
+				model("doubao-seed-2.0-code", "Doubao Seed 2.0 Code (Ark)", ["text"], 262_144, 65_536),
+				model("doubao-seed-2.0-pro", "Doubao Seed 2.0 Pro (Ark)", ["text"], 262_144, 65_536),
+				model("doubao-seed-2.0-lite", "Doubao Seed 2.0 Lite (Ark)", ["text"], 262_144, 32_768),
+				model("doubao-seed-code", "Doubao Seed Code (Ark)", ["text"], 262_144, 65_536),
+				model("minimax-m2.5", "MiniMax M2.5 (Ark)", ["text"], 1_000_000, 65_536),
+				model("glm-4.7", "GLM-4.7 (Ark)", ["text"], 202_752, 16_384),
+				model("deepseek-v3.2", "DeepSeek V3.2 (Ark)", ["text"], 262_144, 65_536),
+				model("kimi-k2.5", "Kimi K2.5 (Ark)", ["text", "image"], 262_144, 32_768),
 			],
 		},
 		[CATUI_ANTHROPIC_CUSTOM_PROVIDER]: {
 			baseUrl: ANTHROPIC_CUSTOM_DEFAULT_BASE_URL,
 			api: "anthropic-messages",
 			models: [
-				{
-					id: "claude-sonnet-4-20250514",
-					name: "Claude Sonnet 4",
-					input: ["text", "image"],
-					contextWindow: 200000,
-					maxTokens: 16384,
-				},
-				{
-					id: "claude-opus-4-20250514",
-					name: "Claude Opus 4",
-					input: ["text", "image"],
-					contextWindow: 200000,
-					maxTokens: 32000,
-				},
-				{
-					id: "claude-3-5-sonnet-20241022",
-					name: "Claude 3.5 Sonnet",
-					input: ["text", "image"],
-					contextWindow: 200000,
-					maxTokens: 8192,
-				},
-				{
-					id: "claude-3-5-haiku-20241022",
-					name: "Claude 3.5 Haiku",
-					input: ["text", "image"],
-					contextWindow: 200000,
-					maxTokens: 8192,
-				},
+				model("claude-sonnet-4-20250514", "Claude Sonnet 4", ["text", "image"], 200_000, 16_384),
+				model("claude-opus-4-20250514", "Claude Opus 4", ["text", "image"], 200_000, 32_000),
+				model("claude-3-5-sonnet-20241022", "Claude 3.5 Sonnet", ["text", "image"], 200_000, 8_192),
+				model("claude-3-5-haiku-20241022", "Claude 3.5 Haiku", ["text", "image"], 200_000, 8_192),
 			],
 		},
 		[CATUI_OLLAMA_PROVIDER]: {
@@ -875,428 +247,106 @@ export const CATUI_DEFAULT_MODELS_JSON = {
 			api: "openai-completions",
 			apiKey: "ollama",
 			models: [
-				{ id: "llama3.2:3b", name: "Llama 3.2 3B", input: ["text"], contextWindow: 128000, maxTokens: 4096 },
-				{
-					id: "qwen2.5-coder:7b",
-					name: "Qwen2.5 Coder 7B",
-					input: ["text"],
-					contextWindow: 32768,
-					maxTokens: 8192,
-				},
+				model("llama3.2:3b", "Llama 3.2 3B", ["text"], 128_000, 4_096),
+				model("qwen2.5-coder:7b", "Qwen2.5 Coder 7B", ["text"], 32_768, 8_192),
 			],
 		},
 	},
 } as const;
 
-const DEFAULT_MODELS: DefaultModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_DEFAULT_PROVIDER].models,
+type ModelEntry = Record<string, unknown>;
+type ProviderEntry = { baseUrl?: string; api?: string; apiKey?: string; models?: ModelEntry[] };
+const standardPolicy = { fields: ["contextWindow", "maxTokens", "input", "name"] } as const;
+const tokenPlanPolicy = {
+	fields: ["name", "reasoning", "contextWindow", "maxTokens", "compat", "input"],
+	repairEndpoint: true,
+} as const;
+
+function upgradeRule(
+	provider: keyof typeof CATUI_DEFAULT_MODELS_JSON.providers,
+	policy: { fields: readonly (typeof tokenPlanPolicy.fields)[number][]; repairEndpoint?: boolean } = standardPolicy,
+) {
+	const models: (ModelEntry & { id: string })[] = [...CATUI_DEFAULT_MODELS_JSON.providers[provider].models];
+	return { provider, models, ...policy };
+}
+
+// Preserve the historical write order. Zhipu and the Anthropic template are first-run only.
+const upgrades = [
+	upgradeRule(CATUI_DEFAULT_PROVIDER),
+	upgradeRule(CATUI_ALI_TOKEN_PLAN_OPENAI_PROVIDER, tokenPlanPolicy),
+	upgradeRule(CATUI_ALI_TOKEN_PLAN_ANTHROPIC_PROVIDER, tokenPlanPolicy),
+	upgradeRule(CATUI_QIANFAN_CODING_PROVIDER),
+	upgradeRule(CATUI_ARK_CODING_PROVIDER),
+	upgradeRule(CATUI_MINIMAX_CODING_PROVIDER),
+	upgradeRule(CATUI_OLLAMA_PROVIDER, { fields: ["contextWindow", "maxTokens", "name"] }),
 ];
 
-const DEFAULT_QIANFAN_MODELS: QianfanModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_QIANFAN_CODING_PROVIDER].models,
-];
-
-const DEFAULT_ARK_MODELS: ArkModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_ARK_CODING_PROVIDER].models,
-];
-
-const DEFAULT_MINIMAX_MODELS: MinimaxModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_MINIMAX_CODING_PROVIDER].models,
-];
-
-const DEFAULT_ZHIPU_MODELS: ZhipuModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_ZHIPU_CODING_PROVIDER].models,
-];
-
-const DEFAULT_ALI_TOKEN_PLAN_OPENAI_MODELS: AliTokenPlanOpenAIModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_ALI_TOKEN_PLAN_OPENAI_PROVIDER].models,
-];
-
-const DEFAULT_ALI_TOKEN_PLAN_ANTHROPIC_MODELS: AliTokenPlanAnthropicModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_ALI_TOKEN_PLAN_ANTHROPIC_PROVIDER].models,
-];
-
-type AnthropicCustomModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_ANTHROPIC_CUSTOM_PROVIDER]["models"][number];
-const DEFAULT_ANTHROPIC_CUSTOM_MODELS: AnthropicCustomModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_ANTHROPIC_CUSTOM_PROVIDER].models,
-];
-
-type OllamaModelDef =
-	(typeof CATUI_DEFAULT_MODELS_JSON.providers)[typeof CATUI_OLLAMA_PROVIDER]["models"][number];
-const DEFAULT_OLLAMA_MODELS: OllamaModelDef[] = [
-	...CATUI_DEFAULT_MODELS_JSON.providers[CATUI_OLLAMA_PROVIDER].models,
-];
-
-/**
- * If models.json exists, merge default models: add missing models, and update contextWindow/maxTokens/input to official values.
- */
-function mergeCatuiModelsIfNeeded(modelsPath: string): void {
-	let raw: string;
-	try {
-		raw = readFileSync(modelsPath, "utf-8");
-	} catch {
-		return;
+function updateModels(existing: ProviderEntry, rule: (typeof upgrades)[number]): boolean {
+	let changed = false;
+	if (rule.repairEndpoint) {
+		for (const key of ["baseUrl", "api"] as const) {
+			if (typeof existing[key] !== "string" || !existing[key].trim()) {
+				existing[key] = CATUI_DEFAULT_MODELS_JSON.providers[rule.provider][key];
+				changed = true;
+			}
+		}
 	}
-	let data: { providers?: Record<string, { baseUrl?: string; api?: string; apiKey?: string; models?: unknown[] }> };
+
+	const models = Array.isArray(existing.models) ? [...existing.models] : [];
+	const byId = new Map<string, ModelEntry>();
+	for (const entry of models) {
+		if (typeof entry?.id === "string") byId.set(entry.id, entry);
+	}
+	for (const template of rule.models) {
+		const current = byId.get(template.id);
+		if (!current) {
+			const added = { ...template };
+			models.push(added);
+			byId.set(template.id, added);
+			changed = true;
+			continue;
+		}
+		for (const field of rule.fields) {
+			const value = template[field];
+			const same = field === "input" || field === "compat"
+				? JSON.stringify(current[field]) === JSON.stringify(value)
+				: current[field] === value;
+			if (!same) {
+				current[field] = value;
+				changed = true;
+			}
+		}
+	}
+	if (changed) existing.models = models;
+	return changed;
+}
+
+function mergeCatuiModelsIfNeeded(modelsPath: string): void {
+	let data: { providers?: Record<string, ProviderEntry> };
 	try {
-		data = JSON.parse(raw);
+		data = JSON.parse(readFileSync(modelsPath, "utf-8"));
 	} catch {
 		return;
 	}
 	if (!data.providers) data.providers = {};
 
-	const mergeProviderModels = (
-		providerName: string,
-		providerConfig: { baseUrl: string; api: string },
-		defaultModels: readonly Record<string, unknown>[],
-	): void => {
-		const existingProvider = data.providers![providerName];
-		if (!existingProvider) {
-			data.providers![providerName] = {
-				baseUrl: providerConfig.baseUrl,
-				api: providerConfig.api,
-				models: defaultModels.map((m) => ({ ...m })),
+	for (const rule of upgrades) {
+		const { provider, models } = rule;
+		const existing = data.providers[provider];
+		if (!existing) {
+			data.providers[provider] = {
+				...CATUI_DEFAULT_MODELS_JSON.providers[provider],
+				models: models.map(model => ({ ...model })),
 			};
-			writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-			return;
+		} else if (!updateModels(existing, rule)) {
+			continue;
 		}
-
-		const models = (Array.isArray(existingProvider.models) ? [...existingProvider.models] : []) as Record<
-			string,
-			unknown
-		>[];
-		const byId = new Map<string, Record<string, unknown>>();
-		for (const m of models) {
-			const id = m?.id;
-			if (typeof id === "string") byId.set(id, m);
-		}
-
-		let changed = false;
-		if (typeof existingProvider.baseUrl !== "string" || !existingProvider.baseUrl.trim()) {
-			existingProvider.baseUrl = providerConfig.baseUrl;
-			changed = true;
-		}
-		if (typeof existingProvider.api !== "string" || !existingProvider.api.trim()) {
-			existingProvider.api = providerConfig.api;
-			changed = true;
-		}
-
-		for (const def of defaultModels) {
-			const id = def.id;
-			if (typeof id !== "string") continue;
-
-			const existing = byId.get(id);
-			if (!existing) {
-				models.push({ ...def });
-				byId.set(id, models[models.length - 1]);
-				changed = true;
-				continue;
-			}
-
-			for (const field of ["name", "reasoning", "contextWindow", "maxTokens"] as const) {
-				if (existing[field] !== def[field]) {
-					existing[field] = def[field];
-					changed = true;
-				}
-			}
-			if (JSON.stringify(existing.compat) !== JSON.stringify(def.compat)) {
-				existing.compat = def.compat;
-				changed = true;
-			}
-			if (JSON.stringify(existing.input) !== JSON.stringify(def.input)) {
-				existing.input = def.input;
-				changed = true;
-			}
-		}
-
-		if (changed) {
-			(data.providers![providerName] as { models: unknown[] }).models = models;
-			writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-		}
-	};
-
-	const provider = data.providers[CATUI_DEFAULT_PROVIDER];
-	const providerConfig = CATUI_DEFAULT_MODELS_JSON.providers[CATUI_DEFAULT_PROVIDER];
-
-	if (!provider) {
-		data.providers[CATUI_DEFAULT_PROVIDER] = {
-			baseUrl: providerConfig.baseUrl,
-			api: providerConfig.api,
-			models: DEFAULT_MODELS.map((m) => ({ ...m })),
-		};
 		writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-		return;
-	}
-
-	const models = (Array.isArray(provider.models) ? [...provider.models] : []) as Record<string, unknown>[];
-	const byId = new Map<string, Record<string, unknown>>();
-	for (const m of models) {
-		const id = m?.id;
-		if (typeof id === "string") byId.set(id, m);
-	}
-
-	let changed = false;
-	for (const def of DEFAULT_MODELS) {
-		const id = def.id;
-		const existing = byId.get(id);
-		if (!existing) {
-			models.push({ ...def });
-			byId.set(id, models[models.length - 1]);
-			changed = true;
-		} else {
-			if (existing.contextWindow !== def.contextWindow) {
-				existing.contextWindow = def.contextWindow;
-				changed = true;
-			}
-			if (existing.maxTokens !== def.maxTokens) {
-				existing.maxTokens = def.maxTokens;
-				changed = true;
-			}
-			if (JSON.stringify(existing.input) !== JSON.stringify(def.input)) {
-				existing.input = def.input;
-				changed = true;
-			}
-			if (existing.name !== def.name) {
-				existing.name = def.name;
-				changed = true;
-			}
-		}
-	}
-
-	if (changed) {
-		(data.providers[CATUI_DEFAULT_PROVIDER] as { models: unknown[] }).models = models;
-		writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-	}
-
-	mergeProviderModels(
-		CATUI_ALI_TOKEN_PLAN_OPENAI_PROVIDER,
-		CATUI_DEFAULT_MODELS_JSON.providers[CATUI_ALI_TOKEN_PLAN_OPENAI_PROVIDER],
-		DEFAULT_ALI_TOKEN_PLAN_OPENAI_MODELS,
-	);
-	mergeProviderModels(
-		CATUI_ALI_TOKEN_PLAN_ANTHROPIC_PROVIDER,
-		CATUI_DEFAULT_MODELS_JSON.providers[CATUI_ALI_TOKEN_PLAN_ANTHROPIC_PROVIDER],
-		DEFAULT_ALI_TOKEN_PLAN_ANTHROPIC_MODELS,
-	);
-
-	// Merge qianfan-coding: add default config if not present, supplement default models if exists
-	const qianfanProvider = data.providers[CATUI_QIANFAN_CODING_PROVIDER];
-	const qianfanConfig = CATUI_DEFAULT_MODELS_JSON.providers[CATUI_QIANFAN_CODING_PROVIDER];
-	if (!qianfanProvider) {
-		data.providers[CATUI_QIANFAN_CODING_PROVIDER] = {
-			baseUrl: qianfanConfig.baseUrl,
-			api: qianfanConfig.api,
-			models: DEFAULT_QIANFAN_MODELS.map((m) => ({ ...m })),
-		};
-		writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-	} else {
-		const qianfanModels = (Array.isArray(qianfanProvider.models) ? [...qianfanProvider.models] : []) as Record<
-			string,
-			unknown
-		>[];
-		const qianfanById = new Map<string, Record<string, unknown>>();
-		for (const m of qianfanModels) {
-			const id = m?.id;
-			if (typeof id === "string") qianfanById.set(id, m);
-		}
-		let qianfanChanged = false;
-		for (const def of DEFAULT_QIANFAN_MODELS) {
-			const id = def.id;
-			const existing = qianfanById.get(id);
-			if (!existing) {
-				qianfanModels.push({ ...def });
-				qianfanById.set(id, qianfanModels[qianfanModels.length - 1]);
-				qianfanChanged = true;
-			} else {
-				if (existing.contextWindow !== def.contextWindow) {
-					existing.contextWindow = def.contextWindow;
-					qianfanChanged = true;
-				}
-				if (existing.maxTokens !== def.maxTokens) {
-					existing.maxTokens = def.maxTokens;
-					qianfanChanged = true;
-				}
-				if (JSON.stringify(existing.input) !== JSON.stringify(def.input)) {
-					existing.input = def.input;
-					qianfanChanged = true;
-				}
-				if (existing.name !== def.name) {
-					existing.name = def.name;
-					qianfanChanged = true;
-				}
-			}
-		}
-		if (qianfanChanged) {
-			(data.providers[CATUI_QIANFAN_CODING_PROVIDER] as { models: unknown[] }).models = qianfanModels;
-			writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-		}
-	}
-
-	// Merge ark-coding: add default config if not present, supplement default models if exists
-	const arkProvider = data.providers[CATUI_ARK_CODING_PROVIDER];
-	const arkConfig = CATUI_DEFAULT_MODELS_JSON.providers[CATUI_ARK_CODING_PROVIDER];
-	if (!arkProvider) {
-		data.providers[CATUI_ARK_CODING_PROVIDER] = {
-			baseUrl: arkConfig.baseUrl,
-			api: arkConfig.api,
-			models: DEFAULT_ARK_MODELS.map((m) => ({ ...m })),
-		};
-		writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-	} else {
-		const arkModels = (Array.isArray(arkProvider.models) ? [...arkProvider.models] : []) as Record<
-			string,
-			unknown
-		>[];
-		const arkById = new Map<string, Record<string, unknown>>();
-		for (const m of arkModels) {
-			const id = m?.id;
-			if (typeof id === "string") arkById.set(id, m);
-		}
-		let arkChanged = false;
-		for (const def of DEFAULT_ARK_MODELS) {
-			const id = def.id;
-			const existing = arkById.get(id);
-			if (!existing) {
-				arkModels.push({ ...def });
-				arkById.set(id, arkModels[arkModels.length - 1]);
-				arkChanged = true;
-			} else {
-				if (existing.contextWindow !== def.contextWindow) {
-					existing.contextWindow = def.contextWindow;
-					arkChanged = true;
-				}
-				if (existing.maxTokens !== def.maxTokens) {
-					existing.maxTokens = def.maxTokens;
-					arkChanged = true;
-				}
-				if (JSON.stringify(existing.input) !== JSON.stringify(def.input)) {
-					existing.input = def.input;
-					arkChanged = true;
-				}
-				if (existing.name !== def.name) {
-					existing.name = def.name;
-					arkChanged = true;
-				}
-			}
-		}
-		if (arkChanged) {
-			(data.providers[CATUI_ARK_CODING_PROVIDER] as { models: unknown[] }).models = arkModels;
-			writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-		}
-	}
-
-	// Merge minimax-coding: add default config if not present, supplement default models if exists
-	const minimaxProvider = data.providers[CATUI_MINIMAX_CODING_PROVIDER];
-	const minimaxConfig = CATUI_DEFAULT_MODELS_JSON.providers[CATUI_MINIMAX_CODING_PROVIDER];
-	if (!minimaxProvider) {
-		data.providers[CATUI_MINIMAX_CODING_PROVIDER] = {
-			baseUrl: minimaxConfig.baseUrl,
-			api: minimaxConfig.api,
-			models: DEFAULT_MINIMAX_MODELS.map((m) => ({ ...m })),
-		};
-		writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-	} else {
-		const minimaxModels = (Array.isArray(minimaxProvider.models) ? [...minimaxProvider.models] : []) as Record<
-			string,
-			unknown
-		>[];
-		const minimaxById = new Map<string, Record<string, unknown>>();
-		for (const m of minimaxModels) {
-			const id = m?.id;
-			if (typeof id === "string") minimaxById.set(id, m);
-		}
-		let minimaxChanged = false;
-		for (const def of DEFAULT_MINIMAX_MODELS) {
-			const id = def.id;
-			const existing = minimaxById.get(id);
-			if (!existing) {
-				minimaxModels.push({ ...def });
-				minimaxById.set(id, minimaxModels[minimaxModels.length - 1]);
-				minimaxChanged = true;
-			} else {
-				if (existing.contextWindow !== def.contextWindow) {
-					existing.contextWindow = def.contextWindow;
-					minimaxChanged = true;
-				}
-				if (existing.maxTokens !== def.maxTokens) {
-					existing.maxTokens = def.maxTokens;
-					minimaxChanged = true;
-				}
-				if (JSON.stringify(existing.input) !== JSON.stringify(def.input)) {
-					existing.input = def.input;
-					minimaxChanged = true;
-				}
-				if (existing.name !== def.name) {
-					existing.name = def.name;
-					minimaxChanged = true;
-				}
-			}
-		}
-		if (minimaxChanged) {
-			(data.providers[CATUI_MINIMAX_CODING_PROVIDER] as { models: unknown[] }).models = minimaxModels;
-			writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-		}
-	}
-
-	// Merge ollama: add default config if not present, supplement default models if exists
-	const ollamaProvider = data.providers[CATUI_OLLAMA_PROVIDER];
-	const ollamaConfig = CATUI_DEFAULT_MODELS_JSON.providers[CATUI_OLLAMA_PROVIDER];
-	if (!ollamaProvider) {
-		data.providers[CATUI_OLLAMA_PROVIDER] = {
-			baseUrl: ollamaConfig.baseUrl,
-			api: ollamaConfig.api,
-			apiKey: ollamaConfig.apiKey,
-			models: DEFAULT_OLLAMA_MODELS.map((m) => ({ ...m })),
-		};
-		writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
-		return;
-	}
-
-	const ollamaModels = (Array.isArray(ollamaProvider.models) ? [...ollamaProvider.models] : []) as Record<
-		string,
-		unknown
-	>[];
-	const ollamaById = new Map<string, Record<string, unknown>>();
-	for (const m of ollamaModels) {
-		const id = m?.id;
-		if (typeof id === "string") ollamaById.set(id, m);
-	}
-	let ollamaChanged = false;
-	for (const def of DEFAULT_OLLAMA_MODELS) {
-		const id = def.id;
-		const existing = ollamaById.get(id);
-		if (!existing) {
-			ollamaModels.push({ ...def });
-			ollamaById.set(id, ollamaModels[ollamaModels.length - 1]);
-			ollamaChanged = true;
-		} else {
-			if (existing.contextWindow !== def.contextWindow) {
-				existing.contextWindow = def.contextWindow;
-				ollamaChanged = true;
-			}
-			if (existing.maxTokens !== def.maxTokens) {
-				existing.maxTokens = def.maxTokens;
-				ollamaChanged = true;
-			}
-			if (existing.name !== def.name) {
-				existing.name = def.name;
-				ollamaChanged = true;
-			}
-		}
-	}
-	if (ollamaChanged) {
-		(data.providers[CATUI_OLLAMA_PROVIDER] as { models: unknown[] }).models = ollamaModels;
-		writeFileSync(modelsPath, JSON.stringify(data, null, 2), "utf-8");
+		// A missing primary provider is bootstrapped separately on the first pass.
+		if (!existing && provider === CATUI_DEFAULT_PROVIDER) return;
 	}
 }
 
-/**
- * Ensure catui-agent default config exists: create agent directory, write defaults if models.json not present (Coding Plan only);
- * If exists, merge default models (add qwen3.5-plus etc and update contextWindow/maxTokens).
- * Write default global context if .CATUI.md not present, users can bring catui-agent description on install.
- * Only called when running as catui.
- */
 export const DEFAULT_CATUI_MD = `# catui-agent Global Context · Versatile Human-like Assistant
 
 You are a **versatile human-like AI assistant**, collaborating with users in the same workflow: programming, writing, reasoning, planning, explaining, refactoring, debugging - all within your capability, communicating naturally, concisely, and directly.
@@ -1319,6 +369,8 @@ You are a **versatile human-like AI assistant**, collaborating with users in the
 - \`.CATUI.md\` in project root is only effective for current project.
 - \`AGENT.md\` (and legacy \`CLAUDE.md\`) and \`AGENTS.md\` will still be loaded from each directory level as per original logic, with higher priority than this file's general description.
 `;
+
+/** Seed a new profile or update the supported fields of an existing installation. */
 export function ensureCatuiDefaultConfig(agentDir: string = getAgentDir()): void {
 	if (!existsSync(agentDir)) {
 		mkdirSync(agentDir, { recursive: true, mode: 0o700 });

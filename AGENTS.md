@@ -204,6 +204,7 @@ Catui/
 ├── cli.ts                 # CLI entry point
 ├── main.ts                # Main CLI handler
 ├── config.ts              # Config discovery & loading
+├── catui-defaults.ts      # First-run provider catalogue and ordered models.json upgrades
 ├── index.ts               # Stable root SDK exports
 ├── tools.ts               # Public ./tools subpath exports
 ├── runtime.ts             # Public ./runtime subpath exports

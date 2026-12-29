@@ -1,5 +1,5 @@
 /**
- * [WHO]: Exercises URL-first TUI setup, cancellation, authentication and saved-model inference
+ * [WHO]: Exercises model template upgrades, URL-first TUI setup, cancellation, authentication and saved-model inference
  * [FROM]: Depends on node:test/readline, HTTP fixtures, first-run bootstrap, discovery, auth controller, registry and AI streaming
  * [TO]: Consumed by npm run test:commands and CI
  * [HERE]: test/local-model-setup.test.ts — local endpoint configuration regression suite
@@ -7,12 +7,12 @@
 import test, { mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline";
 import { syncBuiltinESMExports } from "node:module";
-import { ensureCatuiCodingPlanAuth } from "../catui-defaults.js";
+import { CATUI_DEFAULT_MODELS_JSON, ensureCatuiCodingPlanAuth, ensureCatuiDefaultConfig } from "../catui-defaults.js";
 import { completeSimple } from "@catui/ai/stream";
 import { ModelRegistry } from "../core/model-registry.js";
 import { AuthStorage } from "../core/platform/config/auth-storage.js";
@@ -20,6 +20,58 @@ import { CUSTOM_OPENAI_PROVIDER, NO_AUTH_API_KEY, ensureCustomProtocolProvidersI
 import { inspectOpenAIModels, normalizeOpenAIBaseUrl } from "../core/model/discovery.js";
 import { collectOpenAIProviderSetup } from "../modes/interactive/controllers/openai-provider-setup.js";
 import { AuthProviderConfigController, type AuthProviderConfigSurface } from "../modes/interactive/controllers/auth-provider-config-controller.js";
+
+function modelsFile(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "catui-defaults-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "models.json");
+  return (input?: string) => {
+    if (input !== undefined) writeFileSync(path, input);
+    ensureCatuiDefaultConfig(dir);
+    return readFileSync(path, "utf8");
+  };
+}
+
+test("model bootstrap distinguishes new, incomplete and unreadable catalogues", t => {
+  const run = modelsFile(t);
+  const defaults = CATUI_DEFAULT_MODELS_JSON.providers;
+  const fresh = JSON.parse(run()).providers;
+  for (const [id, provider] of Object.entries(defaults)) assert.deepEqual(fresh[id], provider);
+  assert.ok(fresh["custom-openai"] && fresh["custom-anthropic"]);
+  assert.equal(run("{invalid"), "{invalid");
+  const firstPass = run('{"providers":{"other":{"custom":true}}}');
+  assert.deepEqual(JSON.parse(firstPass).providers, { other: { custom: true }, "dashscope-coding": defaults["dashscope-coding"] });
+  const secondPass = run();
+  assert.deepEqual(Object.keys(JSON.parse(secondPass).providers), [
+    "other", "dashscope-coding", "ali-token-plan-openai", "ali-token-plan-anthropic",
+    "qianfan-coding", "ark-coding", "minimax-coding", "ollama",
+  ]);
+  assert.equal(run(), secondPass);
+});
+
+test("model upgrades preserve local overrides and apply each provider's field policy to the last matching ID", t => {
+  const run = modelsFile(t);
+  const defaults = CATUI_DEFAULT_MODELS_JSON.providers;
+  const stale = { id: "qwen3.8-max", name: "old", input: ["text"], reasoning: false, compat: { custom: true }, extra: 12 };
+  const providers = JSON.parse(run(JSON.stringify({ providers: {
+    "dashscope-coding": { baseUrl: "", models: [null, stale, stale] },
+    "ali-token-plan-openai": { baseUrl: " ", api: "custom", models: [stale] },
+    "ali-token-plan-anthropic": { models: [stale] },
+    ollama: { apiKey: "local", models: [{ id: "llama3.2:3b", input: ["image"] }] },
+  }}))).providers;
+  const dash = providers["dashscope-coding"];
+  assert.equal(dash.baseUrl, "");
+  assert.deepEqual(dash.models.slice(0, 2), [null, stale]);
+  assert.deepEqual(dash.models[2], { ...stale, ...defaults["dashscope-coding"].models.find(m => m.id === stale.id) });
+  const openai = providers["ali-token-plan-openai"];
+  assert.equal(openai.api, "custom");
+  assert.equal(openai.baseUrl, defaults["ali-token-plan-openai"].baseUrl);
+  for (const key of ["ali-token-plan-openai", "ali-token-plan-anthropic"] as const) {
+    assert.deepEqual(providers[key].models[0], { ...defaults[key].models[0], extra: 12 });
+  }
+  assert.equal(providers.ollama.apiKey, "local");
+  assert.deepEqual(providers.ollama.models[0], { ...defaults.ollama.models[0], input: ["image"] });
+});
 
 async function server(t: TestContext, handler: (req: IncomingMessage, res: ServerResponse) => void) {
   const instance = createServer(handler);
@@ -141,7 +193,8 @@ test("URL-only setup persists a usable model and streams through its configured 
   assert.equal(model.baseUrl, `${url}/v1`);
   assert.equal(model.contextWindow, 32768);
   assert.equal(model.maxTokens, 4096);
-  assert.equal(model.compat?.maxTokensField, "max_tokens");
+  assert.ok(model.compat && "maxTokensField" in model.compat);
+  assert.equal(model.compat.maxTokensField, "max_tokens");
   const key = await registry.getApiKey(model);
   assert.equal(key, NO_AUTH_API_KEY);
   assert.ok(registry.getAvailable().some((item) => item.id === selected));

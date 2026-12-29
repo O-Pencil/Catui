@@ -1,6 +1,6 @@
 /**
- * [WHO]: AppKeybinding, KeybindingsManager, KeybindingsConfig
- * [FROM]: Depends on tui, node:fs, node:path, config
+ * [WHO]: AppAction and KeyAction from default bindings, KeybindingsManager, KeybindingsConfig
+ * [FROM]: Depends on @catui/tui, fs, path and AgentDirContext
  * [TO]: Consumed by main.ts, cli/session-picker.ts, modes/interactive/interactive-mode.ts, modes/interactive/components/session-selector.ts, modes/interactive/components/custom-editor.ts, modes/interactive/components/extension-editor.ts, modes/interactive/components/keybinding-hints.ts
  * [HERE]: core/platform/keybindings.ts - application-level keybindings management
  */
@@ -15,34 +15,12 @@ import {
 } from "@catui/tui";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
-import { getAgentDir } from "../../config.js";
 import { defaultAgentDirContext, type AgentDirContext } from "../agent-dir/agent-dir-context.js";
 
 /**
  * Application-level actions (coding agent specific).
  */
-export type AppAction =
-	| "interrupt"
-	| "showResources"
-	| "clear"
-	| "exit"
-	| "suspend"
-	| "cycleThinkingLevel"
-	| "cycleModelForward"
-	| "cycleModelBackward"
-	| "selectModel"
-	| "selectProviderThenModel"
-	| "expandTools"
-	| "toggleThinking"
-	| "toggleSessionNamedFilter"
-	| "externalEditor"
-	| "followUp"
-	| "dequeue"
-	| "pasteImage"
-	| "newSession"
-	| "tree"
-	| "fork"
-	| "resume";
+export type AppAction = keyof typeof appDefaults;
 
 /**
  * All configurable actions.
@@ -59,7 +37,7 @@ export type KeybindingsConfig = {
 /**
  * Default application keybindings.
  */
-export const DEFAULT_APP_KEYBINDINGS: Record<AppAction, KeyId | KeyId[]> = {
+const appDefaults = {
 	interrupt: "escape",
 	showResources: "ctrl+h",
 	clear: "ctrl+c",
@@ -81,7 +59,8 @@ export const DEFAULT_APP_KEYBINDINGS: Record<AppAction, KeyId | KeyId[]> = {
 	tree: [],
 	fork: [],
 	resume: [],
-};
+} satisfies Record<string, KeyId | KeyId[]>;
+export const DEFAULT_APP_KEYBINDINGS: Record<AppAction, KeyId | KeyId[]> = appDefaults;
 
 /**
  * All default keybindings (app + editor).
@@ -91,33 +70,10 @@ export const DEFAULT_KEYBINDINGS: Required<KeybindingsConfig> = {
 	...DEFAULT_APP_KEYBINDINGS,
 };
 
-// App actions list for type checking
-const APP_ACTIONS: AppAction[] = [
-	"interrupt",
-	"showResources",
-	"clear",
-	"exit",
-	"suspend",
-	"cycleThinkingLevel",
-	"cycleModelForward",
-	"cycleModelBackward",
-	"selectModel",
-	"selectProviderThenModel",
-	"expandTools",
-	"toggleThinking",
-	"toggleSessionNamedFilter",
-	"externalEditor",
-	"followUp",
-	"dequeue",
-	"pasteImage",
-	"newSession",
-	"tree",
-	"fork",
-	"resume",
-];
+const APP_ACTIONS = new Set(Object.keys(DEFAULT_APP_KEYBINDINGS));
 
 function isAppAction(action: string): action is AppAction {
-	return APP_ACTIONS.includes(action as AppAction);
+	return APP_ACTIONS.has(action);
 }
 
 /**

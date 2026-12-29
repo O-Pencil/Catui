@@ -1,5 +1,5 @@
 /**
- * [WHO]: Offline acceptance tests for the CLI help, stdin, failure and schema contracts
+ * [WHO]: Offline acceptance tests for CLI help, two-pass flag handling, stdin, failures and schemas
  * [FROM]: Node test, cli/args, cli/session-start, modes/print-mode
  * [TO]: CLI regression suite
  * [HERE]: test/cli-automation.test.ts - actual argument parsing and print logic with in-memory turns
@@ -79,6 +79,25 @@ test("new profile options are parsed strictly on the first and second pass", () 
 		for (const args of [["--permission"], ["--permission=invalid"], ["--tool-loading", "invalid"], ["--output-schema"], ["--stdin-context", "--mode", "rpc"]]) {
 			assert.throws(() => parseArgs(args, flags));
 		}
+	}
+});
+
+test("built-in flags preserve aliases, resource order and extension fallback on a missing value", () => {
+	const flags = new Map(["offline", "model", "extension", "max-tool-concurrency"].map(name => [name, { type: "boolean" as const }]));
+	const args = ["-ne", "-e", "one", "--extension", "two", "--offline", "--model", "a", "--model", "b",
+		"constructor", "__proto__", "@input"];
+	for (const pass of [undefined, flags]) {
+		const parsed = parseArgs(args, pass);
+		assert.equal(parsed.noExtensions, true);
+		assert.equal(parsed.offline, true);
+		assert.equal(parsed.model, "b");
+		assert.deepEqual(parsed.extensions, ["one", "two"]);
+		assert.deepEqual(parsed.messages, ["constructor", "__proto__"]);
+		assert.deepEqual(parsed.fileArgs, ["input"]);
+		assert.equal(parsed.unknownFlags.size, 0);
+	}
+	for (const key of ["model", "extension", "max-tool-concurrency"]) {
+		assert.deepEqual([...parseArgs(["--" + key], flags).unknownFlags], [[key, true]]);
 	}
 });
 

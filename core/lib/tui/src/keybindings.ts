@@ -1,5 +1,5 @@
 /**
- * [WHO]: DEFAULT_EDITOR_KEYBINDINGS, EditorKeybindingsManager, getEditorKeybindings, setEditorKeybindings
+ * [WHO]: EditorAction from DEFAULT_EDITOR_KEYBINDINGS, EditorKeybindingsManager, getEditorKeybindings, setEditorKeybindings
  * [FROM]: Depends on ./keys.js
  * [TO]: Consumed by core/lib/tui/src/index.ts
  * [HERE]: core/lib/tui/src/keybindings.ts -
@@ -10,53 +10,7 @@ import { type KeyId, matchesKey } from "./keys.js";
 /**
  * Editor actions that can be bound to keys.
  */
-export type EditorAction =
-	// Cursor movement
-	| "cursorUp"
-	| "cursorDown"
-	| "cursorLeft"
-	| "cursorRight"
-	| "cursorWordLeft"
-	| "cursorWordRight"
-	| "cursorLineStart"
-	| "cursorLineEnd"
-	| "jumpForward"
-	| "jumpBackward"
-	| "pageUp"
-	| "pageDown"
-	// Deletion
-	| "deleteCharBackward"
-	| "deleteCharForward"
-	| "deleteWordBackward"
-	| "deleteWordForward"
-	| "deleteToLineStart"
-	| "deleteToLineEnd"
-	// Text input
-	| "newLine"
-	| "submit"
-	| "tab"
-	// Selection/autocomplete
-	| "selectUp"
-	| "selectDown"
-	| "selectPageUp"
-	| "selectPageDown"
-	| "selectConfirm"
-	| "selectCancel"
-	// Clipboard
-	| "copy"
-	// Kill ring
-	| "yank"
-	| "yankPop"
-	// Undo
-	| "undo"
-	// Tool output
-	| "expandTools"
-	// Session
-	| "toggleSessionPath"
-	| "toggleSessionSort"
-	| "renameSession"
-	| "deleteSession"
-	| "deleteSessionNoninvasive";
+export type EditorAction = keyof typeof editorDefaults;
 
 // Re-export KeyId from keys.ts
 export type { KeyId };
@@ -71,7 +25,7 @@ export type EditorKeybindingsConfig = {
 /**
  * Default editor keybindings.
  */
-export const DEFAULT_EDITOR_KEYBINDINGS: Required<EditorKeybindingsConfig> = {
+const editorDefaults = {
 	// Cursor movement
 	cursorUp: "up",
 	cursorDown: "down",
@@ -118,7 +72,8 @@ export const DEFAULT_EDITOR_KEYBINDINGS: Required<EditorKeybindingsConfig> = {
 	renameSession: "ctrl+r",
 	deleteSession: "ctrl+d",
 	deleteSessionNoninvasive: "ctrl+backspace",
-};
+} satisfies Record<string, KeyId | KeyId[]>;
+export const DEFAULT_EDITOR_KEYBINDINGS: Required<EditorKeybindingsConfig> = editorDefaults;
 
 /**
  * Manages keybindings for the editor.

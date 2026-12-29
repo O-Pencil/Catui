@@ -144,7 +144,7 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 ### Configuration (`core/platform/config/`)
 
-`settings-manager.ts`: Two-tier settings (global + project-local), queued scoped writes and flush, merge logic, agent loop defaults, agent-only model routes and explicit file rules
+`settings-manager.ts`: Global and project settings, scoped field tracking and queued snapshots, merge and reload, agent loop defaults, agent-only model routes and explicit file rules
 
 `resource-loader.ts`: Discovers and loads extensions, skills, prompts, themes or restricted text instructions without package resolution. Tracks loaded and shadowed instruction sources
 
@@ -164,7 +164,7 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 `config/diagnostics.ts`: Health checks and system diagnostics
 
-`keybindings.ts`: Keybinding definitions for TUI
+`keybindings.ts`: App actions derived from default keybindings, user overrides and shared editor routing
 
 `exec/bash-executor.ts`: Shared bash execution logic with streaming, truncation, cancellation, and explicit cwd support
 
