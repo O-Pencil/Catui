@@ -1,13 +1,14 @@
 /**
- * [WHO]: contentSimilarity, applyExtraction, checkConsolidationEntry, checkWorkDuplicate, applyWorkExtraction
- * [FROM]: Depends on ./config.js, ./linking.js, ./privacy.js, ./scoring.js, ./store.js, ./types.js
- * [TO]: Consumed by packages/mem-core/src/index.ts
- * [HERE]: packages/mem-core/src/update.ts - Mem0 four-operation pipeline (ADD/UPDATE/DELETE/NOOP)
+ * [WHO]: contentSimilarity, applyExtraction, checkConsolidationEntry and checkWorkDuplicate
+ * [FROM]: Depends on ./config.js, ./linking.js, ./memory-correction.js, ./privacy.js, ./scoring.js, ./store.js, ./types.js
+ * [TO]: Consumed by NanoMemEngine after version and retraction checks
+ * [HERE]: packages/mem-core/src/update.ts - scoped legacy writes and consolidation
  */
 
 
 import type { NanomemConfig } from "./config.js";
 import { linkNewEntry } from "./linking.js";
+import { sameOwner, sameRule } from "./memory-correction.js";
 import { filterPII } from "./privacy.js";
 import { extractTags, tagOverlap } from "./scoring.js";
 import { deriveNameFromContent, deriveSummaryFromContent } from "./store.js";
@@ -38,21 +39,16 @@ export function contentSimilarity(a: string, b: string): number {
 	return (2 * overlap) / (aWords.size + bWords.size);
 }
 
-/** Check if new content is too similar to an existing entry of same type */
-function isDuplicate(entries: MemoryEntry[], type: string, tags: string[], nameSummary: string): boolean {
-	return entries.some((e) => {
-		if (e.type !== type) return false;
-		const existingNameSummary = `${e.name || ""} ${e.summary || e.content || ""}`.trim();
-		// Check both tag overlap and content similarity
-		const tagMatch = tagOverlap(e.tags, tags) >= NOOP_SIMILARITY_THRESHOLD;
-		const contentMatch = contentSimilarity(existingNameSummary, nameSummary) >= CONTENT_SIMILARITY_THRESHOLD;
-		return tagMatch || contentMatch;
-	});
+function isDuplicate(entry: MemoryEntry, tags: string[], nameSummary: string): boolean {
+	const existing = `${entry.name || ""} ${entry.summary || entry.content || ""}`.trim();
+	return tagOverlap(entry.tags, tags) >= NOOP_SIMILARITY_THRESHOLD
+		|| contentSimilarity(existing, nameSummary) >= CONTENT_SIMILARITY_THRESHOLD;
 }
 
 /** Find existing entry with high tag overlap for UPDATE */
-function findUpdateCandidate(entries: MemoryEntry[], type: string, tags: string[]): number {
-	return entries.findIndex((e) => e.type === type && tagOverlap(e.tags, tags) >= UPDATE_OVERLAP_THRESHOLD);
+function findUpdateCandidate(entries: MemoryEntry[], type: string, tags: string[], project: string, scope: MemoryEntry["scope"]): number {
+	return entries.findIndex(e => e.type === type && e.project === project && sameOwner(e.scope, scope)
+		&& tagOverlap(e.tags, tags) >= UPDATE_OVERLAP_THRESHOLD);
 }
 
 function inferRetention(item: ExtractedItem): MemoryRetention {
@@ -113,17 +109,14 @@ function inferTtl(item: ExtractedItem, cfg: NanomemConfig, retention: MemoryRete
 	return undefined;
 }
 
-/** Process a single extracted item through the Mem0 pipeline */
+/** Return the exact legacy record for the tool receipt, including on duplicate writes. */
 export function applyExtraction(
 	entries: MemoryEntry[],
 	item: ExtractedItem,
 	project: string,
 	cfg: NanomemConfig,
-): void {
-	if (item.type === "retract") {
-		applyDelete(entries, item.detail || item.content || item.summary || "");
-		return;
-	}
+): MemoryEntry | null {
+	if (item.type === "retract") return null;
 
 	const memType = mapType(item.type);
 	const rawDetail = item.detail || item.content || "";
@@ -136,9 +129,12 @@ export function applyExtraction(
 	const salience = inferSalience(item);
 	const stability = inferStability(item);
 
-	if (isDuplicate(entries, memType, tags, nameSummary)) return;
-
-	const updateIdx = findUpdateCandidate(entries, memType, tags);
+	const scoped = entries.filter(e => e.project === project && sameOwner(e.scope, cfg.defaultScope));
+	const rule = memType === "preference" || memType === "decision";
+	const duplicate = scoped.find(e => e.type === memType && (rule ? sameRule(e, { ...item, name, summary, detail })
+		: isDuplicate(e, tags, nameSummary)));
+	if (duplicate) return duplicate;
+	const updateIdx = rule ? -1 : findUpdateCandidate(entries, memType, tags, project, cfg.defaultScope);
 	if (updateIdx >= 0) {
 		const existing = entries[updateIdx]!;
 		entries[updateIdx] = {
@@ -161,7 +157,7 @@ export function applyExtraction(
 			stability: existing.stability === "stable" || stability === "stable" ? "stable" : "situational",
 			ttl: inferTtl(item, cfg, retention, salience) ?? existing.ttl,
 		};
-		return;
+		return entries[updateIdx]!;
 	}
 
 	const now = new Date().toISOString();
@@ -199,16 +195,9 @@ export function applyExtraction(
 		ttl: inferTtl(item, cfg, retention, salience),
 	};
 
-	linkNewEntry(newEntry, entries);
+	linkNewEntry(newEntry, scoped);
 	entries.push(newEntry);
-}
-
-function applyDelete(entries: MemoryEntry[], text: string): void {
-	const tags = extractTags(text);
-	const idx = entries.findIndex(
-		(e) => (e.type === "fact" || e.type === "preference") && tagOverlap(e.tags, tags) >= UPDATE_OVERLAP_THRESHOLD,
-	);
-	if (idx >= 0) entries.splice(idx, 1);
+	return newEntry;
 }
 
 function mapType(t: ExtractedItem["type"]): MemoryEntry["type"] {
@@ -243,9 +232,9 @@ export function checkConsolidationEntry(
 	allExisting: MemoryEntry[],
 ): { action: "skip" } | { action: "update"; index: number } | { action: "add" } {
 	const nameSummary = `${candidate.name || ""} ${candidate.summary || ""}`.trim();
-	const sameTypeExisting = allExisting.filter((e) => e.type === candidate.type);
-	if (isDuplicate(sameTypeExisting, candidate.type, candidate.tags, nameSummary)) return { action: "skip" };
-	const updateIdx = findUpdateCandidate(target, candidate.type, candidate.tags);
+	const sameTypeExisting = allExisting.filter((e) => e.type === candidate.type && e.project === candidate.project && sameOwner(e.scope, candidate.scope));
+	if (sameTypeExisting.some(e => isDuplicate(e, candidate.tags, nameSummary))) return { action: "skip" };
+	const updateIdx = findUpdateCandidate(target, candidate.type, candidate.tags, candidate.project, candidate.scope);
 	if (updateIdx >= 0) return { action: "update", index: updateIdx };
 	return { action: "add" };
 }

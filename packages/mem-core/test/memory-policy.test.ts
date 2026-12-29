@@ -72,7 +72,7 @@ test("read-only can recall and explain without creating an index, reinforcing or
 	assert.deepEqual(s.complete?.("exp")?.map(item => item.value), ["explain"]);
 	assert.equal(s.complete?.("explain"), null);
 	assert.equal(s.complete?.("pause"), null);
-	assert.deepEqual([...s.hooks.keys()], ["before_agent_start"]);
+	assert.deepEqual([...s.hooks.keys()].sort(), ["before_agent_start", "context", "tool_result"]);
 	assert.deepEqual([...s.tools.keys()], ["nanomem_recall", "nanomem_search"]);
 	const { id } = JSON.parse(readFileSync(join(f.dir, "preferences.json"), "utf8"))[0];
 	assert.match((await s.recall()).appendSystemPrompt, /concrete examples/);

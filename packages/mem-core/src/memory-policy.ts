@@ -112,7 +112,7 @@ export function memoryPolicy(host: ExtensionAPI) {
 	// Default-deny new commands, tools and hooks in read-only mode.
 	const api: Pick<ExtensionAPI, "registerCommand" | "registerTool" | "on"> = {
 		on(event, handler) {
-			if (readOnly && event !== "before_agent_start") return;
+			if (readOnly && !["before_agent_start", "tool_result", "context"].includes(event)) return;
 			host.on(event, async (eventData, ctx) => {
 				if (state.paused) return;
 				return track(Promise.resolve(handler(eventData, ctx)));

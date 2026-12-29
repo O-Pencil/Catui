@@ -1,6 +1,6 @@
 /**
- * [WHO]: NanoMemEngine class - unified facade for memory CRUD, injection, consolidation; delegates to engine-* modules
- * [FROM]: Depends on node:fs/promises, node:path; ./config.js, ./consolidation.js, ./eviction.js, ./extraction.js, ./i18n.js, ./linking.js, ./llm-json.js, ./privacy.js, ./scoring.js, ./store.js, ./update.js; ./engine-scoring-v2.js, ./engine-injection-text.js, ./engine-v2-mapping.js, ./engine-archive.js, ./engine-links.js, ./engine-insights.js, ./engine-episode-sync.js, ./engine-reinforce.js, ./engine-recall-select.js
+ * [WHO]: NanoMemEngine class - unified facade for scoped memory CRUD, corrections, injection and consolidation
+ * [FROM]: Node filesystem, config, stores, event signals, memory correction, extraction, update, privacy, scoring and engine-* modules
  * [TO]: Consumed by packages/mem-core/src/index.ts, extension.ts, cli.ts, test/*
  * [HERE]: packages/mem-core/src/engine.ts - facade layer composing all memory subsystems via thin delegation wrappers
  */
@@ -8,6 +8,8 @@
 import { cp, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { forgetMemory } from "./forget-memory.js";
+import type { MemoryTriggers } from "./event-signals.js";
+import { guardCorrections, isCurrentSemantic, isRetired, needsCorrectionLookup, prepareCorrections, sameOwner } from "./memory-correction.js";
 import { getConfig, type NanomemConfig } from "./config.js";
 import { consolidateEpisodes } from "./consolidation.js";
 import { consolidateV2Memories } from "./consolidate-v2.js";
@@ -20,18 +22,10 @@ import {
 import { utilityEntry, utilityWork } from "./eviction.js";
 import { extractMemories, extractWork } from "./extraction.js";
 import { createHashedEmbeddingFn } from "./hash-embedding.js";
-import type { PromptSet } from "./i18n.js";
 import { PROMPTS } from "./i18n.js";
-import {
-	getGraphContextSummaries,
-	getGraphNeighborhoodBySeeds,
-	linkNewEntry,
-	reinforceRelations,
-	type GraphNeighbor,
-} from "./linking.js";
-import { parseLlmJson } from "./llm-json.js";
+import { linkNewEntry } from "./linking.js";
 import { evictExpiredEntries, evictExpiredWork, filterByScope, filterPII } from "./privacy.js";
-import { daysSince, extractTags, pickTop, scoreEntry, scoreEpisode, scoreWorkEntry, tagOverlap, tierEntries } from "./scoring.js";
+import { daysSince, extractTags, scoreEntry, tagOverlap } from "./scoring.js";
 import {
 	loadEntries,
 	loadEpisodes,
@@ -45,7 +39,6 @@ import {
 import { deduplicateMemoryEntries, deduplicateWorkEntries } from "./dedup.js";
 import { buildFullInsightsReport } from "./full-insights.js";
 import { generateHumanInsights } from "./human-insights.js";
-import { reconsolidateV2Memories } from "./reconsolidate-v2.js";
 import type {
 	DeveloperPersona,
 	Episode,
@@ -70,25 +63,19 @@ import {
 	loadV2Procedural,
 	loadV2Semantic,
 	saveV2Episodes,
-	saveV2Facets,
 	saveV2Links,
 	saveV2Meta,
 	saveV2Procedural,
 	saveV2Semantic,
 	type NanoMemV2Paths,
 } from "./store-v2.js";
-import { compileProcedureFromEpisode } from "./procedural-v2.js";
-import type { EmbeddingFn, EpisodeFacet, EpisodeMemory, FacetKind, MemoryLink, ProceduralMemory, SemanticMemory } from "./types-v2.js";
+import type { EmbeddingFn, EpisodeFacet, EpisodeMemory, MemoryLink, MemoryScopeV2, ProceduralMemory, SemanticMemory } from "./types-v2.js";
 
 type RememberableMemoryItem = Omit<ExtractedItem, "type"> & {
 	type: Exclude<ExtractedItem["type"], "retract">;
 };
 import { applyExtraction, checkConsolidationEntry, checkWorkDuplicate } from "./update.js";
 import {
-	computeStructuralBoost,
-	currentStructuralAnchor,
-	scoreEpisodeFacet as scoreEpisodeFacetFn,
-	scoreEpisodeMemory as scoreEpisodeMemoryFn,
 	scoreProceduralMemory as scoreProceduralMemoryFn,
 	scoreV2SemanticMemory as scoreV2SemanticMemoryFn,
 	breakdownEpisodeMemory,
@@ -97,21 +84,11 @@ import {
 	breakdownProcedural,
 } from "./engine-scoring-v2.js";
 import {
-	CONVERSATION_PREFERENCE_PATTERNS,
 	buildInjectedMemoryOrder,
 	buildProgressiveInjectionText,
-	isConversationPreference as isConversationPreferenceFn,
-	mergeUniqueEntries as mergeUniqueEntriesFn,
-	selectConversationPreferences as selectConversationPreferencesFn,
-	rankConversationPreference as rankConversationPreferenceFn,
 } from "./engine-injection-text.js";
 import {
-	inferSemanticRetention as inferSemanticRetentionFn,
-	inferSemanticStability as inferSemanticStabilityFn,
-	inferSemanticImportance as inferSemanticImportanceFn,
-	mapExtractedItemToSemanticType as mapExtractedItemToSemanticTypeFn,
-	upsertSemanticFromExtractedItem as upsertSemanticFromExtractedItemFn,
-	semanticKindToLegacyType as semanticKindToLegacyTypeFn,
+	upsertSemanticFromExtractedItem,
 	semanticToRuntimeEntry as semanticToRuntimeEntryFn,
 	proceduralToRuntimeEntry as proceduralToRuntimeEntryFn,
 } from "./engine-v2-mapping.js";
@@ -123,7 +100,6 @@ import {
 	partitionArchivedWork as partitionArchivedWorkFn,
 	partitionArchivedSemantic as partitionArchivedSemanticFn,
 	partitionArchivedProcedural as partitionArchivedProceduralFn,
-	type ForgettingConfig,
 } from "./engine-archive.js";
 import {
 	AUTO_V2_LINK_PREFIX,
@@ -132,21 +108,11 @@ import {
 	detectProceduralConflicts as detectProceduralConflictsFn,
 	detectSemanticConflicts as detectSemanticConflictsFn,
 	detectAlignmentConflicts as detectAlignmentConflictsFn,
-	suggestConflictAction as suggestConflictActionFn,
-	explainConflictAction as explainConflictActionFn,
 } from "./engine-links.js";
 import { generateInsightsReport } from "./engine-insights.js";
-import { makeEpisodeMemoryId, mapEpisodeToV2, syncEpisodeToV2 } from "./engine-episode-sync.js";
-import {
-	reinforceProcedural as reinforceProceduralFn,
-	reinforceEpisodeMemories as reinforceEpisodeMemoriesFn,
-	reinforceEpisodeFacets as reinforceEpisodeFacetsFn,
-	reinforceV2SemanticMemories as reinforceV2SemanticMemoriesFn,
-	reinforceWork as reinforceWorkFn,
-	reconsolidateV2AfterRecall as reconsolidateV2AfterRecallFn,
-	reconsolidateIfNeeded as reconsolidateIfNeededFn,
-} from "./engine-reinforce.js";
+import { syncEpisodeToV2 } from "./engine-episode-sync.js";
 import { selectRecallEntries } from "./engine-recall-select.js";
+import type { EventRecall } from "./event-recall.js";
 import { setTurnContext, type MemoryRecallRecord } from "./turn-context.js";
 
 export class NanoMemEngine {
@@ -155,7 +121,6 @@ export class NanoMemEngine {
 	private embeddingFn?: EmbeddingFn;
 	private static readonly AUTO_V2_LINK_PREFIX = AUTO_V2_LINK_PREFIX;
 	private static readonly AUTO_REVIVE_MAX_ITEMS = 2;
-	private static readonly CONVERSATION_PREFERENCE_PATTERNS = CONVERSATION_PREFERENCE_PATTERNS;
 
 	private knowledgePath: string;
 	private lessonsPath: string;
@@ -209,30 +174,41 @@ export class NanoMemEngine {
 
 	// ─── Extraction ──────────────────────────────────────────────
 
-	async extractAndStore(conversation: string, project: string): Promise<ExtractedItem[]> {
-		const items = await extractMemories(conversation, this.cfg, this.llmFn);
-		if (!items.length) return [];
+	async extractAndStore(conversation: string, project: string, triggers?: MemoryTriggers): Promise<ExtractedItem[]> {
+		const items = guardCorrections(await extractMemories(conversation, this.cfg, this.llmFn), conversation);
+		if (items.length) await this.storeItems(items, project, false, triggers);
+		return items;
+	}
 
-		const knowledge = await loadEntries(this.knowledgePath);
-		const lessons = await loadEntries(this.lessonsPath);
-		const events = await loadEntries(this.eventsPath);
-		const prefs = await loadEntries(this.preferencesPath);
-		const facets = await loadEntries(this.facetsPath);
-		const v2Semantic = await loadV2Semantic(this.v2Paths);
+	async remember(item: RememberableMemoryItem, project: string, triggers?: MemoryTriggers): Promise<MemoryEntry | null> {
+		return this.storeItems([item], project, true, triggers);
+	}
 
+	private async storeItems(items: ExtractedItem[], project: string, explicit: boolean, triggers?: MemoryTriggers) {
+		const correcting = items.some(item => needsCorrectionLookup(item, explicit));
+		const checkHistory = correcting || items.some(item => ["preference", "decision", "fact"].includes(item.type));
+		const [knowledge, lessons, events, prefs, facets, v2Semantic, archivedKnowledge, archivedPrefs, archivedSemantic] = await Promise.all([
+			loadEntries(this.knowledgePath), loadEntries(this.lessonsPath), loadEntries(this.eventsPath),
+			loadEntries(this.preferencesPath), loadEntries(this.facetsPath), loadV2Semantic(this.v2Paths),
+			correcting ? loadEntries(this.archiveKnowledgePath) : [],
+			correcting ? loadEntries(this.archivePreferencesPath) : [],
+			checkHistory ? loadV2Semantic(this.archiveV2Paths) : [],
+		]);
+		const archive = { knowledge: archivedKnowledge, preferences: archivedPrefs, semantic: archivedSemantic };
+		const changes = prepareCorrections(items, explicit, project, this.cfg.defaultScope,
+			{ knowledge, preferences: prefs, semantic: v2Semantic }, archive);
+		let receipt: MemoryEntry | null = null;
 		for (const item of items) {
-			const target =
-				item.type === "lesson"
-					? lessons
-					: item.type === "event"
-						? events
-					: item.type === "preference"
-						? prefs
-						: item.type === "pattern" || item.type === "struggle"
-							? facets
-							: knowledge;
-			applyExtraction(target, item, project, this.cfg);
-			this.upsertSemanticFromExtractedItem(v2Semantic, item, project);
+			if (!changes.accept(item)) continue;
+			const target = item.type === "lesson" ? lessons : item.type === "event" ? events :
+				item.type === "preference" ? prefs : item.type === "pattern" || item.type === "struggle" ? facets : knowledge;
+			receipt = applyExtraction(target, item, project, this.cfg);
+			const evidence = item.type === "preference" || item.stateData ? undefined : triggers;
+			const entry = upsertSemanticFromExtractedItem(v2Semantic, item, project, this.cfg.defaultScope, evidence);
+			if (entry) {
+				if (receipt?.ttl !== undefined) entry.ttlDays = receipt.ttl;
+				changes.link(item, entry);
+			}
 		}
 
 		const hl = this.cfg.halfLife;
@@ -245,37 +221,11 @@ export class NanoMemEngine {
 			saveEntries(this.facetsPath, facets, this.cfg.maxEntries.facets, (e) => utilityEntry(e, hl, ew)),
 			saveV2Semantic(this.v2Paths, v2Semantic),
 		]);
-
-		return items;
-	}
-
-	async remember(item: RememberableMemoryItem, project: string): Promise<MemoryEntry | null> {
-		const knowledge = await loadEntries(this.knowledgePath);
-		const lessons = await loadEntries(this.lessonsPath);
-		const events = await loadEntries(this.eventsPath);
-		const prefs = await loadEntries(this.preferencesPath);
-		const facets = await loadEntries(this.facetsPath);
-		const v2Semantic = await loadV2Semantic(this.v2Paths);
-		let target = knowledge;
-		if (item.type === "lesson") target = lessons;
-		if (item.type === "event") target = events;
-		if (item.type === "preference") target = prefs;
-		if (item.type === "pattern" || item.type === "struggle") target = facets;
-		applyExtraction(target, item, project, this.cfg);
-		this.upsertSemanticFromExtractedItem(v2Semantic, item, project);
-
-		const hl = this.cfg.halfLife;
-		const ew = this.cfg.evictionWeights;
-		await Promise.all([
-			saveEntries(this.knowledgePath, knowledge, this.cfg.maxEntries.knowledge, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.lessonsPath, lessons, this.cfg.maxEntries.lessons, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.eventsPath, events, this.cfg.maxEntries.events, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.preferencesPath, prefs, this.cfg.maxEntries.preferences, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.facetsPath, facets, this.cfg.maxEntries.facets, (e) => utilityEntry(e, hl, ew)),
-			saveV2Semantic(this.v2Paths, v2Semantic),
-		]);
-
-		return target.find((entry) => entry.name === item.name || entry.summary === item.summary) ?? target.at(-1) ?? null;
+		for (const table of changes.changedArchive) {
+			if (table === "semantic") await saveV2Semantic(this.archiveV2Paths, archive.semantic);
+			else await writeJson(table === "preferences" ? this.archivePreferencesPath : this.archiveKnowledgePath, archive[table]);
+		}
+		return receipt;
 	}
 
 	async extractAndStoreWork(conversation: string, project: string, sessionGoal?: string): Promise<void> {
@@ -532,89 +482,70 @@ export class NanoMemEngine {
 
 	// ─── Retrieval & Injection (Progressive Recall) ────────────
 
-		async getMemoryInjection(project: string, contextTags: string[], scope?: MemoryScope, options?: {
-			readOnly?: boolean;
-			onSelection?: (lines: string[]) => void;
-		}): Promise<string> {
-			if (!options?.readOnly) await this.autoReviveRelevantArchive([project, ...contextTags].join(" ").trim(), scope);
-			const [allKnowledge, allLessons, allEvents, allPrefs, allFacets, allEpisodes, allWork, allV2Episodes, allV2EpisodeFacets, allV2Semantic, allProcedural] = await Promise.all([
-				loadEntries(this.knowledgePath),
-				loadEntries(this.lessonsPath),
-				loadEntries(this.eventsPath),
-				loadEntries(this.preferencesPath),
-				loadEntries(this.facetsPath),
-				loadEpisodes(this.episodesDir),
-				loadWork(this.workPath),
-				loadV2Episodes(this.v2Paths),
-				loadV2Facets(this.v2Paths),
-				loadV2Semantic(this.v2Paths),
-				loadV2Procedural(this.v2Paths),
-			]);
+	async getMemoryInjection(project: string, contextTags: string[], scope?: MemoryScope, options?: {
+		readOnly?: boolean;
+		eventRecall?: EventRecall;
+		onSelection?: (lines: string[]) => void;
+	}): Promise<string> {
+		if (!options?.readOnly) await this.autoReviveRelevantArchive([project, ...contextTags].join(" ").trim(),
+			options?.eventRecall ? { ...scope, project } : scope);
+		const [allKnowledge, allLessons, allEvents, allPrefs, allFacets, allEpisodes, allWork, allV2Episodes, allV2EpisodeFacets, allV2Semantic, allProcedural] = await Promise.all([
+			loadEntries(this.knowledgePath),
+			loadEntries(this.lessonsPath),
+			loadEntries(this.eventsPath),
+			loadEntries(this.preferencesPath),
+			loadEntries(this.facetsPath),
+			loadEpisodes(this.episodesDir),
+			loadWork(this.workPath),
+			loadV2Episodes(this.v2Paths),
+			loadV2Facets(this.v2Paths),
+			loadV2Semantic(this.v2Paths),
+			loadV2Procedural(this.v2Paths),
+		]);
 
-			const semanticCandidates = options?.readOnly ? [] : await this.querySemanticCandidates(
-				[project, ...contextTags].join(" ").trim(),
-				project,
-				scope,
-				this.filterAndCleanV2Episodes(allV2Episodes, project, scope),
-				this.filterAndCleanV2Facets(allV2EpisodeFacets, project, scope),
-				this.filterAndCleanV2Semantic(allV2Semantic, project, scope),
-				this.filterAndCleanProcedural(allProcedural, project, scope),
-			);
+		const events = options?.eventRecall;
+		const owned = (e: { scope?: MemoryScope }) => !events || sameOwner(e.scope, scope);
+		const local = (e: { scope?: MemoryScope; project: string }) =>
+			owned(e) && (!events || !project || !e.project || e.project === project);
+		const current = (e: { scope?: MemoryScope; createdAt: string; ttlDays?: number; validFrom?: string; validTo?: string }) =>
+			owned(e) && (e.ttlDays === undefined || daysSince(e.createdAt) < e.ttlDays) &&
+			(!e.validFrom || Date.parse(e.validFrom) <= Date.now()) && (!e.validTo || Date.parse(e.validTo) > Date.now());
+		const episodes = this.filterAndCleanV2Episodes(allV2Episodes, project, scope).filter(current);
+		const facets = this.filterAndCleanV2Facets(allV2EpisodeFacets, project, scope).filter(current);
+		const semantic = this.filterAndCleanV2Semantic(allV2Semantic, project, scope).filter(current);
+		const procedures = this.filterAndCleanProcedural(allProcedural, project, scope).filter(current);
+		const eligible = (items: MemoryEntry[]) => this.filterAndCleanEntries(items, scope)
+			.filter(local);
+		const knowledge = eligible(allKnowledge), lessons = eligible(allLessons), historical = eligible(allEvents);
+		const prefs = eligible(allPrefs), legacyFacets = eligible(allFacets);
+		const candidates = [...episodes, ...facets, ...semantic, ...procedures];
+		await events?.prepare(candidates.length ? candidates : [...knowledge, ...lessons, ...historical, ...prefs, ...legacyFacets]);
+		const semanticCandidates = options?.readOnly ? [] : await this.querySemanticCandidates(
+			contextTags.join(" ") || project, project, scope, episodes, facets, semantic, procedures,
+		);
 
-			const selection = selectRecallEntries({
-				knowledge: this.filterAndCleanEntries(allKnowledge, scope),
-				lessons: this.filterAndCleanEntries(allLessons, scope),
-				events: this.filterAndCleanEntries(allEvents, scope),
-				prefs: this.filterAndCleanEntries(allPrefs, scope),
-				facets: this.filterAndCleanEntries(allFacets, scope),
-				work: this.filterAndCleanWork(allWork, scope),
-				episodes: filterByScope(allEpisodes, scope),
-				v2Episodes: this.filterAndCleanV2Episodes(allV2Episodes, project, scope),
-				v2EpisodeFacets: this.filterAndCleanV2Facets(allV2EpisodeFacets, project, scope),
-				v2Semantic: this.filterAndCleanV2Semantic(allV2Semantic, project, scope),
-				procedural: this.filterAndCleanProcedural(allProcedural, project, scope),
-				allKnowledge, allLessons, allEvents, allPrefs, allFacets,
-				semanticCandidates,
-				halfLife: this.cfg.halfLife,
-				scoreWeights: this.cfg.scoreWeights,
-				progressiveRecall: this.cfg.progressiveRecall,
-				tokenBudget: this.cfg.tokenBudget,
-				structuralWeight: this.cfg.structuralWeight,
-				project, contextTags,
-			});
+		const selection = selectRecallEntries({
+			knowledge, lessons, events: historical, prefs, facets: legacyFacets,
+			work: this.filterAndCleanWork(allWork, scope).filter(local),
+			episodes: filterByScope(allEpisodes, scope).filter(local),
+			v2Episodes: episodes, v2EpisodeFacets: facets, v2Semantic: semantic, procedural: procedures,
+			allKnowledge: knowledge, allLessons: lessons, allEvents: historical, allPrefs: prefs, allFacets: legacyFacets,
+			eventRecall: events,
+			semanticCandidates,
+			halfLife: this.cfg.halfLife,
+			scoreWeights: this.cfg.scoreWeights,
+			progressiveRecall: this.cfg.progressiveRecall,
+			tokenBudget: this.cfg.tokenBudget,
+			structuralWeight: this.cfg.structuralWeight,
+			project, contextTags,
+		});
 
-			// Publish recall snapshot to turn-context bus for eval collection
-			this.publishRecallSnapshot(selection, project, contextTags, options?.onSelection);
-			const p = PROMPTS[this.cfg.locale] ?? PROMPTS.en;
-			if (options?.readOnly) {
-				return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p);
-			}
-
-			// Reinforce all recalled entries via spaced repetition
-			await this.reinforceEntries(selection.injectedActiveKnowledge, allKnowledge, this.knowledgePath);
-			await this.reinforceEntries(selection.injectedActiveLessons, allLessons, this.lessonsPath);
-			await this.reinforceEntries(selection.injectedActiveEvents, allEvents, this.eventsPath);
-			await this.reinforceEntries(selection.injectedActivePrefs, allPrefs, this.preferencesPath);
-			await this.reinforceEntries(selection.legacyFacetBridgeActive, allFacets, this.facetsPath);
-			await this.reinforceWork(selection.cue.work, allWork);
-			await this.reinforceEpisodeMemories([...selection.active.episodeMemories, ...selection.cue.episodeMemories], allV2Episodes);
-			await this.reinforceEpisodeFacets([...selection.active.episodeFacets, ...selection.cue.episodeFacets], allV2EpisodeFacets);
-			await this.reinforceV2SemanticMemories([...selection.active.semanticMemories, ...selection.cue.semanticMemories], allV2Semantic);
-			await this.reinforceProcedural([...selection.active.procedural, ...selection.cue.procedural], allProcedural);
-			await this.reconsolidateV2AfterRecall(
-				allV2Episodes, allV2EpisodeFacets, allProcedural,
-				[...selection.active.episodeMemories, ...selection.cue.episodeMemories],
-				[...selection.active.episodeFacets, ...selection.cue.episodeFacets],
-				[...selection.active.procedural, ...selection.cue.procedural],
-			);
-
-			if (this.llmFn) {
-				await this.reconsolidateIfNeeded(selection.injectedActiveKnowledge, contextTags, allKnowledge);
-				await this.reconsolidateIfNeeded(selection.injectedActiveLessons, contextTags, allLessons);
-			}
-
-			return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p);
-		}
+		// Publish recall snapshot to turn-context bus for eval collection
+		await events?.selected(selection.active, selection.cue);
+		this.publishRecallSnapshot(selection, project, contextTags, options?.onSelection, events);
+		const p = PROMPTS[this.cfg.locale] ?? PROMPTS.en;
+		return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p);
+	}
 
 	// ─── Recall snapshot for eval collection ──────────────────
 
@@ -630,6 +561,7 @@ export class NanoMemEngine {
 		project: string,
 		contextTags: string[],
 		onSelection?: (lines: string[]) => void,
+		events?: EventRecall,
 	): void {
 		const sw = this.cfg.structuralWeight;
 		const records: MemoryRecallRecord[] = [];
@@ -730,6 +662,7 @@ export class NanoMemEngine {
 
 		// Assign inject_rank by actual injection order, matching prompt assembly order.
 		for (const record of records) {
+			record.scoreFinal += events?.boost(record.memoryId) ?? 0;
 			if (!record.wasInjected) continue;
 			record.injectRank = injectOrderByMemory.get(`${record.memoryKind}:${record.memoryId}`);
 		}
@@ -737,7 +670,7 @@ export class NanoMemEngine {
 		if (onSelection) {
 			const lines = injectionOrder.map(({ memoryKind, memoryId }) => {
 				const score = records.find(record => record.memoryId === memoryId && record.memoryKind === memoryKind);
-				const reason = score ? `score ${score.scoreFinal.toFixed(2)}` : "context ranking";
+				const reason = events?.reason(memoryId) ?? (score ? `score ${score.scoreFinal.toFixed(2)}` : "task ranking");
 				return `${memoryKind} ${memoryId} · ${reason}`;
 			});
 			for (const item of selection.cue.work) lines.push(`work ${item.id} · recent work`);
@@ -1159,212 +1092,10 @@ export class NanoMemEngine {
 	}
 
 	private async syncEpisodeToV2(ep: Episode): Promise<void> {
-		const [episodes, facets, links, procedural, meta] = await Promise.all([
-			loadV2Episodes(this.v2Paths),
-			loadV2Facets(this.v2Paths),
-			loadV2Links(this.v2Paths),
-			loadV2Procedural(this.v2Paths),
-			loadV2Meta(this.v2Paths),
-		]);
-
-		const now = new Date().toISOString();
-		const episodeId = this.makeEpisodeMemoryId(ep);
-		const mapped = this.mapEpisodeToV2(ep, now);
-		const nextEpisodes = episodes.filter((existing) => existing.id !== episodeId);
-		nextEpisodes.push(mapped.episode);
-
-		const nextFacets = facets.filter((facet) => facet.episodeId !== episodeId);
-		nextFacets.push(...mapped.facets);
-
-		const facetIds = new Set(mapped.facets.map((facet) => facet.id));
-		const nextLinks = links.filter(
-			(link) =>
-				link.fromId !== episodeId &&
-				link.toId !== episodeId &&
-				!facetIds.has(link.fromId) &&
-				!facetIds.has(link.toId),
-		);
-		nextLinks.push(...mapped.links);
-
-		const nextProcedural = procedural.filter((item) => !item.sourceEpisodeIds?.includes(episodeId));
-		const compiledProcedure = compileProcedureFromEpisode(mapped.episode, mapped.facets, now);
-		if (compiledProcedure) {
-			nextProcedural.push(compiledProcedure);
-			mapped.episode.derivedProcedureIds = [compiledProcedure.id];
-			nextEpisodes[nextEpisodes.length - 1] = mapped.episode;
-		}
-
-		await Promise.all([
-			saveV2Episodes(this.v2Paths, nextEpisodes),
-			saveV2Facets(this.v2Paths, nextFacets),
-			saveV2Links(this.v2Paths, nextLinks),
-			saveV2Procedural(this.v2Paths, nextProcedural),
-			saveV2Meta(this.v2Paths, {
-				...meta,
-				version: 2,
-				lastMigrationAt: meta.lastMigrationAt ?? now,
-			}),
-		]);
-		if (this.cfg.embeddings.enabled && this.cfg.embeddings.autoSync && this.embeddingFn) {
+		const { needsEmbeddingSync } = await syncEpisodeToV2(ep, this.v2Paths);
+		if (needsEmbeddingSync && this.cfg.embeddings.enabled && this.cfg.embeddings.autoSync && this.embeddingFn) {
 			await this.syncV2Embeddings();
 		}
-	}
-
-	private mapEpisodeToV2(
-		ep: Episode,
-		now: string,
-	): {
-		episode: EpisodeMemory;
-		facets: EpisodeFacet[];
-		links: MemoryLink[];
-	} {
-		const episodeId = this.makeEpisodeMemoryId(ep);
-		const baseTags = [...new Set([...(ep.tags ?? []), ...extractTags(`${ep.project} ${ep.summary} ${ep.userGoal ?? ""}`)])];
-		const facetDefs: Array<{
-			facetType: FacetKind;
-			searchText: string;
-			anchorText?: string;
-			summary?: string;
-			detail?: string;
-			outcomeScore?: number;
-			causalRole?: EpisodeFacet["causalRole"];
-		}> = [];
-
-		if (ep.userGoal?.trim()) {
-			facetDefs.push({
-				facetType: "goal",
-				searchText: ep.userGoal.trim(),
-				anchorText: ep.summary,
-				summary: `Goal: ${ep.userGoal.trim()}`,
-			});
-		}
-
-		for (const error of ep.errors.slice(0, 8)) {
-			if (!error.trim()) continue;
-			facetDefs.push({
-				facetType: "error",
-				searchText: error.trim(),
-				anchorText: ep.summary,
-				summary: `Error: ${error.trim()}`,
-				causalRole: "signal",
-				outcomeScore: Math.max(1, 6 - ep.errors.length),
-			});
-		}
-
-		for (const observation of ep.keyObservations.slice(0, 8)) {
-			if (!observation.trim()) continue;
-			facetDefs.push({
-				facetType: "insight",
-				searchText: observation.trim(),
-				anchorText: ep.summary,
-				summary: `Insight: ${observation.trim()}`,
-				causalRole: "resolution",
-				outcomeScore: Math.min(10, ep.importance),
-			});
-		}
-
-		if (ep.summary.trim()) {
-			facetDefs.push({
-				facetType: "outcome",
-				searchText: ep.summary.trim().slice(0, 200),
-				anchorText: ep.summary.trim(),
-				summary: ep.summary.trim(),
-				detail: [ep.userGoal ? `Goal: ${ep.userGoal}` : "", ep.errors.length ? `Errors: ${ep.errors.join("; ")}` : ""]
-					.filter(Boolean)
-					.join("\n"),
-				causalRole: ep.errors.length > 0 ? "effect" : "signal",
-				outcomeScore: ep.errors.length > 0 ? Math.max(3, ep.importance - 1) : ep.importance,
-			});
-		}
-
-		const facets: EpisodeFacet[] = facetDefs.map((facet, index) => {
-			const facetId = `${episodeId}:facet:${index + 1}`;
-			const facetTags = [
-				...new Set([
-					...baseTags,
-					facet.facetType,
-					...extractTags(`${facet.searchText} ${facet.summary ?? ""} ${facet.anchorText ?? ""}`),
-				]),
-			].slice(0, 40);
-			return {
-				id: facetId,
-				kind: "facet" as const,
-				episodeId,
-				facetType: facet.facetType,
-				searchText: facet.searchText,
-				anchorText: facet.anchorText,
-				summary: facet.summary,
-				detail: facet.detail,
-				accessCount: 0,
-				importance: Math.max(1, Math.min(10, ep.importance)),
-				salience: Math.max(1, Math.min(10, facet.outcomeScore ?? ep.importance)),
-				confidence: 0.7,
-				retention: ep.importance >= 8 ? ("key-event" as const) : ("ambient" as const),
-				stability: ep.errors.length > 0 ? ("situational" as const) : ("stable" as const),
-				tags: facetTags,
-				sourceEpisodeIds: [episodeId],
-				evidence: [],
-				scope: { ...ep.scope, project: ep.project },
-				createdAt: ep.startedAt ?? `${ep.date}T00:00:00.000Z`,
-				updatedAt: now,
-				entityRefs: [],
-				aliases: [],
-				causalRole: facet.causalRole,
-				outcomeScore: facet.outcomeScore,
-				structuralAnchor: this.currentStructuralAnchor(),
-			};
-		});
-
-		const links = facets.map((facet) => ({
-			id: `${episodeId}->${facet.id}`,
-			fromId: episodeId,
-			toId: facet.id,
-			type: "has-facet" as const,
-			weight: 1,
-			explicit: true,
-			createdAt: now,
-			updatedAt: now,
-			evidence: [],
-		}));
-
-		const episode: EpisodeMemory = {
-			id: episodeId,
-			kind: "episode",
-			sessionId: ep.sessionId,
-			title: ep.userGoal || ep.summary.slice(0, 80),
-			summary: ep.summary,
-			startedAt: ep.startedAt,
-			endedAt: ep.endedAt,
-			timeZone: ep.timeZone,
-			userGoal: ep.userGoal,
-			outcome: ep.errors.length ? "high-friction" : "completed",
-			accessCount: 0,
-			importance: Math.max(1, Math.min(10, ep.importance)),
-			salience: Math.max(1, Math.min(10, ep.importance + Math.min(ep.errors.length, 2))),
-			confidence: 0.85,
-			retention: ep.importance >= 8 ? ("key-event" as const) : ("ambient" as const),
-			stability: ep.errors.length > 0 ? ("situational" as const) : ("stable" as const),
-			tags: baseTags.slice(0, 40),
-			sourceEpisodeIds: [episodeId],
-			evidence: [],
-			scope: { ...ep.scope, project: ep.project },
-			createdAt: ep.startedAt ?? `${ep.date}T00:00:00.000Z`,
-			updatedAt: now,
-			filesModified: ep.filesModified,
-			toolsUsed: ep.toolsUsed,
-			entities: [],
-			facetIds: facets.map((facet) => facet.id),
-			derivedSemanticIds: [],
-			derivedProcedureIds: [],
-			consolidatedAt: ep.consolidated ? now : undefined,
-			structuralAnchor: this.currentStructuralAnchor(),
-		};
-
-		return { episode, facets, links };
-	}
-
-	private makeEpisodeMemoryId(ep: Episode): string {
-		return `episode:${ep.sessionId}`;
 	}
 
 	/** Deduplicate all memory and work entries, merge relatedIds, save. Returns counts of removed duplicates. */
@@ -1470,14 +1201,14 @@ export class NanoMemEngine {
 
 	async autoReviveRelevantArchive(
 		query: string,
-		scope?: MemoryScope,
+		scope?: MemoryScopeV2,
 		options?: { maxItems?: number; legacyThreshold?: number; v2Threshold?: number },
 	): Promise<Array<{ id: string; location: "knowledge" | "lessons" | "events" | "preferences" | "facets" | "semantic" | "procedural" | "work" }>> {
 		const trimmed = query.trim();
 		const contextTags = extractTags(trimmed);
 		if (!trimmed || contextTags.length === 0) return [];
 
-		const project = (scope as { project?: string } | undefined)?.project ?? "";
+		const project = scope?.project ?? "";
 		const hl = this.cfg.halfLife;
 		const sw = this.cfg.scoreWeights;
 		const maxItems = options?.maxItems ?? NanoMemEngine.AUTO_REVIVE_MAX_ITEMS;
@@ -1493,6 +1224,7 @@ export class NanoMemEngine {
 			...archive.preferences.map((entry) => ({ entry, location: "preferences" as const })),
 			...archive.facets.map((entry) => ({ entry, location: "facets" as const })),
 		]
+			.filter(({ entry }) => !project || ((!entry.project || entry.project === project) && sameOwner(entry.scope, scope)))
 			.filter(({ entry }) => !scope?.userId || !entry.scope?.userId || entry.scope.userId === scope.userId)
 			.filter(({ entry }) => !scope?.agentId || !entry.scope?.agentId || entry.scope.agentId === scope.agentId)
 			.map(({ entry, location }) => ({
@@ -1512,12 +1244,15 @@ export class NanoMemEngine {
 		if (revived.length >= maxItems) return revived;
 
 		const semanticCandidates = archive.semantic
+			.filter((entry) => !isRetired(entry))
+			.filter((entry) => !project || sameOwner(entry.scope, scope))
 			.filter((entry) => !scope?.userId || !entry.scope?.userId || entry.scope.userId === scope.userId)
 			.filter((entry) => !scope?.agentId || !entry.scope?.agentId || entry.scope.agentId === scope.agentId)
 			.filter((entry) => !project || !entry.scope?.project || entry.scope.project === project)
 			.map((entry) => ({ id: entry.id, location: "semantic" as const, score: this.scoreV2SemanticMemory(entry, project, contextTags) }))
 			.filter((candidate) => candidate.score >= v2Threshold);
 		const proceduralCandidates = archive.procedural
+			.filter((entry) => !project || sameOwner(entry.scope, scope))
 			.filter((entry) => !scope?.userId || !entry.scope?.userId || entry.scope.userId === scope.userId)
 			.filter((entry) => !scope?.agentId || !entry.scope?.agentId || entry.scope.agentId === scope.agentId)
 			.filter((entry) => !project || !entry.scope?.project || entry.scope.project === project)
@@ -1827,7 +1562,7 @@ export class NanoMemEngine {
 
 		{
 			const [active, archived] = await Promise.all([loadV2Semantic(this.v2Paths), loadV2Semantic(this.archiveV2Paths)]);
-			const index = archived.findIndex((entry) => entry.id === id);
+			const index = archived.findIndex((entry) => entry.id === id && !isRetired(entry));
 			if (index >= 0) {
 				const [entry] = archived.splice(index, 1);
 				active.push({
@@ -2015,7 +1750,7 @@ export class NanoMemEngine {
 			if (scope?.userId && entry.scope?.userId && entry.scope.userId !== scope.userId) return false;
 			if (scope?.agentId && entry.scope?.agentId && entry.scope.agentId !== scope.agentId) return false;
 			if (project && entry.scope?.project && entry.scope.project !== project) return false;
-			return !entry.archivedAt && entry.status !== "deprecated" && entry.status !== "superseded";
+			return !entry.archivedAt && !entry.supersededById && entry.status !== "deprecated" && entry.status !== "superseded";
 		});
 	}
 
@@ -2042,7 +1777,7 @@ export class NanoMemEngine {
 			if (scope?.userId && entry.scope?.userId && entry.scope.userId !== scope.userId) return false;
 			if (scope?.agentId && entry.scope?.agentId && entry.scope.agentId !== scope.agentId) return false;
 			if (project && entry.scope?.project && entry.scope.project !== project) return false;
-			return !entry.archivedAt && !entry.supersededById;
+			return isCurrentSemantic(entry);
 		});
 	}
 
@@ -2059,31 +1794,6 @@ export class NanoMemEngine {
 	private partitionArchivedSemantic(entries: SemanticMemory[], now: string) { return partitionArchivedSemanticFn(entries, now, this.cfg.forgetting); }
 
 	private partitionArchivedProcedural(entries: ProceduralMemory[], now: string) { return partitionArchivedProceduralFn(entries, now, this.cfg.forgetting); }
-
-	private getLegacyArchiveReason(entry: MemoryEntry): string | undefined {
-		const f = this.cfg.forgetting;
-		if (entry.archivedAt) return entry.archiveReason ?? "pre-archived";
-		if (entry.revivedAt && daysSince(entry.revivedAt) <= f.reviveCooldownDays) return undefined;
-		const anchor = entry.lastAccessed ?? entry.eventTime ?? entry.created;
-		const ageDays = daysSince(anchor);
-		const lowSignal = (entry.accessCount ?? 0) <= 1 && entry.importance <= 6 && (entry.salience ?? entry.importance) <= 6;
-		if (entry.retention === "ambient" && lowSignal && ageDays > f.ambientTtlDays) return "stale-ambient-memory";
-		return undefined;
-	}
-
-	private inferSemanticRetention = inferSemanticRetentionFn;
-
-	private inferSemanticStability = inferSemanticStabilityFn;
-
-	private inferSemanticImportance = inferSemanticImportanceFn;
-
-	private mapExtractedItemToSemanticType = mapExtractedItemToSemanticTypeFn;
-
-	private upsertSemanticFromExtractedItem(semantic: SemanticMemory[], item: ExtractedItem, project: string): void {
-		upsertSemanticFromExtractedItemFn(semantic, item, project, this.cfg.defaultScope);
-	}
-
-	private semanticKindToLegacyType = semanticKindToLegacyTypeFn;
 
 	private semanticToRuntimeEntry = semanticToRuntimeEntryFn;
 
@@ -2108,8 +1818,8 @@ export class NanoMemEngine {
 			loadV2Semantic(this.v2Paths),
 			loadV2Procedural(this.v2Paths),
 		]);
-		const cleanSemantic = semantic.filter((entry) => !entry.archivedAt && !entry.supersededById);
-		const cleanProcedural = procedural.filter((entry) => !entry.archivedAt && entry.status !== "deprecated");
+		const cleanSemantic = semantic.filter(isCurrentSemantic);
+		const cleanProcedural = this.filterAndCleanProcedural(procedural, "");
 		const semanticEntries = cleanSemantic.map((entry) => this.semanticToRuntimeEntry(entry));
 		const proceduralEntries = cleanProcedural.map((entry) => this.proceduralToRuntimeEntry(entry));
 		const v2SignalCount = semanticEntries.length + proceduralEntries.length;
@@ -2129,39 +1839,6 @@ export class NanoMemEngine {
 			meta,
 			v2SearchEntries: runtimeEntries,
 		};
-	}
-
-	private getWorkArchiveReason(entry: WorkEntry): string | undefined {
-		const f = this.cfg.forgetting;
-		if (entry.archivedAt) return entry.archiveReason ?? "pre-archived";
-		if (entry.revivedAt && daysSince(entry.revivedAt) <= f.reviveCooldownDays) return undefined;
-		const anchor = entry.lastAccessed ?? entry.eventTime ?? entry.created;
-		const ageDays = daysSince(anchor);
-		if ((entry.accessCount ?? 0) <= 1 && entry.importance <= 6 && ageDays > f.workTtlDays) return "stale-work-memory";
-		return undefined;
-	}
-
-	private getSemanticArchiveReason(entry: SemanticMemory): string | undefined {
-		const f = this.cfg.forgetting;
-		if (entry.archivedAt) return entry.archiveReason ?? "pre-archived";
-		if (entry.revivedAt && daysSince(entry.revivedAt) <= f.reviveCooldownDays) return undefined;
-		const anchor = entry.lastAccessedAt ?? entry.updatedAt ?? entry.createdAt;
-		const ageDays = daysSince(anchor);
-		if (entry.supersededById && ageDays > f.ambientTtlDays) return "superseded-semantic-memory";
-		const lowSignal = (entry.accessCount ?? 0) <= 1 && entry.importance <= 6 && entry.confidence < 0.85;
-		if (entry.retention === "ambient" && lowSignal && ageDays > f.ambientTtlDays * 2) return "stale-semantic-memory";
-		return undefined;
-	}
-
-	private getProceduralArchiveReason(entry: ProceduralMemory): string | undefined {
-		const f = this.cfg.forgetting;
-		if (entry.archivedAt) return entry.archiveReason ?? "pre-archived";
-		if (entry.revivedAt && daysSince(entry.revivedAt) <= f.reviveCooldownDays) return undefined;
-		const anchor = entry.lastAccessedAt ?? entry.updatedAt ?? entry.createdAt;
-		const ageDays = daysSince(anchor);
-		if ((entry.status === "superseded" || entry.status === "deprecated") && ageDays > f.ambientTtlDays) return "stale-procedure-version";
-		if (entry.status === "draft" && (entry.accessCount ?? 0) <= 1 && entry.importance <= 6 && ageDays > f.ambientTtlDays * 2) return "abandoned-draft-procedure";
-		return undefined;
 	}
 
 	private buildProceduralChains = buildProceduralChainsFn;
@@ -2238,14 +1915,6 @@ export class NanoMemEngine {
 			.filter((match) => match.score >= 0.18);
 	}
 
-	private currentStructuralAnchor = currentStructuralAnchor;
-	private computeStructuralBoost = computeStructuralBoost;
-	private scoreEpisodeMemory(entry: EpisodeMemory, project: string, contextTags: string[]): number {
-		return scoreEpisodeMemoryFn(entry, project, contextTags, this.cfg.structuralWeight);
-	}
-	private scoreEpisodeFacet(entry: EpisodeFacet, project: string, contextTags: string[]): number {
-		return scoreEpisodeFacetFn(entry, project, contextTags, this.cfg.structuralWeight);
-	}
 	private scoreV2SemanticMemory(entry: SemanticMemory, project: string, contextTags: string[]): number {
 		return scoreV2SemanticMemoryFn(entry, project, contextTags, this.cfg.structuralWeight);
 	}
@@ -2253,182 +1922,7 @@ export class NanoMemEngine {
 		return scoreProceduralMemoryFn(entry, project, contextTags, this.cfg.structuralWeight);
 	}
 
-	private async reinforceEntries(recalled: MemoryEntry[], all: MemoryEntry[], savePath: string): Promise<void> {
-		const ids = new Set(recalled.map((e) => e.id));
-		const now = new Date().toISOString();
-		for (const entry of all) {
-			if (ids.has(entry.id)) {
-				entry.accessCount = (entry.accessCount ?? 0) + 1;
-				entry.lastAccessed = now;
-				entry.strength = (entry.strength || 30) * this.cfg.strengthGrowthFactor;
-			}
-		}
-		reinforceRelations(recalled, all);
-		const pathConfig = this.getMemoryPathConfigs().find((config) => config.path === savePath);
-		await this.persistEntries(savePath, all, pathConfig?.max ?? this.cfg.maxEntries.knowledge);
-	}
-
-	private async reinforceProcedural(recalled: ProceduralMemory[], all: ProceduralMemory[]): Promise<void> {
-		if (!recalled.length) return;
-		const ids = new Set(recalled.map((entry) => entry.id));
-		const now = new Date().toISOString();
-		for (const entry of all) {
-			if (!ids.has(entry.id)) continue;
-			entry.accessCount = (entry.accessCount ?? 0) + 1;
-			entry.lastAccessedAt = now;
-			entry.updatedAt = entry.updatedAt || now;
-		}
-		await saveV2Procedural(this.v2Paths, all);
-	}
-
-	private async reinforceEpisodeMemories(recalled: EpisodeMemory[], all: EpisodeMemory[]): Promise<void> {
-		if (!recalled.length) return;
-		const ids = new Set(recalled.map((entry) => entry.id));
-		const now = new Date().toISOString();
-		for (const entry of all) {
-			if (!ids.has(entry.id)) continue;
-			entry.accessCount = (entry.accessCount ?? 0) + 1;
-			entry.lastAccessedAt = now;
-			entry.updatedAt = entry.updatedAt || now;
-		}
-		await saveV2Episodes(this.v2Paths, all);
-	}
-
-	private async reinforceEpisodeFacets(recalled: EpisodeFacet[], all: EpisodeFacet[]): Promise<void> {
-		if (!recalled.length) return;
-		const ids = new Set(recalled.map((entry) => entry.id));
-		const now = new Date().toISOString();
-		for (const entry of all) {
-			if (!ids.has(entry.id)) continue;
-			entry.accessCount = (entry.accessCount ?? 0) + 1;
-			entry.lastAccessedAt = now;
-			entry.updatedAt = entry.updatedAt || now;
-		}
-		await saveV2Facets(this.v2Paths, all);
-	}
-
-	private async reinforceV2SemanticMemories(recalled: SemanticMemory[], all: SemanticMemory[]): Promise<void> {
-		if (!recalled.length) return;
-		const ids = new Set(recalled.map((entry) => entry.id));
-		const now = new Date().toISOString();
-		for (const entry of all) {
-			if (!ids.has(entry.id)) continue;
-			entry.accessCount = (entry.accessCount ?? 0) + 1;
-			entry.lastAccessedAt = now;
-			entry.updatedAt = entry.updatedAt || now;
-		}
-		await saveV2Semantic(this.v2Paths, all);
-	}
-
-	private async reconsolidateV2AfterRecall(
-		episodes: EpisodeMemory[],
-		facets: EpisodeFacet[],
-		procedural: ProceduralMemory[],
-		recalledEpisodes: EpisodeMemory[],
-		recalledFacets: EpisodeFacet[],
-		recalledProcedural: ProceduralMemory[],
-	): Promise<void> {
-		const reconsolidated = reconsolidateV2Memories(
-			episodes,
-			facets,
-			procedural,
-			recalledEpisodes.map((entry) => entry.id),
-			recalledFacets.map((entry) => entry.id),
-			recalledProcedural.map((entry) => entry.id),
-		);
-		await Promise.all([
-			saveV2Episodes(this.v2Paths, reconsolidated.episodes),
-			saveV2Facets(this.v2Paths, reconsolidated.facets),
-			saveV2Procedural(this.v2Paths, reconsolidated.procedural),
-			saveV2Meta(this.v2Paths, {
-				...(await loadV2Meta(this.v2Paths)),
-				lastReconsolidationAt: new Date().toISOString(),
-			}),
-		]);
-		await this.rebuildV2Links();
-	}
-
 	private detectAlignmentConflicts = detectAlignmentConflictsFn;
 
-	private suggestConflictAction = suggestConflictActionFn;
-
-	private explainConflictAction(
-		a: MemoryEntry,
-		b: MemoryEntry,
-		action: "merge" | "demote" | "forget" | "mark-situational",
-	): string {
-		switch (action) {
-			case "mark-situational":
-				return "One side looks more temporary than the other, so this conflict likely comes from short-term context rather than true identity drift.";
-			case "forget":
-				return "One side has weak signal compared with the conflict risk, so forgetting the weaker memory is safer than keeping both.";
-			case "demote":
-				return "At least one side is recent enough that it may be an overfit; demoting it reduces the chance of personality drift.";
-			default:
-				return "Both memories may describe the same preference from different angles, so a merged memory is likely safer than keeping them separate.";
-		}
-	}
-
-	private async reinforceWork(recalled: WorkEntry[], all: WorkEntry[]): Promise<void> {
-		const ids = new Set(recalled.map((w) => w.id));
-		const now = new Date().toISOString();
-		for (const w of all) {
-			if (ids.has(w.id)) {
-				w.accessCount = (w.accessCount ?? 0) + 1;
-				w.lastAccessed = now;
-				w.strength = (w.strength || 45) * this.cfg.strengthGrowthFactor;
-			}
-		}
-		await saveWork(this.workPath, all, this.cfg.maxEntries.work, (w) =>
-			utilityWork(w, this.cfg.halfLife, this.cfg.evictionWeights),
-		);
-	}
-
-	private async reconsolidateIfNeeded(
-		recalled: MemoryEntry[],
-		contextTags: string[],
-		_allEntries: MemoryEntry[],
-	): Promise<void> {
-		if (!this.llmFn) return;
-		const p = PROMPTS[this.cfg.locale];
-		for (const entry of recalled) {
-			const overlap = tagOverlap(entry.tags, contextTags);
-			if (overlap >= 0.3) continue;
-			try {
-				const memText = entry.detail || entry.summary || entry.content || "";
-				const updated = await this.llmFn(
-					p.reconsolidationSystem,
-					`Original memory: ${memText}\n\nCurrent context tags: ${contextTags.join(", ")}`,
-				);
-				if (updated && updated.length > 10) {
-					const trimmed = updated.trim();
-					entry.detail = trimmed;
-					entry.content = trimmed;
-					entry.summary = trimmed.length <= 150 ? trimmed : `${trimmed.slice(0, 147)}...`;
-					entry.tags = extractTags(trimmed);
-				}
-			} catch {
-				/* graceful degradation */
-			}
-		}
-	}
-
 	private buildProgressiveInjectionText = buildProgressiveInjectionText;
-
-	private isConversationPreference = isConversationPreferenceFn;
-
-	private selectConversationPreferences = selectConversationPreferencesFn;
-
-	private rankConversationPreference = rankConversationPreferenceFn;
-
-	private mergeUniqueEntries(preferred: MemoryEntry[], fallback: MemoryEntry[]): MemoryEntry[] {
-		const merged: MemoryEntry[] = [];
-		const seen = new Set<string>();
-		for (const entry of [...preferred, ...fallback]) {
-			if (seen.has(entry.id)) continue;
-			seen.add(entry.id);
-			merged.push(entry);
-		}
-		return merged;
-	}
 }

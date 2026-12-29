@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Local ambient types for the extension hooks used by NanoMem
+ * [FROM]: The published catui-protocol vocabulary and TypeBox
+ * [TO]: NanoMem extension and policy adapter
+ * [HERE]: packages/mem-core/src/protocol-shim.d.ts
+ */
 declare module "catui-protocol" {
 	import type { Static, TSchema } from "@sinclair/typebox";
 
@@ -35,6 +41,8 @@ declare module "catui-protocol" {
 		| "session_ready"
 		| "session_shutdown"
 		| "before_agent_start"
+		| "context"
+		| "tool_result"
 		| "agent_start"
 		| "agent_end"
 		| "agent_result"

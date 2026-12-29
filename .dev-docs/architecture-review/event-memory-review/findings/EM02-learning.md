@@ -1,0 +1,3 @@
+# EM02 Outcome and correction ownership
+
+Counting selection as success can promote an untested draft. Distinguish exposure, evidenced use and later verification. Limit attribution to specific matched actions, skip uncertain or aborted outcomes, and demote on contrary evidence. Capture only bounded source references, avoid storing raw tool output in new metadata, and flag changed code for revalidation. Honor explicit scoped corrections across both stores. Reuse the package's storage rules, deletion controls and lifecycle. Check restart, conflicting projects, old data, no validation, failure and successful retries.

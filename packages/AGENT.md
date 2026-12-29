@@ -48,6 +48,9 @@ Key files:
 
 `src/extension.ts`: Extension adapter loaded as the NanoMem built-in package.
 
+`src/event-recall.ts`, `src/event-signals.ts`, `src/engine-reinforce.ts`, `src/memory-correction.ts`:
+Task and tool evidence, verified outcomes and scoped replacement. See [memory map](mem-core/AGENT.md).
+
 `src/engine*.ts`, `src/store*.ts`, `src/types*.ts`: Memory engine, storage, and
 type surfaces.
 

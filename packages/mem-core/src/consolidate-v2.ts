@@ -1,11 +1,12 @@
 /**
- * [WHO]: consolidateV2Memories
- * [FROM]: Depends on ./config.js, ./scoring.js, ./store.js, ./types.js, ./types-v2.js
+ * [WHO]: consolidateV2Memories from current episodic evidence and applicable procedures
+ * [FROM]: Depends on local config, scope matching, scoring, store and legacy and V2 memory contracts
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/consolidate-v2.ts - v2 episodic/procedural to semantic consolidation
  */
 
 import type { NanomemConfig } from "./config.js";
+import { sameOwner } from "./memory-correction.js";
 import { extractTags } from "./scoring.js";
 import { deriveNameFromContent, deriveSummaryFromContent } from "./store.js";
 import type { MemoryEntry } from "./types.js";
@@ -17,7 +18,7 @@ function makeId(prefix: string): string {
 
 function toMemoryEntry(
 	type: MemoryEntry["type"],
-	project: string,
+	episode: EpisodeMemory,
 	content: string,
 	importance: number,
 	cfg: NanomemConfig,
@@ -34,14 +35,14 @@ function toMemoryEntry(
 		detail,
 		content: detail,
 		tags: extractTags(`${name} ${summary} ${detail}`),
-		project,
+		project: episode.scope?.project || "unknown",
 		importance,
 		strength: cfg.halfLife[type] ?? 30,
 		created: now,
 		eventTime: now,
 		accessCount: 0,
 		relatedIds: [],
-		scope: cfg.defaultScope,
+		scope: episode.scope ?? cfg.defaultScope,
 		retention: type === "event" || type === "lesson" || type === "decision" ? "key-event" : "ambient",
 		salience: Math.max(4, importance),
 		stability: type === "event" ? "stable" : "situational",
@@ -50,10 +51,9 @@ function toMemoryEntry(
 
 function toSemanticMemory(
 	semanticType: SemanticMemory["semanticType"],
-	project: string,
+	episode: EpisodeMemory,
 	content: string,
 	importance: number,
-	sourceEpisodeIds: string[],
 ): SemanticMemory {
 	const detail = content.trim();
 	const name = deriveNameFromContent(detail);
@@ -73,9 +73,10 @@ function toSemanticMemory(
 		retention: semanticType === "event" || semanticType === "lesson" || semanticType === "decision" ? "key-event" : "ambient",
 		stability: semanticType === "event" ? "stable" : "situational",
 		tags: extractTags(`${name} ${summary} ${detail}`),
-		sourceEpisodeIds,
+		sourceEpisodeIds: [episode.id],
+		triggers: episode.triggers,
 		evidence: [],
-		scope: { project },
+		scope: { ...episode.scope, project: episode.scope?.project || "unknown" },
 		createdAt: now,
 		updatedAt: now,
 		abstractionLevel: "generalization",
@@ -97,17 +98,18 @@ export function consolidateV2Memories(
 	const episodeSemanticMap = new Map<string, string[]>();
 
 	for (const episode of episodes) {
-		if (episode.derivedSemanticIds?.length) continue;
-		const episodeFacets = facets.filter((facet) => facet.episodeId === episode.id);
+		if (episode.archivedAt || episode.derivedSemanticIds?.length) continue;
+		const related = (row: EpisodeFacet | ProceduralMemory) =>
+			!row.archivedAt && sameOwner(row.scope, episode.scope) && row.scope?.project === episode.scope?.project;
+		const episodeFacets = facets.filter((facet) => facet.episodeId === episode.id && related(facet));
 		const producedIds: string[] = [];
-		const project = episode.scope?.project || "unknown";
 
 		if (episode.importance >= 8 || episode.salience >= 8) {
 			const content = [episode.summary, episode.userGoal ? `Goal: ${episode.userGoal}` : "", episode.outcome ? `Outcome: ${episode.outcome}` : ""]
 				.filter(Boolean)
 				.join("\n");
-			const entry = toMemoryEntry("event", project, content, Math.max(8, episode.importance), cfg);
-			const sem = toSemanticMemory("event", project, content, Math.max(8, episode.importance), [episode.id]);
+			const entry = toMemoryEntry("event", episode, content, Math.max(8, episode.importance), cfg);
+			const sem = toSemanticMemory("event", episode, content, Math.max(8, episode.importance));
 			entries.push(entry);
 			semantic.push(sem);
 			producedIds.push(sem.id);
@@ -116,34 +118,35 @@ export function consolidateV2Memories(
 		for (const facet of episodeFacets) {
 			if (facet.facetType === "error") {
 				const content = `Recurring failure mode: ${facet.searchText}${facet.anchorText ? `\nContext: ${facet.anchorText}` : ""}`;
-				const entry = toMemoryEntry("lesson", project, content, Math.max(7, facet.importance), cfg);
-				const sem = toSemanticMemory("lesson", project, content, Math.max(7, facet.importance), [episode.id]);
+				const entry = toMemoryEntry("lesson", episode, content, Math.max(7, facet.importance), cfg);
+				const sem = toSemanticMemory("lesson", episode, content, Math.max(7, facet.importance));
 				entries.push(entry);
 				semantic.push(sem);
 				producedIds.push(sem.id);
 			}
 			if (facet.facetType === "insight") {
 				const content = `Useful insight: ${facet.searchText}${facet.anchorText ? `\nFrom: ${facet.anchorText}` : ""}`;
-				const entry = toMemoryEntry("fact", project, content, Math.max(6, facet.importance), cfg);
-				const sem = toSemanticMemory("fact", project, content, Math.max(6, facet.importance), [episode.id]);
+				const entry = toMemoryEntry("fact", episode, content, Math.max(6, facet.importance), cfg);
+				const sem = toSemanticMemory("fact", episode, content, Math.max(6, facet.importance));
 				entries.push(entry);
 				semantic.push(sem);
 				producedIds.push(sem.id);
 			}
 			if (facet.facetType === "goal" && facet.searchText) {
 				const content = `Goal pattern: ${facet.searchText}`;
-				const sem = toSemanticMemory("decision", project, content, Math.max(5, facet.importance), [episode.id]);
+				const sem = toSemanticMemory("decision", episode, content, Math.max(5, facet.importance));
 				semantic.push(sem);
 				producedIds.push(sem.id);
 			}
 		}
 
-		for (const proc of procedural.filter((item) => item.sourceEpisodeIds?.includes(episode.id))) {
+		for (const proc of procedural.filter((item) => related(item) && !item.supersededById &&
+			item.status === "active" && item.sourceEpisodeIds?.includes(episode.id))) {
 			const content = [proc.name, proc.summary, proc.boundaries ? `Boundaries: ${proc.boundaries}` : "", proc.steps.slice(0, 4).map((step) => step.text).join("\n")]
 				.filter(Boolean)
 				.join("\n");
-			const entry = toMemoryEntry("decision", project, content, Math.max(7, proc.importance), cfg);
-			const sem = toSemanticMemory("decision", project, content, Math.max(7, proc.importance), [episode.id]);
+			const entry = toMemoryEntry("decision", episode, content, Math.max(7, proc.importance), cfg);
+			const sem = toSemanticMemory("decision", episode, content, Math.max(7, proc.importance));
 			entries.push(entry);
 			semantic.push(sem);
 			producedIds.push(sem.id);

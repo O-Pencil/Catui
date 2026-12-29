@@ -67,6 +67,8 @@ export interface PromptSet {
 	humanInsightsSectionRootCauses: string;
 }
 
+const correctionRule = "Only when the latest user explicitly withdraws a lasting rule, emit retract with its specific subject as name and its old value as summary. Emit any replacement as a separate preference or decision with the same name. Ignore temporary exceptions and assistant guesses.";
+
 const EN: PromptSet = {
 	extractionSystem: `You simulate human memory. Think: "What would I naturally remember from this conversation?"
 
@@ -91,6 +93,7 @@ Field rules:
 - name: max 30 chars — what you'd call it when recalling
 - summary: one-liner max 150 chars — the cue that triggers the memory
 - detail: full context but concise — why it matters, not verbatim transcript
+- ${correctionRule}
 - event: use this when something meaningfully changed the relationship, the workflow, or future decisions
 - mark short-lived moods, stress, burnout, urgency, or temporary constraints as situational instead of stable
 - facetData (pattern): {"kind": "pattern", "trigger": "when/condition", "behavior": "what they do"}
@@ -286,6 +289,7 @@ const ZH: PromptSet = {
 - name: 最多 30 字符 — 回忆时你会怎么称呼它
 - summary: 一句话最多 150 字符 — 触发回忆的线索
 - detail: 完整但简洁的上下文 — 为什么重要，而非逐字记录
+- ${correctionRule}
 - facetData (pattern): {"kind": "pattern", "trigger": "触发条件", "behavior": "具体行为"}
 - facetData (struggle): {"kind": "struggle", "problem": "问题描述", "attempts": ["尝试1", "尝试2"], "solution": "最终解决方案"}
 

@@ -10,7 +10,8 @@
 - **Utility-based eviction**: Access frequency vs base impact
 - **A-MEM style linking**: Automatic memory association
 - **Mem0-style updates**: Add, update, delete, retract operations
-- **Spaced repetition**: Ebbinghaus forgetting curve reinforcement
+- **Event-driven recall** uses the task, workspace paths, identifiers and error codes to retrieve relevant experience.
+- **Verified learning** uses matching edits, subsequent checks and clean completion to adjust memory strength.
 - **Privacy protection**: PII filtering and TTL expiration
 - **Bilingual prompts**: Chinese and English support
 - **Insights reports**: Pattern/struggle analysis with recommendations
@@ -20,6 +21,22 @@
 ```bash
 npm install catui-mem
 ```
+
+### Using the Catui extension
+
+The extension builds a fresh local index on each request. When a tool reveals
+a relevant file, symbol or error, the next model request can include a short
+hint on the matching tool result. The session journal keeps the original
+result. Use `/memory explain` to see which records contributed.
+
+The adapter stores bounded event metadata with applicable V2 memories.
+Older records still load. A change in file size or modification time calls
+for revalidation. In writable mode, a successful edit followed by an
+attributable foreground check can reinforce an exposed memory. A failed check
+lowers its rank. A new procedure starts as a draft and needs two more
+verified successes than failures, with a passing latest result, for promotion.
+Direct engine callers can still supply their own context tags. Calling
+`getMemoryInjection` alone no longer counts as a successful use.
 
 ## Quick Start
 

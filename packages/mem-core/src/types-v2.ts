@@ -1,11 +1,12 @@
 /**
- * [WHO]: EpisodeMemory, EpisodeFacet, ProceduralMemory, ProceduralStep, SemanticCluster, StateMemory, MemoryLink, MemoryScopeV2
- * [FROM]: Depends on ./types.js (MemoryScope)
+ * [WHO]: BaseMemoryV2 with optional verification history, EpisodeMemory, EpisodeFacet, ProceduralMemory, ProceduralStep, StateMemory, MemoryLink, MemoryScopeV2
+ * [FROM]: Depends on ./types.js (MemoryScope) and ./event-signals.js (MemoryTriggers)
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/types-v2.ts - foundation layer for NanoMem v2 layered-memory data model (episodic/semantic/procedural/state)
  */
 
 import type { MemoryScope } from "./types.js";
+import type { MemoryTriggers } from "./event-signals.js";
 
 export interface MemoryScopeV2 extends MemoryScope {
 	project?: string;
@@ -100,6 +101,8 @@ export interface EvidenceRef {
 }
 
 export interface BaseMemoryV2 {
+	/** Local references observed during the exchange that produced this memory. */
+	triggers?: MemoryTriggers;
 	id: string;
 	kind: MemoryKind;
 	scope?: MemoryScopeV2;
@@ -107,6 +110,8 @@ export interface BaseMemoryV2 {
 	updatedAt: string;
 	lastAccessedAt?: string;
 	accessCount: number;
+	/** Count verified outcomes separately from historical retrieval counts. Never retain tool output. */
+	verification?: { passed: number; failed: number; lastOutcome: "passed" | "failed"; at: string };
 	importance: number;
 	salience: number;
 	confidence: number;
