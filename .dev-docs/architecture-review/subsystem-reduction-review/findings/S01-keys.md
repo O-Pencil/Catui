@@ -1,0 +1,3 @@
+# S01. Terminal key protocols
+
+The private TUI library decodes overlapping legacy escape sequences and Kitty events in parallel parsing and matching trees. Reuse typed data and common modifier decoding in the existing key module. Preserve the public Key helpers, types, event handling, protocol activation and every intentional difference between matching and parsing. In particular check legacy match-only aliases, raw control bytes, alternate layouts, locks, keypad Enter, paste, malformed sequences and modifyOtherKeys. Compare both modes against P3 and exercise consumers without changing their policies.

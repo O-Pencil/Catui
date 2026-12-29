@@ -1,5 +1,5 @@
 /**
- * [WHO]: Session validation, safe copy, concurrent writer and restricted switch regressions
+ * [WHO]: Session validation, branch projections, safe copy, concurrent writer and restricted switch regressions
  * [FROM]: SessionManager and disposable local journals
  * [TO]: test:sessions and the interactive-memory suite
  * [HERE]: test/session-manager-header.test.ts - session persistence contracts
@@ -16,6 +16,45 @@ import { diskRevision, recoverSessionCopy, SessionWriter } from "../core/session
 function createTempDir(prefix: string): string {
 	return mkdtempSync(join(tmpdir(), prefix));
 }
+
+test("branch projections preserve compaction, labels, journal key order and failed appends", t => {
+	const dir = createTempDir("catui-branch-");
+	const manager = SessionManager.create(dir, dir);
+	t.after(() => {
+		manager.releaseSessionFile();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const start = manager.appendMessage({ role: "user", timestamp: 1, content: "start" });
+	manager.appendModelChange("local", "example");
+	manager.appendThinkingLevelChange("low");
+	manager.appendLabelChange(start, "anchor");
+	const keep = manager.appendCustomMessageEntry("status", "keep", true);
+	manager.appendCompaction("old", start, 10);
+	manager.appendCompaction("recent", keep, 20);
+	manager.appendCustomEntry("private", 0);
+	const end = manager.branchWithSummary(manager.getLeafId(), "fork");
+	const context = manager.buildSessionContext();
+	assert.deepEqual(context.messages.map(m => m.role), ["compactionSummary", "custom", "branchSummary"]);
+	assert.deepEqual(context.model, { provider: "local", modelId: "example" });
+	assert.equal(context.thinkingLevel, "low");
+	assert.deepEqual(Object.keys(manager.getEntry(keep)!), [
+		"type", "customType", "content", "display", "details", "id", "parentId", "timestamp",
+	]);
+	const path = manager.createBranchedSession(end)!;
+	assert.equal(manager.getLabel(start), "anchor");
+	assert.deepEqual(manager.buildSessionContext(), context);
+	assert.deepEqual(loadEntriesFromFile(path), JSON.parse(JSON.stringify([manager.getHeader(), ...manager.getEntries()])));
+	const leaf = manager.getLeafId();
+	const fail = t.mock.method(manager, "_persist", () => { throw new Error("write failed"); });
+	assert.throws(() => manager.appendLabelChange(start, undefined), /write failed/);
+	fail.mock.restore();
+	assert.equal(manager.getLeafId(), leaf);
+	assert.equal(manager.getLabel(start), "anchor");
+	manager.appendCompaction("no anchor", "missing", 30);
+	assert.deepEqual(manager.buildSessionContext().messages.map(m => m.role), ["compactionSummary"]);
+	manager.resetLeaf();
+	assert.deepEqual(manager.buildSessionContext(), { messages: [], model: null, thinkingLevel: "off" });
+});
 
 test("session-manager drops files without a valid session header id", () => {
 	const root = createTempDir("catui-session-header-");

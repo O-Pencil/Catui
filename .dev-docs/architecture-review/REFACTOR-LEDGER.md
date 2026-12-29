@@ -46,7 +46,8 @@ The [code reduction review](code-reduction-review/closure.md) tracks the separat
 P0 measurement and P1 cleanup against 372ea99, including the offline behavior
 checks and production line counts. The [P2 configuration review](config-reduction-review/README.md)
 continues from 11fef705. The [P3 execution review](execution-reduction-review/README.md)
-continues from 7f118d70. The historical P0–P8 sign-off below is unchanged.
+continues from 7f118d70. The [P4 subsystem review](subsystem-reduction-review/README.md)
+continues from 71843783. The historical P0–P8 sign-off below is unchanged.
 
 Runtime reliability follow-up (2026-10-06): synchronous session commit/error
 propagation, ordered lifecycle notification, compositional tool-call inputs, and

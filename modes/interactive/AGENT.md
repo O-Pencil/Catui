@@ -8,10 +8,10 @@ components/startup-wordmark.ts: StartupWordmarkComponent, renderStartupWordmark 
 components/selected-row.ts: renderSelectedRows — full-width mode-selector highlight with a compact cursor
 components/update-progress.ts: UpdateProgressComponent — timer-backed estimated install progress capped at 90%, success/failure completion and disposal
 theme/catui.json: Preview-approved graphite/cream/green palette; default for dark terminals, selectable alongside existing built-in themes
-interactive-mode.ts: TUI orchestration hub, coordinates AgentSession with terminal UI, handles input/output loop, records input-ready and MCP startup checkpoints
+interactive-mode.ts: TUI orchestration hub, wires the editor shell, selectors and command surfaces, presents resource listings and diagnostics, records input-ready and MCP startup checkpoints
 controllers/foreground-session.ts: ForegroundSession transfers terminal ownership to a child CLI, retaining parent state and execution limits. Local editor-only /parallel [session-id] and /quit to return
 controllers/image-pipeline-controller.ts: ImagePipelineController, ImagePipelineContext, Attachment — clipboard paste, attachment navigation, source labels and resized image metadata
-controllers/self-update-controller.ts: SelfUpdateController, SelfUpdateContext — GitHub Releases-based update/reinstall workflow (installs the release tarball) + startup version check; narrow SelfUpdateContext, no InteractiveMode reference; P5 keeps it inside modes/interactive until a second mode consumer appears (pure move)
+controllers/self-update-controller.ts: SelfUpdateController, SelfUpdateContext — GitHub release tarball updates and reinstalls, shared startup and polling eligibility, progress disposal, retry and restart handling
 controllers/release-channel.ts: LatestRelease, parseLatestRelease(), fetchLatestRelease(), RELEASES_PAGE_URL — GitHub Releases API lookup for the interactive updater (version, tarball URL, fallback download URL)
 state/interactive-state.ts: InteractiveState, CompactionQueuedMessage — consolidated render/turn UI state and in-flight MCP progress by tool call; held by InteractiveMode as `this.state`, accessed via `this.state.*` (P5 state merge, UI02)
 controllers/extension-ui/persistent-surface-registry.ts: PersistentSurfaceRegistry, PersistentSurfaceContext — extension keyed persistent surfaces (above/below widgets, custom footer, custom header, footer status); held as `this.surfaces`, wired into ExtensionUIContext setWidget/setFooter/setHeader/setStatus; P5 extension-ui host 1/4 (UI02, pure move)
@@ -51,7 +51,8 @@ components/notification-queue.ts: NotificationQueue, priority notifications with
 components/editor-buddy-layout.ts: EditorBuddyLayout, positions the editor beside the optional terminal pet
 components/buddy/pet-sprites.ts: BuddyPetComponent, sprite data and animation states
 components/raw-text.ts: RawText, preformatted ANSI rows with no padding
-components/persona-selector.ts: PersonaSelectorComponent, persona search and keyboard selection
+components/searchable-selector.ts: SearchableSelector, focused input, fuzzy search, keyboard navigation and ten-row viewport shared by the model, provider and persona pickers
+components/persona-selector.ts: PersonaSelectorComponent, active-first ordering, description search and selection clamping
 components/plan-progress-panel.ts: PlanProgressPanelComponent, plan phase progress
 components/sub-agent-panel.ts: SubAgentPanelComponent, grouped sub-agent progress
 components/task-status-panel.ts: TaskStatusPanelComponent, active and completed tasks
@@ -86,10 +87,10 @@ components/compaction-summary-message.ts: CompactionSummaryMessageComponent, con
 components/branch-summary-message.ts: BranchSummaryMessageComponent, session branch summary
 components/extension-input.ts: Extension input component, timeout countdown support
 components/custom-editor.ts: Full-width framed editor aligned with message backgrounds; app keybindings and actionHandlers map
-components/model-selector.ts: Model picker UI, fuzzy filter with Ctrl+N append; emits selected model only, provider configuration and default-model persistence stay with caller
+components/model-selector.ts: Model picker UI, scoped and provider filtering, discovery, Ctrl+N and Ctrl+K actions, emits selected model only
 components/session-selector.ts: Session picker UI, external editor for descriptions
 components/scoped-models-selector.ts: Scoped models selector, project-specific model config
-components/provider-selector.ts: Provider picker UI, custom protocol provider support
+components/provider-selector.ts: Provider picker UI, custom protocol labels, current selection and first-result reset on search
 components/settings-selector.ts: Ordered settings rows and change callbacks, optional image and evolution toggles, pet selection, thinking level and theme preview
 components/approval-selector.ts: ApprovalSelectorComponent, ApprovalDecision, ApprovalChoice, CliApprovalClient — pre-execution approval gate with 60s deny, listener cleanup and stdin exclusion during terminal handoff
 

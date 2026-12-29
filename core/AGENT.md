@@ -146,7 +146,7 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 `settings-manager.ts`: Global and project settings, scoped field tracking and queued snapshots, merge and reload, agent loop defaults, agent-only model routes and explicit file rules
 
-`resource-loader.ts`: Discovers and loads extensions, skills, prompts, themes or restricted text instructions without package resolution. Tracks loaded and shadowed instruction sources
+`resource-loader.ts`: Loads extensions, skills, prompts and themes, records provenance and conflict diagnostics, and handles restricted text instructions without package resolution. Tracks loaded and shadowed instruction sources
 
 `auth-storage.ts`: Secure API key storage, retrieval and non-interactive credential fingerprints for local task recovery
 
@@ -193,7 +193,9 @@ The `core/` module contains the central business logic for Catui. It orchestrate
 
 `slash-commands.ts`: Built-in slash command implementations. NanoMem registers its policy-specific memory command dynamically.
 
-`package-manager.ts`: Package installation, update, removal and resource discovery for npm/git/local packages, with shared directory filtering and resource-specific recursion
+`package-manager.ts`: npm, Git and local source identity, scope precedence, installation, updates, removal and resolution
+
+`package-resources.ts`: PackageResources and resolvePackagePath, manifest filters, scoped directory discovery and first-wins resource metadata
 
 `soul-options-contract.ts`: Shared Soul enablement option contract used by runtime SDK and Soul integration without importing runtime implementation
 

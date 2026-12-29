@@ -1,5 +1,5 @@
 /**
- * [WHO]: Verifies queue cancellation, event ordering, recovery and trace cleanup
+ * [WHO]: Verifies queue routing and cancellation, event ordering, recovery and trace cleanup
  * [FROM]: Runtime owners and node:test/fs; no live model calls
  * [TO]: Runtime refactoring acceptance suite
  * [HERE]: test/session-runtime-owners.test.ts
@@ -150,6 +150,25 @@ async function sdkEventFixture(t: TestContext, factory?: (api: ExtensionAPI) => 
   return { session, manager };
 }
 
+test("direct queue calls mirror text, preserve images and reject extension commands before enqueue", async t => {
+  const { session } = await sdkEventFixture(t, api => {
+    api.registerCommand("local-action", { handler: async () => {} });
+  });
+  const image = { type: "image" as const, data: "AA==", mimeType: "image/png" };
+  for (const mode of ["steer", "followUp"] as const) {
+    const spy = t.mock.method(session.agent, mode);
+    await assert.rejects(session[mode]("/local-action argument"), /cannot be queued/);
+    const queued = session[mode](mode, [image]);
+    assert.equal(spy.mock.callCount(), 1);
+    assert.deepEqual(spy.mock.calls[0].arguments[0], {
+      role: "user", content: [{ type: "text", text: mode }, image], timestamp: spy.mock.calls[0].arguments[0].timestamp,
+    });
+    await queued;
+  }
+  assert.deepEqual(session.clearQueue(), { steering: ["steer"], followUp: ["followUp"] });
+  assert.equal(session.agent.hasQueuedMessages(), false);
+});
+
 test("SDK prompt rejects a journal failure, aborts before model work and does not continue autonomously", async t => {
   let stableEnds = 0;
   const { session, manager } = await sdkEventFixture(t, api => api.on("agent_end", () => { stableEnds++; }));
@@ -209,7 +228,11 @@ test("SDK permission pipeline executes the composed tool input and preserves a l
     api.registerTool({ name: "probe", label: "Probe", description: "Offline probe", parameters: Type.Object({ limit: Type.Optional(Type.Integer()) }),
       execute: async (_id, input) => { executed = input; return { content: [{ type: "text", text: "ok" }], details: {} }; } });
     api.on("tool_call", event => ({ input: { ...event.input, limit: 120 } }));
-    api.on("tool_call", event => { assert.equal(event.input.limit, 120); return { block: false }; });
+    api.on("tool_call", event => {
+      assert.ok("limit" in event.input);
+      assert.equal(event.input.limit, 120);
+      return { block: false };
+    });
   });
   let calls = 0;
   session.agent.streamFn = () => assistantStream(++calls === 1
