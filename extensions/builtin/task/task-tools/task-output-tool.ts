@@ -1,6 +1,6 @@
 /**
  * [WHO]: TaskOutput retrieves CRUD details and scoped live or finished job output
- * [FROM]: Extension supervision capability, task store and abortable timers
+ * [FROM]: TypeBox, extension supervision, task store, task-lookup and abortable timers
  * [TO]: Consumed by task extension via registerTool()
  * [HERE]: extensions/builtin/task/task-tools/task-output-tool.ts
  *
@@ -14,6 +14,7 @@ import type { Static } from "@sinclair/typebox";
 import type { AgentToolResult } from "@catui/agent-core";
 import type { ExtensionAPI, ExtensionContext } from "../../../../core/extensions-host/types.js";
 import { getTask, getTaskListId } from "../task-store.js";
+import { lookupRuntimeTask, taskSummaryLines } from "./task-lookup.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const taskOutputSchema = Type.Object({
@@ -68,24 +69,10 @@ export function createTaskOutputTool(resolveTaskListId: (ctx: ExtensionContext) 
 			// 1. Try CRUD task store first
 			const task = await getTask(ctx.agentDir, taskListId, params.task_id);
 			if (task) {
-				const isComplete = task.status === "completed";
 				return {
-					content: [
-						{
-							type: "text",
-							text: [
-								`Task #${task.id}: ${task.subject}`,
-								`Status: ${task.status}`,
-								`Description: ${task.description}`,
-								task.owner ? `Owner: ${task.owner}` : null,
-								task.activeForm ? `Active form: ${task.activeForm}` : null,
-							]
-								.filter(Boolean)
-								.join("\n"),
-						},
-					],
+					content: [{ type: "text", text: taskSummaryLines(task).join("\n") }],
 					details: {
-						retrieval_status: isComplete ? "success" : task.status === "in_progress" ? "not_ready" : "success",
+						retrieval_status: task.status === "in_progress" ? "not_ready" : "success",
 						task: {
 							task_id: task.id,
 							task_type: "task",
@@ -98,8 +85,7 @@ export function createTaskOutputTool(resolveTaskListId: (ctx: ExtensionContext) 
 			}
 
 			// Refresh each snapshot and fail closed if the session changed during the wait.
-			const lookup = () => supervision?.runtimeTask(ctx, "shell/" + params.task_id) ??
-				supervision?.runtimeTask(ctx, "agent/" + params.task_id);
+			const lookup = () => lookupRuntimeTask(supervision, ctx, params.task_id);
 			let bgTask = lookup();
 			const busy = () => !!bgTask && ["starting", "running", "stopping"].includes(bgTask.status);
 			const deadline = Date.now() + timeout;

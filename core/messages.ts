@@ -1,7 +1,7 @@
 /**
  * [WHO]: AgentMessage extensions, convertToLlm(), message transformers
  * [FROM]: Depends on agent-core, ai
- * [TO]: Consumed by index.ts, core/runtime/sdk.ts, core/session/session-manager.ts, modes/interactive/interactive-mode.ts, modes/interactive/components/branch-summary-message.ts, modes/interactive/components/compaction-summary-message.ts, modes/interactive/components/custom-message.ts
+ * [TO]: Consumed by index.ts, core/runtime/sdk.ts, session history and persistence, interactive mode, summary and custom message components
  * [HERE]: core/messages.ts - custom message types and LLM transformers
  */
 import type { AgentMessage } from "@catui/agent-core";

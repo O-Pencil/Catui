@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Team parser, legacy aliases, completion and dashboard regression tests
+ * [FROM]: Team command parsers, presenters, orchestration helpers and presets
+ * [TO]: Offline team and harness acceptance
+ * [HERE]: test/team-parser.test.ts
+ */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildTeamHelp, getTeamArgumentCompletions, parseTeamCommand } from "../extensions/builtin/team/team-parser.js";
@@ -14,6 +20,17 @@ test("team-parser: parses root list and help commands", () => {
 		command: "auto",
 		taskDescription: "implement login with tests",
 	});
+});
+
+test("team root aliases preserve legacy prefix matches and literal-space requirements", () => {
+	for (const alias of ["status", "progress", "psyche"]) {
+		assert.deepEqual(parseTeamCommand("team", alias + "Ada"), parseTeamCommand("team:" + alias, "Ada"));
+	}
+	for (const taskDescription of ["stop", "spawn\treader", "dashboard later", "sendoff"]) {
+		assert.deepEqual(parseTeamCommand("team", taskDescription), { command: "auto", taskDescription });
+	}
+	assert.equal(parseTeamCommand("team", "taskunknown"), null);
+	assert.deepEqual(parseTeamCommand("team", "send   Ada   hello"), parseTeamCommand("team:send", "Ada hello"));
 });
 
 test("team-parser: parses approve commands with and without request ids", () => {

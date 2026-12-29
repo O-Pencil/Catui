@@ -1,5 +1,5 @@
 /**
- * [WHO]: Tests authenticated dialog recovery, input receipts and traditional RPC compatibility
+ * [WHO]: Tests authenticated dialog recovery, UI envelopes, input receipts and traditional RPC compatibility
  * [FROM]: Node test, WebSocket loopback, RPC handler and extension UI context
  * [TO]: Root continuity test suite
  * [HERE]: test/continuity-remote.test.ts
@@ -136,6 +136,38 @@ test("reject malformed, expired, aborted and previous-session responses", async 
 	assert.deepEqual(f.calls, []);
 	handler.close();
 	assert.deepEqual(f.calls, ["unsubscribe"]);
+});
+
+test("RPC preserves UI envelopes, missing data, explicit nulls and unknown command errors", async () => {
+	const f = fixture();
+	const events: RpcServerMessage[] = [];
+	const session = { ...f.session, cycleThinkingLevel: () => undefined, abortRetry: () => {} };
+	const handler = new RpcCommandHandler({ session: session as never, send: e => events.push(e) });
+	await handler.bind();
+	f.ui.notify("ready");
+	f.ui.setStatus("progress", undefined);
+	f.ui.setWidget("tasks", ["done"]);
+	f.ui.setTitle("Catui");
+	f.ui.pasteToEditor("hello");
+	assert.deepEqual(events.map(event => {
+		assert.equal(event.type, "extension_ui_request");
+		const { type, id, ...body } = event;
+		assert.ok(id);
+		return body;
+	}), [
+		{ method: "notify", message: "ready", notifyType: undefined },
+		{ method: "setStatus", statusKey: "progress", statusText: undefined },
+		{ method: "setWidget", widgetKey: "tasks", widgetLines: ["done"], widgetPlacement: undefined },
+		{ method: "setTitle", title: "Catui" },
+		{ method: "set_editor_text", text: "hello" },
+	]);
+	const ok = { type: "response", success: true, id: "a" };
+	assert.deepEqual(await handler.handleCommand({ id: "a", type: "abort_retry" }), { ...ok, command: "abort_retry" });
+	assert.deepEqual(await handler.handleCommand({ id: "a", type: "cycle_thinking_level" }),
+		{ ...ok, command: "cycle_thinking_level", data: null });
+	assert.deepEqual(await handler.handleCommand({ id: "a", type: "unknown" } as never),
+		{ id: undefined, type: "response", command: "unknown", success: false, error: "Unknown command: unknown" });
+	handler.close();
 });
 
 test("stdio RPC stays free of reconnect fields and broadcasts", async () => {

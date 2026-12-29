@@ -1,22 +1,13 @@
 /**
- * [WHO]: Provides PersonaSelectorComponent — persona picker UI with search and keyboard navigation
- * [FROM]: Depends on @catui/tui, theme, DynamicBorder, keybinding hints
- * [TO]: Consumed by modes/interactive/interactive-mode.ts; emits selected persona id
- * [HERE]: modes/interactive/components/persona-selector.ts — presentation component for persona selection
+ * [WHO]: PersonaSelectorComponent, a persona picker with description search and active persona first
+ * [FROM]: SearchableSelector, theme and @catui/tui
+ * [TO]: PersonaCommandHandlersController, emits selected persona id
+ * [HERE]: modes/interactive/components/persona-selector.ts, persona selection for interactive mode
  */
 
-import {
-	Container,
-	type Focusable,
-	fuzzyFilter,
-	getEditorKeybindings,
-	Input,
-	Spacer,
-	Text,
-	type TUI,
-} from "@catui/tui";
+import { Text, type TUI } from "@catui/tui";
 import { theme } from "../theme/theme.js";
-import { DynamicBorder } from "./dynamic-border.js";
+import { SearchableSelector } from "./searchable-selector.js";
 
 interface PersonaItem {
 	id: string;
@@ -24,158 +15,38 @@ interface PersonaItem {
 	isActive: boolean;
 }
 
-export class PersonaSelectorComponent extends Container implements Focusable {
-	private searchInput: Input;
-	private _focused = false;
-	private listContainer: Container;
-	private allPersonas: PersonaItem[] = [];
-	private filteredPersonas: PersonaItem[] = [];
-	private selectedIndex = 0;
-	private onSelectCallback: (personaId: string) => void;
-	private onCancelCallback: () => void;
-	private tui: TUI;
-
-	get focused(): boolean {
-		return this._focused;
-	}
-
-	set focused(value: boolean) {
-		this._focused = value;
-		this.searchInput.focused = value;
-	}
-
+export class PersonaSelectorComponent extends SearchableSelector<PersonaItem> {
 	constructor(
-		tui: TUI,
+		_tui: TUI,
 		personaIds: string[],
 		activePersonaId: string | undefined,
 		getDescription: (id: string) => string,
-		onSelect: (personaId: string) => void,
+		private readonly onSelectCallback: (personaId: string) => void,
 		onCancel: () => void,
 	) {
-		super();
-
-		this.tui = tui;
-		this.onSelectCallback = onSelect;
-		this.onCancelCallback = onCancel;
-
-		this.allPersonas = personaIds.map((id) => ({
+		super((p) => `${p.id} ${p.description}`, onCancel, "  No personas found");
+		this.items = personaIds.map((id) => ({
 			id,
 			description: getDescription(id),
 			isActive: id === activePersonaId,
 		}));
-		// Sort: active first, then alphabetical
-		this.allPersonas.sort((a, b) => {
-			if (a.isActive && !b.isActive) return -1;
-			if (!a.isActive && b.isActive) return 1;
+		this.items.sort((a, b) => {
+			if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
 			return a.id.localeCompare(b.id);
 		});
-		this.filteredPersonas = this.allPersonas;
-
-		this.addChild(new DynamicBorder());
-		this.addChild(new Spacer(1));
-		this.addChild(
-			new Text(theme.fg("muted", "Select a persona to switch to:"), 0, 0),
-		);
-		this.addChild(new Spacer(1));
-
-		this.searchInput = new Input();
-		this.searchInput.onSubmit = () => {
-			const selected = this.filteredPersonas[this.selectedIndex];
-			if (selected) this.onSelectCallback(selected.id);
-		};
-		this.addChild(this.searchInput);
-		this.addChild(new Spacer(1));
-
-		this.listContainer = new Container();
-		this.addChild(this.listContainer);
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder());
-
+		this.filteredItems = this.items;
+		this.mountSearch([new Text(theme.fg("muted", "Select a persona to switch to:"), 0, 0)]);
 		this.updateList();
 	}
 
-	private filterPersonas(query: string): void {
-		this.filteredPersonas = query
-			? fuzzyFilter(this.allPersonas, query, (p) => `${p.id} ${p.description}`)
-			: this.allPersonas;
-		this.selectedIndex = Math.min(
-			this.selectedIndex,
-			Math.max(0, this.filteredPersonas.length - 1),
-		);
-		this.updateList();
+	protected select(item: PersonaItem): void {
+		this.onSelectCallback(item.id);
 	}
 
-	private updateList(): void {
-		this.listContainer.clear();
-
-		const maxVisible = 10;
-		const startIndex = Math.max(
-			0,
-			Math.min(
-				this.selectedIndex - Math.floor(maxVisible / 2),
-				this.filteredPersonas.length - maxVisible,
-			),
-		);
-		const endIndex = Math.min(startIndex + maxVisible, this.filteredPersonas.length);
-
-		for (let index = startIndex; index < endIndex; index++) {
-			const item = this.filteredPersonas[index];
-			if (!item) continue;
-
-			const isSelected = index === this.selectedIndex;
-			const prefix = isSelected ? theme.fg("accent", "->") : "  ";
-			const name = isSelected ? theme.fg("accent", item.id) : item.id;
-			const active = item.isActive ? theme.fg("success", " [active]") : "";
-			const desc = item.description
-				? theme.fg("muted", ` — ${item.description}`)
-				: "";
-
-			this.listContainer.addChild(
-				new Text(`${prefix} ${name}${active}${desc}`, 0, 0),
-			);
-		}
-
-		if (startIndex > 0 || endIndex < this.filteredPersonas.length) {
-			this.listContainer.addChild(
-				new Text(
-					theme.fg("muted", `  (${this.selectedIndex + 1}/${this.filteredPersonas.length})`),
-					0,
-					0,
-				),
-			);
-		}
-
-		if (this.filteredPersonas.length === 0) {
-			this.listContainer.addChild(
-				new Text(theme.fg("muted", "  No personas found"), 0, 0),
-			);
-		}
-	}
-
-	handleInput(keyData: string): void {
-		const kb = getEditorKeybindings();
-		if (kb.matches(keyData, "selectUp")) {
-			if (this.filteredPersonas.length === 0) return;
-			this.selectedIndex =
-				this.selectedIndex === 0
-					? this.filteredPersonas.length - 1
-					: this.selectedIndex - 1;
-			this.updateList();
-		} else if (kb.matches(keyData, "selectDown")) {
-			if (this.filteredPersonas.length === 0) return;
-			this.selectedIndex =
-				this.selectedIndex === this.filteredPersonas.length - 1
-					? 0
-					: this.selectedIndex + 1;
-			this.updateList();
-		} else if (kb.matches(keyData, "selectConfirm")) {
-			const selected = this.filteredPersonas[this.selectedIndex];
-			if (selected) this.onSelectCallback(selected.id);
-		} else if (kb.matches(keyData, "selectCancel")) {
-			this.onCancelCallback();
-		} else {
-			this.searchInput.handleInput(keyData);
-			this.filterPersonas(this.searchInput.getValue());
-		}
+	protected formatRow(item: PersonaItem, selected: boolean): string {
+		const label = this.label(item.id, selected, " ");
+		const active = item.isActive ? theme.fg("success", " [active]") : "";
+		const desc = item.description ? theme.fg("muted", ` — ${item.description}`) : "";
+		return label + active + desc;
 	}
 }

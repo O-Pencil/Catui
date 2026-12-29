@@ -3,7 +3,7 @@
  * Starts complete streamed tool calls before the assistant response finishes,
  * while preserving ordered tool_result emission for the next model turn.
  * [WHO]: StructuredAdaptiveStreamingToolExecutor
- * [FROM]: @catui/ai
+ * [FROM]: AI streams, compatibility scheduling, shared tool lifecycle and denial extraction
  * [TO]: Consumed by core/lib/agent-core/src/index.ts
  * [HERE]: core/lib/agent-core/src/structured-adaptive-streaming-tool-executor.ts - owned by core/lib/agent-core/AGENT.md
  */
@@ -11,13 +11,12 @@
 
 import type { ToolResultMessage } from "@catui/ai/types";
 import { EventStream } from "@catui/ai/events";
-import type { AgentToolResult } from "./types.js";
+import { extractPermissionDenials, skipToolCall } from "./agent-loop-tool-execution.js";
 import type {
 	AgentEvent,
 	AgentLoopConfig,
 	AgentMessage,
 	AgentTool,
-	AgentToolPermissionDenial,
 } from "./types.js";
 import {
 	buildToolMap,
@@ -240,55 +239,13 @@ export class StructuredAdaptiveStreamingToolExecutor {
 
 	private completeWithSyntheticError(record: StreamingToolRecord, reason: string): void {
 		const startedAt = Date.now();
-		const result: AgentToolResult<Record<string, unknown>> = {
-			content: [{ type: "text", text: `Tool discarded because ${reason}.` }],
-			details: {
-				errorType: "streaming_tool_discarded",
-				reason,
-				toolName: record.tool?.name ?? record.toolCall.name,
-				toolCallId: record.toolCall.id,
-			},
-		};
-		this.stream.push({
-			type: "tool_execution_start",
+		record.toolResult = skipToolCall(record.toolCall, this.stream, `Tool discarded because ${reason}.`, {
+			errorType: "streaming_tool_discarded",
+			reason,
+			toolName: record.tool?.name ?? record.toolCall.name,
 			toolCallId: record.toolCall.id,
-			toolName: record.toolCall.name,
-			args: record.toolCall.arguments,
-		});
-		this.stream.push({
-			type: "tool_execution_end",
-			toolCallId: record.toolCall.id,
-			toolName: record.toolCall.name,
-			result,
-			isError: true,
-			durationMs: Date.now() - startedAt,
-		});
-		record.toolResult = {
-			role: "toolResult",
-			toolCallId: record.toolCall.id,
-			toolName: record.toolCall.name,
-			content: result.content,
-			details: result.details,
-			isError: true,
-			timestamp: Date.now(),
-		};
+		}, startedAt);
 		record.contextMessages = [];
 		record.status = "completed";
 	}
-}
-
-function extractPermissionDenials(toolResults: ToolResultMessage[]): AgentToolPermissionDenial[] {
-	const denials: AgentToolPermissionDenial[] = [];
-	for (const result of toolResults) {
-		const details = result.details;
-		if (!details || typeof details !== "object") continue;
-		if ((details as { errorType?: unknown }).errorType !== "permission_denied") continue;
-		const reason = (details as { reason?: unknown }).reason;
-		denials.push({
-			toolCallId: result.toolCallId,
-			toolName: result.toolName,
-			reason: typeof reason === "string" && reason.length > 0 ? reason : undefined,
-		});
-	}
-	return denials;
 }

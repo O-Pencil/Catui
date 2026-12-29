@@ -1,8 +1,8 @@
 /**
- * [WHO]: runAcpMode(), AcpMode class, ACP status formatting helpers
- * [FROM]: Depends on @agentclientprotocol/sdk, agent-core, ai
- * [TO]: Consumed by modes/index.ts
- * [HERE]: modes/acp/acp-mode.ts - ACP protocol integration
+ * [WHO]: Provides runAcpMode(), the internal CatuiAgent adapter and __testUtils
+ * [FROM]: Depends on the ACP SDK, AgentSession, SessionManager, slash commands, loop formatting and theme
+ * [TO]: Consumed by main.ts, modes/index.ts and ACP tests
+ * [HERE]: modes/acp/acp-mode.ts - ACP requests, permission policy and ordered session updates
  */
 import * as acp from "@agentclientprotocol/sdk";
 import type { AgentMessage, AgentRunResult, AgentTool } from "@catui/agent-core";
@@ -12,14 +12,12 @@ import type {
 	AuthenticateResponse,
 	AvailableCommand,
 	CancelNotification,
-	ContentBlock,
 	InitializeRequest,
 	InitializeResponse,
 	ListSessionsRequest,
 	ListSessionsResponse,
 	LoadSessionRequest,
 	LoadSessionResponse,
-	ModelInfo,
 	NewSessionRequest,
 	NewSessionResponse,
 	PermissionOption,
@@ -34,10 +32,8 @@ import type {
 	SetSessionModelRequest,
 	SetSessionModelResponse,
 	ToolKind,
-	ToolCallContent,
 } from "@agentclientprotocol/sdk";
-import type { AgentSession, ExtensionBindings } from "../../core/runtime/agent-session.js";
-import type { AgentSessionEvent } from "../../core/runtime/agent-session.js";
+import type { AgentSession, AgentSessionEvent, ExtensionBindings } from "../../core/runtime/agent-session.js";
 import type { ExtensionUIContext } from "../../core/extensions-host/types.js";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.js";
 import { SessionManager } from "../../core/session/session-manager.js";
@@ -85,61 +81,44 @@ const ACP_MODES: SessionMode[] = [
 	},
 ];
 
+const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "time"]);
 const MUTATING_TOOL_NAMES = new Set(["edit", "write", "bash"]);
 const BUILTIN_SLASH_COMMAND_NAME_SET = new Set(
 	BUILTIN_SLASH_COMMANDS.map((command) => command.name.toLowerCase()),
 );
-const ACP_SUPPORTED_BUILTIN_COMMANDS = new Set([
-	"compact",
-	"agent-loop",
-	"model",
-	"name",
-	"new",
-	"reload",
-	"resume",
-	"session",
-	"thinking",
-	"usage",
-]);
-const ACP_COMMAND_INPUT_HINTS = new Map<string, string>([
+// Presence determines support. Commands without arguments have no input hint.
+const ACP_BUILTINS = new Map<string, string | undefined>([
 	["compact", "Optional compaction instructions"],
 	["agent-loop", "standard or weak-model-compatible"],
 	["model", "provider/model or model id"],
 	["name", "New session name"],
+	["new", undefined],
+	["reload", undefined],
 	["resume", "Session id or title"],
+	["session", undefined],
 	["thinking", "Thinking level"],
+	["usage", undefined],
 ]);
 
-/**
- * Map Catui tool names to ACP tool kinds.
- */
-function mapToolKind(toolName: string): ToolKind {
-	switch (toolName) {
-		case "read":
-			return "read";
-		case "edit":
-			return "edit";
-		case "write":
-			return "edit";
-		case "bash":
-			return "execute";
-		case "grep":
-			return "search";
-		case "find":
-			return "search";
-		case "ls":
-			return "read";
-		default:
-			return "other";
-	}
-}
+const TOOL_KINDS = new Map<string, ToolKind>([
+	["read", "read"],
+	["edit", "edit"],
+	["write", "edit"],
+	["bash", "execute"],
+	["grep", "search"],
+	["find", "search"],
+	["ls", "read"],
+]);
 
-function createMessageId(): string {
-	return randomUUID();
-}
-
-function textToContent(text: string): ContentBlock {
-	return { type: "text", text };
+function pendingToolCall(toolCallId: string, toolName: string, rawInput: unknown, title = `${toolName}`): acp.ToolCall {
+	return {
+		toolCallId,
+		title,
+		kind: TOOL_KINDS.get(toolName) ?? "other",
+		status: "pending",
+		locations: [],
+		rawInput,
+	};
 }
 
 function asText(value: unknown): string {
@@ -152,13 +131,8 @@ function asText(value: unknown): string {
 }
 
 function toolPayloadToText(value: unknown): string {
-	if (
-		value &&
-		typeof value === "object" &&
-		"content" in value &&
-		Array.isArray((value as { content?: unknown }).content)
-	) {
-		const text = (value as { content: Array<{ type?: string; text?: string }> }).content
+	if (value && typeof value === "object" && "content" in value && Array.isArray(value.content)) {
+		const text = value.content
 			.filter((block) => block?.type === "text" && typeof block.text === "string")
 			.map((block) => block.text)
 			.join("\n");
@@ -182,16 +156,16 @@ function isAdvertisableAcpCommand(name: string): boolean {
 	const normalized = normalizeAcpCommandName(name).toLowerCase();
 	if (!normalized) return false;
 	if (!BUILTIN_SLASH_COMMAND_NAME_SET.has(normalized)) return true;
-	return ACP_SUPPORTED_BUILTIN_COMMANDS.has(normalized);
+	return ACP_BUILTINS.has(normalized);
 }
 
 function createAvailableCommandInput(
 	name: string,
 ): AvailableCommand["input"] | undefined {
 	const normalized = normalizeAcpCommandName(name).toLowerCase();
-	const hint = ACP_COMMAND_INPUT_HINTS.get(normalized);
+	const hint = ACP_BUILTINS.get(normalized);
 	if (hint) return { hint };
-	if (ACP_SUPPORTED_BUILTIN_COMMANDS.has(normalized)) return undefined;
+	if (ACP_BUILTINS.has(normalized)) return undefined;
 	return { hint: "Enter command arguments" };
 }
 
@@ -199,25 +173,19 @@ function buildAcpAvailableCommands(
 	commands: ReadonlyArray<AcpSlashCommandDescriptor>,
 ): AvailableCommand[] {
 	const seen = new Set<string>();
-
-	return commands
-		.filter((command) => {
-			const key = normalizeAcpCommandName(command.name).toLowerCase();
-			if (!isAdvertisableAcpCommand(key)) return false;
-			if (!key) return false;
-			if (seen.has(key)) return false;
-			seen.add(key);
-			return true;
-		})
-		.map((command) => ({
-			name: normalizeAcpCommandName(command.name),
+	const available: AvailableCommand[] = [];
+	for (const command of commands) {
+		const name = normalizeAcpCommandName(command.name);
+		const key = name.toLowerCase();
+		if (!isAdvertisableAcpCommand(key) || seen.has(key)) continue;
+		seen.add(key);
+		available.push({
+			name,
 			description: command.description ?? `Run /${command.name}`,
 			input: createAvailableCommandInput(command.name),
-		}));
-}
-
-function createSlashCommandsUpdate(session: AgentSession): AvailableCommand[] {
-	return buildAcpAvailableCommands(session.getSlashCommands());
+		});
+	}
+	return available;
 }
 
 function deferAcpNotification(task: () => Promise<void> | void): void {
@@ -293,19 +261,7 @@ function isVisibleCustomMessage(message: AgentMessage): boolean {
 }
 
 function isMutatingTool(tool: AgentTool<any>): boolean {
-	if (MUTATING_TOOL_NAMES.has(tool.name)) return true;
-	if (/^mcp_.*(?:use_figma|generate_figma_design)$/i.test(tool.name)) return true;
-	return false;
-}
-
-function unsupportedAcpUi(feature: string): never {
-	throw new Error(
-		`${feature} is not available in ACP mode yet. In Zed or other ACP clients, use argument-driven commands when available, or run this command in the terminal Catui UI.`,
-	);
-}
-
-function formatMoney(value: number): string {
-	return value.toFixed(4);
+	return MUTATING_TOOL_NAMES.has(tool.name) || /^mcp_.*(?:use_figma|generate_figma_design)$/i.test(tool.name);
 }
 
 /**
@@ -344,7 +300,9 @@ function createAcpExtensionUIContext(): ExtensionUIContext {
 		getEditorText: () => "",
 
 		async custom(): Promise<never> {
-			return unsupportedAcpUi("Custom interactive UI");
+			throw new Error(
+				"Custom interactive UI is not available in ACP mode yet. In Zed or other ACP clients, use argument-driven commands when available, or run this command in the terminal Catui UI.",
+			);
 		},
 
 		onTerminalInput(): () => void {
@@ -382,42 +340,27 @@ function createAcpExtensionUIContext(): ExtensionUIContext {
  * communicating with ACP Clients via stdin/stdout.
  */
 class CatuiAgent implements acp.Agent {
-	private connection: acp.AgentSideConnection;
-	private session: AgentSession;
-	private sessions = new Map<string, AcpSessionState>();
-	private currentSessionId?: string;
-	private readonly createSessionForCwd?: (cwd: string) => Promise<AgentSession>;
+	private readonly sessions = new Map<string, AcpSessionState>();
 	private readonly extensionBindings: ExtensionBindings;
-	private ready: Promise<void>;
+	private readonly ready: Promise<void>;
+	private readonly createSessionForCwd: AcpModeOptions["createSessionForCwd"];
 
 	constructor(
-		connection: acp.AgentSideConnection,
-		session: AgentSession,
+		private readonly connection: acp.AgentSideConnection,
+		private session: AgentSession,
 		options: AcpModeOptions = {},
 	) {
-		this.connection = connection;
-		this.session = session;
 		this.createSessionForCwd = options.createSessionForCwd;
 		this.extensionBindings = {
 			uiContext: createAcpExtensionUIContext(),
 			commandContextActions: {
 				waitForIdle: () => this.session.agent.waitForIdle(),
-				newSession: async (options) => {
-					const success = await this.session.newSession(options);
-					return { cancelled: !success };
-				},
-				fork: async (entryId) => {
-					const result = await this.session.fork(entryId);
-					return { cancelled: result.cancelled };
-				},
-				navigateTree: async (targetId, options) => {
-					const result = await this.session.navigateTree(targetId, options);
-					return { cancelled: result.cancelled };
-				},
-				switchSession: async (sessionPath) => {
-					const success = await this.session.switchSession(sessionPath);
-					return { cancelled: !success };
-				},
+				newSession: async (options) => ({ cancelled: !(await this.session.newSession(options)) }),
+				fork: async (entryId) => ({ cancelled: (await this.session.fork(entryId)).cancelled }),
+				navigateTree: async (targetId, options) => ({
+					cancelled: (await this.session.navigateTree(targetId, options)).cancelled,
+				}),
+				switchSession: async (sessionPath) => ({ cancelled: !(await this.session.switchSession(sessionPath)) }),
 				reload: async () => {
 					await this.session.reload();
 				},
@@ -458,18 +401,15 @@ class CatuiAgent implements acp.Agent {
 		await this.session.newSession();
 
 		const sessionId = this.session.sessionManager.getSessionId();
-		const state = this.createStateFromCurrentSession(sessionId, params.cwd);
-		this.sessions.set(sessionId, state);
-		this.currentSessionId = sessionId;
-
+		const state = this.registerSession({
+			sessionId,
+			sessionFile: this.session.sessionManager.getSessionFile(),
+			cwd: params.cwd,
+			title: this.getCurrentSessionTitle(),
+		});
 		await this.applySessionMode(state);
 		this.scheduleSessionBootstrap(sessionId);
-
-		return {
-			sessionId,
-			models: this.buildModelState(),
-			modes: this.buildModeState(state.modeId),
-		};
+		return { sessionId, ...this.sessionView(state.modeId) };
 	}
 
 	async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
@@ -485,28 +425,19 @@ class CatuiAgent implements acp.Agent {
 			throw new Error(`Failed to load session ${params.sessionId}`);
 		}
 
-		const existing = this.sessions.get(params.sessionId);
-		const state: AcpSessionState = {
-			sessionId: params.sessionId,
-			sessionFile: info.path,
-			cwd: info.cwd || params.cwd,
-			title: info.name || info.firstMessage || existing?.title,
-			modeId: existing?.modeId ?? "ask",
-			abortController: null,
-			allowAllMutations: existing?.allowAllMutations ?? false,
-			rejectAllMutations: existing?.rejectAllMutations ?? false,
-		};
-
-		this.sessions.set(params.sessionId, state);
-		this.currentSessionId = params.sessionId;
-
+		const previous = this.sessions.get(params.sessionId);
+		const state = this.registerSession(
+			{
+				sessionId: params.sessionId,
+				sessionFile: info.path,
+				cwd: info.cwd || params.cwd,
+				title: info.name || info.firstMessage || previous?.title,
+			},
+			previous,
+		);
 		await this.applySessionMode(state);
 		this.scheduleSessionBootstrap(params.sessionId, { replayHistory: true });
-
-		return {
-			models: this.buildModelState(),
-			modes: this.buildModeState(state.modeId),
-		};
+		return this.sessionView(state.modeId);
 	}
 
 	async listSessions(params: ListSessionsRequest): Promise<ListSessionsResponse> {
@@ -556,16 +487,10 @@ class CatuiAgent implements acp.Agent {
 		sessionState.abortController = new AbortController();
 
 		const userText = params.prompt
-			.filter((block) => "text" in block && typeof (block as any).text === "string")
-			.map((block) => (block as any).text as string)
+			.flatMap((block) => "text" in block && typeof block.text === "string" ? [block.text] : [])
 			.join("\n");
 
-		const builtinHandled = await this.handleBuiltinSlashCommand(
-			params.sessionId,
-			sessionState,
-			userText,
-		);
-		if (builtinHandled) {
+		if (await this.handleBuiltinSlashCommand(params.sessionId, sessionState, userText)) {
 			return { stopReason: "end_turn" };
 		}
 
@@ -574,14 +499,10 @@ class CatuiAgent implements acp.Agent {
 		});
 
 		try {
-			const extensionHandled = await this.session.tryExecuteExtensionCommand(userText);
-			if (extensionHandled) {
-				await this.emitSessionMetadata(sessionState);
-				return { stopReason: "end_turn" };
+			if (!(await this.session.tryExecuteExtensionCommand(userText))) {
+				// @ts-expect-error - source is for internal use
+				await this.session.prompt(userText, { source: "acp" });
 			}
-
-			// @ts-expect-error - source is for internal use
-			await this.session.prompt(userText, { source: "acp" });
 			await this.emitSessionMetadata(sessionState);
 			return { stopReason: "end_turn" };
 		} catch (error) {
@@ -620,12 +541,9 @@ class CatuiAgent implements acp.Agent {
 		sessionState.rejectAllMutations = false;
 
 		await this.activateSession(sessionState);
-		await this.connection.sessionUpdate({
-			sessionId: params.sessionId,
-			update: {
-				sessionUpdate: "current_mode_update",
-				currentModeId: sessionState.modeId,
-			},
+		await this.update(params.sessionId, {
+			sessionUpdate: "current_mode_update",
+			currentModeId: sessionState.modeId,
 		});
 		return {};
 	}
@@ -655,18 +573,19 @@ class CatuiAgent implements acp.Agent {
 		return state;
 	}
 
-	private createStateFromCurrentSession(sessionId: string, cwd: string): AcpSessionState {
-		const sessionFile = this.session.sessionManager.getSessionFile();
-		return {
-			sessionId,
-			sessionFile,
-			cwd,
-			title: this.getCurrentSessionTitle(),
-			modeId: "ask",
+	private registerSession(
+		info: Pick<AcpSessionState, "sessionId" | "sessionFile" | "cwd" | "title">,
+		previous?: AcpSessionState,
+	): AcpSessionState {
+		const state: AcpSessionState = {
+			...info,
+			modeId: previous?.modeId ?? "ask",
 			abortController: null,
-			allowAllMutations: false,
-			rejectAllMutations: false,
+			allowAllMutations: previous?.allowAllMutations ?? false,
+			rejectAllMutations: previous?.rejectAllMutations ?? false,
 		};
+		this.sessions.set(state.sessionId, state);
+		return state;
 	}
 
 	private getCurrentSessionTitle(): string | undefined {
@@ -706,42 +625,27 @@ class CatuiAgent implements acp.Agent {
 
 		const cwdSessions = await SessionManager.list(cwd);
 		const allSessions = await SessionManager.listAll();
-		const candidates = [...cwdSessions, ...allSessions].filter(
-			(info, index, array) => array.findIndex((other) => other.id === info.id) === index,
-		);
-
-		return candidates.find((info) => {
+		const seen = new Set<string>();
+		return [...cwdSessions, ...allSessions].find((info) => {
+			if (seen.has(info.id)) return false;
+			seen.add(info.id);
 			const title = (info.name || info.firstMessage || "").toLowerCase();
-			return (
-				info.id.toLowerCase() === trimmed ||
-				info.id.toLowerCase().startsWith(trimmed) ||
-				title.includes(trimmed)
-			);
+			return info.id.toLowerCase().startsWith(trimmed) || title.includes(trimmed);
 		});
 	}
 
-	private buildModeState(currentModeId: AcpModeId): SessionModeState {
-		return {
-			availableModes: ACP_MODES,
-			currentModeId,
-		};
-	}
-
-	private buildModelState(): SessionModelState {
+	private sessionView(currentModeId: AcpModeId): { models: SessionModelState; modes: SessionModeState } {
 		const models = this.session.modelRegistry.getAvailable();
 		const current = this.session.model;
-		const availableModels = models.map(
-			(model) =>
-				({
-					modelId: this.toAcpModelId(model),
-					name: model.name || `${model.provider}/${model.id}`,
-					description: `${model.provider} / ${model.id}`,
-				}) satisfies ModelInfo,
-		);
-
+		const availableModels = models.map((model) => ({
+			modelId: this.toAcpModelId(model),
+			name: model.name || this.toAcpModelId(model),
+			description: `${model.provider} / ${model.id}`,
+		}));
+		const currentModelId = current ? this.toAcpModelId(current) : availableModels[0]?.modelId ?? "unknown/unknown";
 		return {
-			availableModels,
-			currentModelId: current ? this.toAcpModelId(current) : availableModels[0]?.modelId ?? "unknown/unknown",
+			models: { availableModels, currentModelId },
+			modes: { availableModes: ACP_MODES, currentModeId },
 		};
 	}
 
@@ -757,25 +661,31 @@ class CatuiAgent implements acp.Agent {
 		return this.session.modelRegistry.find(provider, id);
 	}
 
+	private update(sessionId: string, update: acp.SessionUpdate): Promise<void> {
+		return this.connection.sessionUpdate({ sessionId, update });
+	}
+
+	private sendChunk(
+		sessionId: string,
+		sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
+		text: string,
+	): Promise<void> {
+		return this.update(sessionId, { sessionUpdate, content: { type: "text", text }, messageId: randomUUID() });
+	}
+
 	private async emitAvailableCommands(sessionId: string): Promise<void> {
-		await this.connection.sessionUpdate({
-			sessionId,
-			update: {
-				sessionUpdate: "available_commands_update",
-				availableCommands: createSlashCommandsUpdate(this.session),
-			},
+		await this.update(sessionId, {
+			sessionUpdate: "available_commands_update",
+			availableCommands: buildAcpAvailableCommands(this.session.getSlashCommands()),
 		});
 	}
 
 	private async emitSessionMetadata(state: AcpSessionState): Promise<void> {
 		state.title = this.getCurrentSessionTitle() ?? state.title;
-		await this.connection.sessionUpdate({
-			sessionId: state.sessionId,
-			update: {
-				sessionUpdate: "session_info_update",
-				title: state.title ?? null,
-				updatedAt: new Date().toISOString(),
-			},
+		await this.update(state.sessionId, {
+			sessionUpdate: "session_info_update",
+			title: state.title ?? null,
+			updatedAt: new Date().toISOString(),
 		});
 	}
 
@@ -800,15 +710,8 @@ class CatuiAgent implements acp.Agent {
 			const text = getMessageText(message);
 			if (!text.trim()) continue;
 
-			await this.connection.sessionUpdate({
-				sessionId,
-				update: {
-					sessionUpdate:
-						message.role === "user" ? "user_message_chunk" : "agent_message_chunk",
-					content: textToContent(text),
-					messageId: createMessageId(),
-				},
-			});
+			const kind = message.role === "user" ? "user_message_chunk" : "agent_message_chunk";
+			await this.sendChunk(sessionId, kind, text);
 		}
 	}
 
@@ -824,7 +727,6 @@ class CatuiAgent implements acp.Agent {
 			// memory/soul/presence context against the freshly loaded history.
 			await this.session.extensionRunner?.emit({ type: "session_ready" });
 		}
-		this.currentSessionId = state.sessionId;
 		await this.applySessionMode(state);
 	}
 
@@ -854,257 +756,178 @@ class CatuiAgent implements acp.Agent {
 	): Promise<boolean> {
 		const trimmed = text.trim();
 		if (!trimmed.startsWith("/")) return false;
+		// Unsupported builtins match case-insensitively. Dispatch requires the original
+		// spelling and a literal space before arguments, including for extension fallback.
 		const commandName = normalizeAcpCommandName(trimmed.split(/\s+/, 1)[0] ?? "").toLowerCase();
-
-		if (
-			commandName &&
-			BUILTIN_SLASH_COMMAND_NAME_SET.has(commandName) &&
-			!ACP_SUPPORTED_BUILTIN_COMMANDS.has(commandName)
-		) {
-			await this.sendAssistantText(
-				sessionId,
-				`/${commandName} is not supported in ACP clients like Zed yet. Use the terminal Catui UI for this command.`,
-			);
-			return true;
-		}
-
-		if (trimmed === "/new") {
+		const [command] = trimmed.split(" ", 1);
+		const arg = trimmed.slice(command.length).trim();
+		let response: string;
+		if (commandName && !isAdvertisableAcpCommand(commandName)) {
+			response = `/${commandName} is not supported in ACP clients like Zed yet. Use the terminal Catui UI for this command.`;
+		} else if (trimmed === "/new") {
 			await this.session.newSession();
 			state.sessionFile = this.session.sessionManager.getSessionFile();
 			state.title = this.getCurrentSessionTitle();
 			await this.emitSessionMetadata(state);
-			await this.sendAssistantText(sessionId, "Started a new session.");
-			return true;
-		}
-
-		if (trimmed === "/reload") {
+			response = "Started a new session.";
+		} else if (trimmed === "/reload") {
 			await this.session.reload();
 			await this.activateSession(state);
 			await this.emitAvailableCommands(sessionId);
-			await this.sendAssistantText(sessionId, "Reloaded extensions, skills, prompts, and themes.");
-			return true;
-		}
-
-		if (trimmed === "/session") {
-			const stats = this.session.getSessionStats();
-			const context = this.session.getContextUsage();
-			const current = this.session.model;
-			const lines = [
-				`Session ID: ${stats.sessionId}`,
-				`Session name: ${this.session.sessionManager.getSessionName() || "(unnamed)"}`,
-				`Session file: ${stats.sessionFile ?? "(in-memory)"}`,
-				`Model: ${current ? `${current.provider}/${current.id}` : "none"}`,
-				`Thinking: ${this.session.thinkingLevel}`,
-				`Agent loop: ${this.session.agentLoopFramework}`,
-				...formatAcpLoopResultLines(this.session.state.lastResult),
-				`Messages: ${stats.totalMessages} total (${stats.userMessages} user, ${stats.assistantMessages} assistant, ${stats.toolResults} tool results)`,
-				`Tool calls: ${stats.toolCalls}`,
-			];
-			if (context) {
-				lines.push(
-					`Context: ${context.tokens ?? "unknown"} / ${context.contextWindow} tokens${context.percent != null ? ` (${context.percent.toFixed(1)}%)` : ""}`,
-				);
+			response = "Reloaded extensions, skills, prompts, and themes.";
+		} else if (trimmed === "/session") {
+			response = this.sessionSummary();
+		} else if (trimmed === "/usage") {
+			response = this.usageSummary();
+		} else if (command === "/name") {
+			if (arg) {
+				this.session.sessionManager.appendSessionInfo(arg);
+				state.title = arg;
+				await this.emitSessionMetadata(state);
+				response = `Session name set to "${arg}".`;
+			} else {
+				response = `Current session name: ${this.session.sessionManager.getSessionName() || "(unnamed)"}`;
 			}
-			await this.sendAssistantText(sessionId, lines.join("\n"));
-			return true;
-		}
-
-		if (trimmed === "/usage") {
-			const stats = this.session.getSessionStats();
-			const lines = [
-				"Usage summary",
-				`Input tokens: ${stats.tokens.input}`,
-				`Output tokens: ${stats.tokens.output}`,
-				`Cache read: ${stats.tokens.cacheRead}`,
-				`Cache write: ${stats.tokens.cacheWrite}`,
-				`Total tokens: ${stats.tokens.total}`,
-				`Estimated cost: $${formatMoney(stats.cost)}`,
-			];
-			await this.sendAssistantText(sessionId, lines.join("\n"));
-			return true;
-		}
-
-		if (trimmed === "/name" || trimmed.startsWith("/name ")) {
-			const arg = trimmed.slice("/name".length).trim();
-			if (!arg) {
-				await this.sendAssistantText(
-					sessionId,
-					`Current session name: ${this.session.sessionManager.getSessionName() || "(unnamed)"}`,
-				);
-				return true;
-			}
-
-			this.session.sessionManager.appendSessionInfo(arg);
-			state.title = arg;
-			await this.emitSessionMetadata(state);
-			await this.sendAssistantText(sessionId, `Session name set to "${arg}".`);
-			return true;
-		}
-
-		if (trimmed === "/resume" || trimmed.startsWith("/resume ")) {
-			const arg = trimmed.slice("/resume".length).trim();
-			if (!arg) {
-				const sessions = await SessionManager.list(state.cwd);
-				const summary = sessions
-					.slice(0, 10)
-					.map((info) => `- ${info.id} | ${info.name || info.firstMessage || "(untitled)"}`)
-					.join("\n");
-				await this.sendAssistantText(
-					sessionId,
-					summary
-						? `Recent sessions for this workspace:\n${summary}\n\nUse /resume <session-id-or-title>.`
-						: "No saved sessions were found for this workspace.",
-				);
-				return true;
-			}
-
+		} else if (trimmed === "/resume") {
+			const sessions = await SessionManager.list(state.cwd);
+			const summary = sessions
+				.slice(0, 10)
+				.map((info) => `- ${info.id} | ${info.name || info.firstMessage || "(untitled)"}`)
+				.join("\n");
+			response = summary
+				? `Recent sessions for this workspace:\n${summary}\n\nUse /resume <session-id-or-title>.`
+				: "No saved sessions were found for this workspace.";
+		} else if (command === "/resume") {
 			const target = await this.findSessionByQuery(arg, state.cwd);
 			if (!target) {
-				await this.sendAssistantText(
-					sessionId,
-					`No saved session matched "${arg}". Use /resume with no arguments to list recent sessions.`,
-				);
-				return true;
+				response = `No saved session matched "${arg}". Use /resume with no arguments to list recent sessions.`;
+			} else if (!(await this.session.switchSession(target.path))) {
+				response = `Failed to load session ${target.id}.`;
+			} else {
+				state.sessionFile = target.path;
+				state.cwd = target.cwd;
+				state.title = target.name || target.firstMessage || state.title;
+				await this.emitSessionMetadata(state);
+				await this.emitAvailableCommands(sessionId);
+				response = `Resumed session ${target.id}${state.title ? ` (${state.title})` : ""}. Future turns now use that saved conversation context.`;
 			}
-
-			const switched = await this.session.switchSession(target.path);
-			if (!switched) {
-				await this.sendAssistantText(sessionId, `Failed to load session ${target.id}.`);
-				return true;
-			}
-
-			state.sessionFile = target.path;
-			state.cwd = target.cwd;
-			state.title = target.name || target.firstMessage || state.title;
-			await this.emitSessionMetadata(state);
-			await this.emitAvailableCommands(sessionId);
-			await this.sendAssistantText(
-				sessionId,
-				`Resumed session ${target.id}${state.title ? ` (${state.title})` : ""}. Future turns now use that saved conversation context.`,
-			);
-			return true;
-		}
-
-		if (trimmed === "/thinking" || trimmed.startsWith("/thinking ")) {
-			const arg = trimmed.slice("/thinking".length).trim().toLowerCase();
-			if (!arg) {
-				const levels = this.session.getAvailableThinkingLevels().join(", ");
-				await this.sendAssistantText(
-					sessionId,
-					`Current thinking level: ${this.session.thinkingLevel}\nAvailable levels: ${levels}`,
-				);
-				return true;
-			}
-
-			const levels = this.session.getAvailableThinkingLevels();
-			if (!levels.includes(arg as any)) {
-				await this.sendAssistantText(
-					sessionId,
-					`Unknown thinking level: ${arg}\nAvailable levels: ${levels.join(", ")}`,
-				);
-				return true;
-			}
-
-			this.session.setThinkingLevel(arg as any);
-			await this.sendAssistantText(sessionId, `Thinking level set to ${this.session.thinkingLevel}.`);
-			return true;
-		}
-
-		if (trimmed === "/agent-loop" || trimmed.startsWith("/agent-loop ")) {
-			const arg = trimmed.slice("/agent-loop".length).trim().toLowerCase();
-			const choices = ["standard", "weak-model-compatible"] as const;
-			const normalized =
-				arg === "high-intelligence" ? "standard" :
-				arg === "low-intelligence" || arg === "structured-adaptive" ? "weak-model-compatible" :
-				arg;
-			if (!arg) {
-				await this.sendAssistantText(
-					sessionId,
-					`Current agent loop: ${this.session.agentLoopFramework}\nAvailable frameworks: ${choices.join(", ")}\nBoth run the unified loop (weak-model-compatible is a legacy alias).`,
-				);
-				return true;
-			}
-			if (!choices.includes(normalized as any)) {
-				await this.sendAssistantText(
-					sessionId,
-					`Unknown agent loop framework: ${arg}\nAvailable frameworks: ${choices.join(", ")}`,
-				);
-				return true;
-			}
-			this.session.setAgentLoopFramework(normalized as any);
-			await this.sendAssistantText(sessionId, `Agent loop framework set to ${this.session.agentLoopFramework} (unified loop).`);
-			return true;
-		}
-
-		if (trimmed === "/model" || trimmed.startsWith("/model ")) {
-			const arg = trimmed.slice("/model".length).trim();
-			if (!arg) {
-				const current = this.session.model;
-				const summary = this.session.modelRegistry
-					.getAvailable()
-					.slice(0, 20)
-					.map((model) => `- ${model.provider}/${model.id}`)
-					.join("\n");
-				await this.sendAssistantText(
-					sessionId,
-					`Current model: ${current ? `${current.provider}/${current.id}` : "none"}\nAvailable models:\n${summary}`,
-				);
-				return true;
-			}
-
+		} else if (command === "/thinking") {
+			response = this.thinkingCommand(arg.toLowerCase());
+		} else if (command === "/agent-loop") {
+			response = this.loopCommand(arg.toLowerCase());
+		} else if (command === "/model") {
 			const model = this.findExactModelMatch(arg);
-			if (!model) {
-				const matches = this.session.modelRegistry
-					.getAvailable()
-					.filter((candidate) => {
-						const full = `${candidate.provider}/${candidate.id}`.toLowerCase();
-						return full.includes(arg.toLowerCase()) || candidate.id.toLowerCase().includes(arg.toLowerCase());
-					})
-					.slice(0, 10)
-					.map((candidate) => `- ${candidate.provider}/${candidate.id}`)
-					.join("\n");
-				await this.sendAssistantText(
-					sessionId,
-					matches
-						? `No exact model match for "${arg}". Closest matches:\n${matches}`
-						: `No model match for "${arg}".`,
-				);
-				return true;
+			if (model) {
+				await this.session.setModel(model);
+				response = `Model switched to ${this.toAcpModelId(model)}.`;
+			} else {
+				response = this.modelSummary(arg);
 			}
-
-			await this.session.setModel(model);
-			await this.sendAssistantText(
-				sessionId,
-				`Model switched to ${model.provider}/${model.id}.`,
-			);
-			return true;
+		} else if (command === "/compact") {
+			const result = await this.session.compact(arg || undefined);
+			response = `Compaction completed.\nFirst kept entry: ${result.firstKeptEntryId}\nTokens before: ${result.tokensBefore}`;
+		} else {
+			return false;
 		}
 
-		if (trimmed === "/compact" || trimmed.startsWith("/compact ")) {
-			const instructions = trimmed.slice("/compact".length).trim() || undefined;
-			const result = await this.session.compact(instructions);
-			await this.sendAssistantText(
-				sessionId,
-				`Compaction completed.\nFirst kept entry: ${result.firstKeptEntryId}\nTokens before: ${result.tokensBefore}`,
-			);
-			return true;
-		}
+		await this.sendAssistantText(sessionId, response);
+		return true;
+	}
 
-		return false;
+	private sessionSummary(): string {
+		const stats = this.session.getSessionStats();
+		const context = this.session.getContextUsage();
+		const current = this.session.model;
+		const lines = [
+			`Session ID: ${stats.sessionId}`,
+			`Session name: ${this.session.sessionManager.getSessionName() || "(unnamed)"}`,
+			`Session file: ${stats.sessionFile ?? "(in-memory)"}`,
+			`Model: ${current ? this.toAcpModelId(current) : "none"}`,
+			`Thinking: ${this.session.thinkingLevel}`,
+			`Agent loop: ${this.session.agentLoopFramework}`,
+			...formatAcpLoopResultLines(this.session.state.lastResult),
+			`Messages: ${stats.totalMessages} total (${stats.userMessages} user, ${stats.assistantMessages} assistant, ${stats.toolResults} tool results)`,
+			`Tool calls: ${stats.toolCalls}`,
+		];
+		if (context) {
+			lines.push(
+				`Context: ${context.tokens ?? "unknown"} / ${context.contextWindow} tokens${context.percent != null ? ` (${context.percent.toFixed(1)}%)` : ""}`,
+			);
+		}
+		return lines.join("\n");
+	}
+
+	private usageSummary(): string {
+		const stats = this.session.getSessionStats();
+		return [
+			"Usage summary",
+			`Input tokens: ${stats.tokens.input}`,
+			`Output tokens: ${stats.tokens.output}`,
+			`Cache read: ${stats.tokens.cacheRead}`,
+			`Cache write: ${stats.tokens.cacheWrite}`,
+			`Total tokens: ${stats.tokens.total}`,
+			`Estimated cost: $${stats.cost.toFixed(4)}`,
+		].join("\n");
+	}
+
+	private thinkingCommand(arg: string): string {
+		const levels = this.session.getAvailableThinkingLevels();
+		const level = levels.find((level) => level === arg);
+		if (!level) {
+			const status = arg ? `Unknown thinking level: ${arg}` : `Current thinking level: ${this.session.thinkingLevel}`;
+			return `${status}\nAvailable levels: ${levels.join(", ")}`;
+		}
+		this.session.setThinkingLevel(level);
+		return `Thinking level set to ${this.session.thinkingLevel}.`;
+	}
+
+	private loopCommand(arg: string): string {
+		const available = "Available frameworks: standard, weak-model-compatible";
+		if (!arg) {
+			return `Current agent loop: ${this.session.agentLoopFramework}\n${available}\nBoth run the unified loop (weak-model-compatible is a legacy alias).`;
+		}
+		switch (arg) {
+			case "standard":
+			case "high-intelligence":
+				this.session.setAgentLoopFramework("standard");
+				break;
+			case "weak-model-compatible":
+			case "low-intelligence":
+			case "structured-adaptive":
+				this.session.setAgentLoopFramework("weak-model-compatible");
+				break;
+			default:
+				return `Unknown agent loop framework: ${arg}\n${available}`;
+		}
+		return `Agent loop framework set to ${this.session.agentLoopFramework} (unified loop).`;
+	}
+
+	private modelSummary(arg: string): string {
+		const current = arg ? undefined : this.session.model;
+		const models = this.session.modelRegistry.getAvailable();
+		const query = arg.toLowerCase();
+		const matches = arg
+			? models.filter((model) => this.toAcpModelId(model).toLowerCase().includes(query))
+			: models;
+		const summary = matches
+			.slice(0, arg ? 10 : 20)
+			.map((model) => `- ${this.toAcpModelId(model)}`)
+			.join("\n");
+		if (!arg) {
+			return `Current model: ${current ? this.toAcpModelId(current) : "none"}\nAvailable models:\n${summary}`;
+		}
+		return summary
+			? `No exact model match for "${arg}". Closest matches:\n${summary}`
+			: `No model match for "${arg}".`;
 	}
 
 	private findExactModelMatch(searchTerm: string): Model<any> | undefined {
 		const term = searchTerm.trim().toLowerCase();
 		if (!term) return undefined;
 
-		let provider: string | undefined;
-		let modelId = term;
-		if (term.includes("/")) {
-			const [rawProvider, rawModelId] = term.split("/", 2);
-			provider = rawProvider?.trim();
-			modelId = rawModelId?.trim() ?? "";
-		}
-
+		const [first, second] = term.split("/", 2);
+		const provider = second === undefined ? undefined : first.trim();
+		const modelId = (second ?? first).trim();
 		if (!modelId) return undefined;
 
 		return this.session.modelRegistry.getAvailable().find((model) => {
@@ -1114,28 +937,14 @@ class CatuiAgent implements acp.Agent {
 	}
 
 	private async sendAssistantText(sessionId: string, text: string): Promise<void> {
-		await this.connection.sessionUpdate({
-			sessionId,
-			update: {
-				sessionUpdate: "agent_message_chunk",
-				content: textToContent(text),
-				messageId: createMessageId(),
-			},
-		});
+		await this.sendChunk(sessionId, "agent_message_chunk", text);
 	}
 
 	private async applySessionMode(state: AcpSessionState): Promise<void> {
-		const allToolNames = this.session.getAllTools().map((tool) => tool.name);
-
-		if (state.modeId === "read-only") {
-			const readOnlyToolNames = allToolNames.filter((name) =>
-				["read", "grep", "find", "ls", "time"].includes(name),
-			);
-			this.session.setActiveToolsByName(readOnlyToolNames);
-			return;
-		}
-
-		this.session.setActiveToolsByName(allToolNames);
+		const names = this.session.getAllTools().map((tool) => tool.name);
+		this.session.setActiveToolsByName(
+			state.modeId === "read-only" ? names.filter((name) => READ_ONLY_TOOL_NAMES.has(name)) : names,
+		);
 		if (state.modeId === "ask") {
 			const wrapped = this.wrapToolsForAskMode(this.session.agent.state.tools, state);
 			this.session.agent.setTools(wrapped);
@@ -1174,24 +983,17 @@ class CatuiAgent implements acp.Agent {
 			{ optionId: "reject_always", name: "Always reject", kind: "reject_always" },
 		];
 
-		const response = await this.connection.requestPermission({
+		const { outcome } = await this.connection.requestPermission({
 			sessionId: state.sessionId,
 			options,
-			toolCall: {
-				toolCallId,
-				title: `Run ${tool.name}`,
-				kind: mapToolKind(tool.name),
-				status: "pending",
-				locations: [],
-				rawInput: params,
-			},
+			toolCall: pendingToolCall(toolCallId, tool.name, params, `Run ${tool.name}`),
 		});
 
-		if (response.outcome.outcome === "cancelled") {
+		if (outcome.outcome === "cancelled") {
 			throw new Error("Permission request was cancelled.");
 		}
 
-		switch (response.outcome.optionId) {
+		switch (outcome.optionId) {
 			case "allow_once":
 				return;
 			case "allow_always":
@@ -1206,111 +1008,42 @@ class CatuiAgent implements acp.Agent {
 		}
 	}
 
-	/**
-	 * Map Catui AgentSessionEvent to ACP session/update notifications.
-	 */
+	// Stream events are sent immediately. History replay and command responses await delivery.
 	private mapEventToAcp(sessionId: string, event: AgentSessionEvent): void {
 		switch (event.type) {
 			case "message_update": {
 				const sub = event.assistantMessageEvent;
-				switch (sub.type) {
-					case "text_delta":
-						void this.connection.sessionUpdate({
-							sessionId,
-							update: {
-								sessionUpdate: "agent_message_chunk",
-								content: textToContent(sub.delta),
-								messageId: createMessageId(),
-							},
-						});
-						break;
-
-					case "thinking_delta":
-						void this.connection.sessionUpdate({
-							sessionId,
-							update: {
-								sessionUpdate: "agent_thought_chunk",
-								content: textToContent(sub.delta),
-								messageId: createMessageId(),
-							},
-						});
-						break;
+				if (sub.type === "text_delta" || sub.type === "thinking_delta") {
+					const kind = sub.type === "text_delta" ? "agent_message_chunk" : "agent_thought_chunk";
+					void this.sendChunk(sessionId, kind, sub.delta);
 				}
 				break;
 			}
-
 			case "message_end":
 				if (isVisibleCustomMessage(event.message)) {
 					const text = getMessageText(event.message);
-					if (text.trim()) {
-						void this.connection.sessionUpdate({
-							sessionId,
-							update: {
-								sessionUpdate: "agent_message_chunk",
-								content: textToContent(text),
-								messageId: createMessageId(),
-							},
-						});
-					}
+					if (text.trim()) void this.sendChunk(sessionId, "agent_message_chunk", text);
 				}
 				break;
-
 			case "tool_execution_start":
-				void this.connection.sessionUpdate({
-					sessionId,
-					update: {
-						sessionUpdate: "tool_call",
-						toolCallId: event.toolCallId,
-						title: `${event.toolName}`,
-						kind: mapToolKind(event.toolName),
-						status: "pending",
-						locations: [],
-						rawInput: event.args,
-					},
+				void this.update(sessionId, {
+					sessionUpdate: "tool_call",
+					...pendingToolCall(event.toolCallId, event.toolName, event.args),
 				});
 				break;
-
 			case "tool_execution_update":
-				void this.connection.sessionUpdate({
-					sessionId,
-					update: {
-						sessionUpdate: "tool_call_update",
-						toolCallId: event.toolCallId,
-						status: "pending",
-						content: [
-							{
-								type: "content",
-								content: {
-									type: "text",
-									text: toolPayloadToText(event.partialResult),
-								},
-							},
-						] satisfies ToolCallContent[],
-						rawOutput: event.partialResult,
-					},
+			case "tool_execution_end": {
+				const pending = event.type === "tool_execution_update";
+				const output = pending ? event.partialResult : event.result;
+				void this.update(sessionId, {
+					sessionUpdate: "tool_call_update",
+					toolCallId: event.toolCallId,
+					status: pending ? "pending" : event.isError ? "failed" : "completed",
+					content: [{ type: "content", content: { type: "text", text: toolPayloadToText(output) } }],
+					rawOutput: output,
 				});
 				break;
-
-			case "tool_execution_end":
-				void this.connection.sessionUpdate({
-					sessionId,
-					update: {
-						sessionUpdate: "tool_call_update",
-						toolCallId: event.toolCallId,
-						status: event.isError ? "failed" : "completed",
-						content: [
-							{
-								type: "content",
-								content: {
-									type: "text",
-									text: toolPayloadToText(event.result),
-								},
-							},
-						] satisfies ToolCallContent[],
-						rawOutput: event.result,
-					},
-				});
-				break;
+			}
 		}
 	}
 }

@@ -1,6 +1,6 @@
 /**
  * [WHO]: TaskStop marks a CRUD task completed or stops an owned shell or agent
- * [FROM]: Depends on @sinclair/typebox, ../task-store and session supervision
+ * [FROM]: TypeBox, agent and TUI types, theme, task store and task-lookup for session supervision
  * [TO]: Consumed by task extension via registerTool()
  * [HERE]: extensions/builtin/task/task-tools/task-stop-tool.ts
  */
@@ -12,6 +12,7 @@ import type { ExtensionAPI, ExtensionContext } from "../../../../core/extensions
 import { Container, Text, type Component } from "@catui/tui";
 import type { Theme } from "../../../../core/theme-contract.js";
 import { getTask, updateTask } from "../task-store.js";
+import { lookupRuntimeTask } from "./task-lookup.js";
 
 const taskStopSchema = Type.Object({
 	task_id: Type.String({ description: "The ID of the task to stop/complete" }),
@@ -68,8 +69,7 @@ export function createTaskStopTool(resolveTaskListId: (ctx: ExtensionContext) =>
 				const taskListId = resolveTaskListId(ctx);
 				const task = await getTask(ctx.agentDir, taskListId, params.task_id);
 				if (!task) {
-					const bgTask = supervision?.runtimeTask(ctx, "shell/" + params.task_id) ??
-						supervision?.runtimeTask(ctx, "agent/" + params.task_id);
+					const bgTask = lookupRuntimeTask(supervision, ctx, params.task_id);
 					if (bgTask) {
 						if (!bgTask.actions?.stop) {
 							return {

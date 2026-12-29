@@ -10,9 +10,9 @@ tui.ts: Component, Focusable, TUI class, minimal TUI implementation with differe
 undo-stack.ts: UndoStack class, generic undo stack with clone-on-push semantics, stores deep clones of state snapshots
 kill-ring.ts: KillRing class, Emacs-style kill/yank operations, ring buffer for killed text entries
 utils.ts: getSegmenter, visibleWidth, wrapTextWithAnsi, text utilities for grapheme segmentation and ANSI handling
-keys.ts: KeyId, matchesKey, parseKey, keyboard input handling, supports Kitty keyboard protocol and legacy sequences
+keys.ts: KeyId, Key, matchesKey, parseKey, shared legacy and Kitty sequence decoding, repeat and release detection, mode-dependent aliases
 editor-component.ts: EditorComponent interface, custom editor component interface for extensions (vim/emacs modes)
-keybindings.ts: EditorKeybindingsManager, getEditorKeybindings, setEditorKeybindings, editor action keybinding definitions
+keybindings.ts: EditorKeybindingsManager, getEditorKeybindings, setEditorKeybindings, EditorAction derived from DEFAULT_EDITOR_KEYBINDINGS
 terminal.ts: Terminal, ProcessTerminal, terminal detection and configuration, stdin/stdout management
 index.ts: tui barrel exports, entry point for package, exports legacy components/core TUI classes plus controlled tui-next bridge symbols
 fuzzy.ts: FuzzyMatch, fuzzyMatch, fuzzyFilter, fuzzy matching utilities for ordered character matching

@@ -1,5 +1,5 @@
 ﻿/**
- * [WHO]: Provides RpcCommandHandler, RpcServerMessage, buildRpcSlashCommands(), buildRpcSessionState(), buildRpcLoopPolicyOptions()
+ * [WHO]: RpcCommandHandler, shared response and UI envelopes, RpcServerMessage, buildRpcSlashCommands(), buildRpcSessionState(), buildRpcLoopPolicyOptions()
  * [FROM]: Depends on node:crypto, core/runtime, core/extensions-host, core/session, interactive theme, rpc-types and RpcRecovery
  * [TO]: Consumed by modes/rpc/rpc-mode.ts (stdio transport) and modes/remote/remote-server.ts (WebSocket transport)
  * [HERE]: modes/rpc/rpc-command-handler.ts - transport-agnostic RPC protocol core shared by all RPC transports
@@ -31,6 +31,9 @@ import type {
 import type { AgentLoopPolicyOptions } from "@catui/agent-core";
 
 type RpcSlashCommandCatalogSession = Pick<AgentSession, "extensionRunner" | "promptTemplates" | "resourceLoader">;
+type UiNotification<T extends RpcExtensionUIRequest = RpcExtensionUIRequest> =
+	T extends RpcDialog ? never : Omit<T, "id" | "type">;
+
 type RpcStateSession = Pick<
 	AgentSession,
 	| "model"
@@ -116,31 +119,16 @@ export function buildRpcSessionState(session: RpcStateSession): RpcSessionState 
 	};
 }
 
+const loopFields = [
+	"maxToolResultBatchSizeChars", "maxModelErrorRecoveryAttempts", "maxOutputTokenRecoveryAttempts",
+	"outputTokenBudget", "maxStopHookContinuations", "maxToolConcurrency", "maxTurnsPerPrompt", "maxToolCallsPerPrompt",
+] as const satisfies readonly (keyof RpcLoopPolicyOptions)[];
+
 export function buildRpcLoopPolicyOptions(policy: RpcLoopPolicyOptions): Partial<AgentLoopPolicyOptions> {
 	const out: Partial<AgentLoopPolicyOptions> = {};
-	if ("maxToolResultBatchSizeChars" in policy) {
-		out.maxToolResultBatchSizeChars = policy.maxToolResultBatchSizeChars ?? undefined;
-	}
-	if ("maxModelErrorRecoveryAttempts" in policy) {
-		out.maxModelErrorRecoveryAttempts = policy.maxModelErrorRecoveryAttempts ?? undefined;
-	}
-	if ("maxOutputTokenRecoveryAttempts" in policy) {
-		out.maxOutputTokenRecoveryAttempts = policy.maxOutputTokenRecoveryAttempts ?? undefined;
-	}
-	if ("outputTokenBudget" in policy) {
-		out.outputTokenBudget = policy.outputTokenBudget ?? undefined;
-	}
-	if ("maxStopHookContinuations" in policy) {
-		out.maxStopHookContinuations = policy.maxStopHookContinuations ?? undefined;
-	}
-	if ("maxToolConcurrency" in policy) {
-		out.maxToolConcurrency = policy.maxToolConcurrency ?? undefined;
-	}
-	if ("maxTurnsPerPrompt" in policy) {
-		out.maxTurnsPerPrompt = policy.maxTurnsPerPrompt ?? undefined;
-	}
-	if ("maxToolCallsPerPrompt" in policy) {
-		out.maxToolCallsPerPrompt = policy.maxToolCallsPerPrompt ?? undefined;
+	// Omitted fields leave the policy alone. Explicit null resets the corresponding limit.
+	for (const field of loopFields) {
+		if (field in policy) Object.assign(out, { [field]: policy[field] ?? undefined });
 	}
 	return out;
 }
@@ -194,21 +182,6 @@ export class RpcCommandHandler {
 	get shutdownRequested(): boolean {
 		return this._shutdownRequested;
 	}
-
-	private readonly success = <T extends RpcCommand["type"]>(
-		id: string | undefined,
-		command: T,
-		data?: object | null,
-	): RpcResponse => {
-		if (data === undefined) {
-			return { id, type: "response", command, success: true } as RpcResponse;
-		}
-		return { id, type: "response", command, success: true, data } as RpcResponse;
-	};
-
-	private readonly error = (id: string | undefined, command: string, message: string): RpcResponse => {
-		return { id, type: "response", command, success: false, error: message };
-	};
 
 	/**
 	 * Bind extensions with the protocol-backed UI context and subscribe to session events.
@@ -317,108 +290,51 @@ export class RpcCommandHandler {
 	 * Create an extension UI context that uses the RPC protocol.
 	 */
 	private createExtensionUIContext(): ExtensionUIContext {
-		// Closure aliases so object-literal methods see the handler, not the literal
 		const output = this.output;
+		const notify = (body: UiNotification) => output({ type: "extension_ui_request", id: crypto.randomUUID(), ...body });
+		const textValue = (r: RpcExtensionUIResponse) =>
+			"cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined;
+
 		return {
 			select: (title, options, opts) =>
-				this.createDialogPromise(opts, undefined, { method: "select", title, options, timeout: opts?.timeout }, (r) =>
-					"cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined,
-				),
-
+				this.createDialogPromise(opts, undefined, { method: "select", title, options, timeout: opts?.timeout }, textValue),
 			confirm: (title, message, opts) =>
 				this.createDialogPromise(opts, false, { method: "confirm", title, message, timeout: opts?.timeout }, (r) =>
 					"cancelled" in r && r.cancelled ? false : "confirmed" in r ? r.confirmed : false,
 				),
-
 			input: (title, placeholder, opts) =>
-				this.createDialogPromise(opts, undefined, { method: "input", title, placeholder, timeout: opts?.timeout }, (r) =>
-					"cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined,
-				),
+				this.createDialogPromise(opts, undefined, { method: "input", title, placeholder, timeout: opts?.timeout }, textValue),
 
-			notify(message: string, type?: "info" | "warning" | "error"): void {
-				// Fire and forget - no response needed
-				output({
-					type: "extension_ui_request",
-					id: crypto.randomUUID(),
-					method: "notify",
-					message,
-					notifyType: type,
-				} as RpcExtensionUIRequest);
+			notify(message, type) {
+				notify({ method: "notify", message, notifyType: type });
 			},
-
-			onTerminalInput(): () => void {
-				// Raw terminal input not supported in RPC mode
+			// RPC has no terminal input, working indicator or component factories.
+			onTerminalInput() {
 				return () => {};
 			},
-
-			setStatus(key: string, text: string | undefined): void {
-				// Fire and forget - no response needed
-				output({
-					type: "extension_ui_request",
-					id: crypto.randomUUID(),
-					method: "setStatus",
-					statusKey: key,
-					statusText: text,
-				} as RpcExtensionUIRequest);
+			setStatus(key, text) {
+				notify({ method: "setStatus", statusKey: key, statusText: text });
 			},
-
-			setWorkingMessage(_message?: string): void {
-				// Working message not supported in RPC mode - requires TUI loader access
-			},
-
-			setWidget(key: string, content: unknown, options?: ExtensionWidgetOptions): void {
-				// Only support string arrays in RPC mode - factory functions are ignored
+			setWorkingMessage(_message) {},
+			setWidget(key: string, content: unknown, options?: ExtensionWidgetOptions) {
 				if (content === undefined || Array.isArray(content)) {
-					output({
-						type: "extension_ui_request",
-						id: crypto.randomUUID(),
-						method: "setWidget",
-						widgetKey: key,
-						widgetLines: content as string[] | undefined,
-						widgetPlacement: options?.placement,
-					} as RpcExtensionUIRequest);
+					notify({ method: "setWidget", widgetKey: key, widgetLines: content, widgetPlacement: options?.placement });
 				}
-				// Component factories are not supported in RPC mode - would need TUI access
 			},
-
-			setFooter(_factory: unknown): void {
-				// Custom footer not supported in RPC mode - requires TUI access
+			setFooter(_factory) {},
+			setHeader(_factory) {},
+			setTitle(title) {
+				notify({ method: "setTitle", title });
 			},
-
-			setHeader(_factory: unknown): void {
-				// Custom header not supported in RPC mode - requires TUI access
-			},
-
-			setTitle(title: string): void {
-				// Fire and forget - host can implement terminal title control
-				output({
-					type: "extension_ui_request",
-					id: crypto.randomUUID(),
-					method: "setTitle",
-					title,
-				} as RpcExtensionUIRequest);
-			},
-
 			async custom() {
-				// Custom UI not supported in RPC mode
 				return undefined as never;
 			},
-
-			pasteToEditor(text: string): void {
-				// Paste handling not supported in RPC mode - falls back to setEditorText
+			pasteToEditor(text) {
 				this.setEditorText(text);
 			},
-
-			setEditorText(text: string): void {
-				// Fire and forget - host can implement editor control
-				output({
-					type: "extension_ui_request",
-					id: crypto.randomUUID(),
-					method: "set_editor_text",
-					text,
-				} as RpcExtensionUIRequest);
+			setEditorText(text) {
+				notify({ method: "set_editor_text", text });
 			},
-
 			getEditorText(): string {
 				// Synchronous method can't wait for RPC response
 				// Host should track editor state locally if needed
@@ -432,10 +348,7 @@ export class RpcCommandHandler {
 			openExternalEditor: (filePath, title) =>
 				this.createDialogPromise(undefined, false, { method: "openExternalEditor", title, filePath },
 					response => "confirmed" in response && response.confirmed),
-
-			setEditorComponent(): void {
-				// Custom editor components not supported in RPC mode
-			},
+			setEditorComponent() {},
 
 			get theme() {
 				return theme;
@@ -481,23 +394,23 @@ export class RpcCommandHandler {
 	 */
 	async handleCommand(command: RpcCommand, send?: (message: RpcServerMessage) => void): Promise<RpcResponse> {
 		this.syncScope();
-		const id = command.id;
+		const { id, type: kind } = command;
 		const replySink = send ?? this.output;
 		const { session } = this;
+		const reply = { id, type: "response" as const, command: kind };
+		// Missing data and an explicit null are distinct on the wire.
+		const ok = (data?: object | null): RpcResponse =>
+			({ ...reply, success: true, ...(data === undefined ? {} : { data }) }) as RpcResponse;
+		const fail = (error: string): RpcResponse => ({ ...reply, success: false, error });
 
-		switch (command.type) {
-			// =================================================================
-			// Prompting
-			// =================================================================
-
+		switch (kind) {
 			case "prompt":
 			case "steer":
 			case "follow_up": {
-				const kind = command.type;
 				try {
 					const claim = command.input === undefined ? undefined : this.recovery.claim(command);
 					const receipt = claim?.receipt;
-					const ack = () => this.success(id, kind, receipt && { inputId: receipt.inputId, status: receipt.status });
+					const ack = () => ok(receipt && { inputId: receipt.inputId, status: receipt.status });
 					if (claim?.duplicate) return ack();
 
 					const dispatch = async () => {
@@ -516,170 +429,88 @@ export class RpcCommandHandler {
 						},
 					);
 					// A prompt streams after admission. Its receipt stays pending until the turn settles.
-					if (kind === "prompt") void work.catch(e => replySink(this.error(id, kind, String(e?.message ?? e))));
+					if (kind === "prompt") void work.catch(e => replySink(fail(String(e?.message ?? e))));
 					else await work;
 					return ack();
 				} catch (e) {
-					return this.error(id, kind, e instanceof Error ? e.message : String(e));
+					return fail(e instanceof Error ? e.message : String(e));
 				}
 			}
 
-			case "abort": {
+			case "abort":
 				await session.abort();
-				return this.success(id, "abort");
-			}
-
-			case "new_session": {
-				const options = command.parentSession ? { parentSession: command.parentSession } : undefined;
-				const cancelled = !(await session.newSession(options));
+				break;
+			case "new_session":
+			case "switch_session": {
+				const changed = kind === "new_session"
+					? await session.newSession(command.parentSession ? { parentSession: command.parentSession } : undefined)
+					: await session.switchSession(command.sessionPath);
 				this.syncScope();
-				return this.success(id, "new_session", { cancelled });
+				return ok({ cancelled: !changed });
 			}
-
-			// =================================================================
-			// State
-			// =================================================================
-
+			case "fork": {
+				const result = await session.fork(command.entryId);
+				this.syncScope();
+				return ok({ text: result.selectedText, cancelled: result.cancelled });
+			}
 			case "get_state": {
 				const state = buildRpcSessionState(session);
 				if (this.reconnect) state.recovery = this.recovery.snapshot();
-				return this.success(id, "get_state", state);
+				return ok(state);
 			}
-
-			// =================================================================
-			// Model
-			// =================================================================
 
 			case "set_model": {
 				const models = await session.modelRegistry.getAvailable();
-				const model = models.find((m) => m.provider === command.provider && m.id === command.modelId);
-				if (!model) {
-					return this.error(id, "set_model", `Model not found: ${command.provider}/${command.modelId}`);
-				}
+				const model = models.find(m => m.provider === command.provider && m.id === command.modelId);
+				if (!model) return fail(`Model not found: ${command.provider}/${command.modelId}`);
 				await session.setModel(model);
-				return this.success(id, "set_model", model);
+				return ok(model);
 			}
-
-			case "cycle_model": {
-				const result = await session.cycleModel();
-				if (!result) {
-					return this.success(id, "cycle_model", null);
-				}
-				return this.success(id, "cycle_model", result);
-			}
-
-			case "get_available_models": {
-				const models = await session.modelRegistry.getAvailable();
-				return this.success(id, "get_available_models", { models });
-			}
-
-			// =================================================================
-			// Thinking
-			// =================================================================
-
-			case "set_thinking_level": {
+			case "cycle_model":
+				return ok((await session.cycleModel()) || null);
+			case "get_available_models":
+				return ok({ models: await session.modelRegistry.getAvailable() });
+			case "set_thinking_level":
 				session.setThinkingLevel(command.level);
-				return this.success(id, "set_thinking_level");
-			}
-
+				break;
 			case "cycle_thinking_level": {
 				const level = session.cycleThinkingLevel();
-				if (!level) {
-					return this.success(id, "cycle_thinking_level", null);
-				}
-				return this.success(id, "cycle_thinking_level", { level });
+				return ok(level ? { level } : null);
 			}
-
-			// =================================================================
-			// Agent Loop
-			// =================================================================
-
-			case "set_agent_loop_framework": {
+			case "set_agent_loop_framework":
 				session.setAgentLoopFramework(command.framework ?? undefined);
-				return this.success(id, "set_agent_loop_framework");
-			}
-
-			case "set_loop_policy": {
+				break;
+			case "set_loop_policy":
 				session.setLoopPolicy(buildRpcLoopPolicyOptions(command.policy));
-				return this.success(id, "set_loop_policy");
-			}
-
-			// =================================================================
-			// Queue Modes
-			// =================================================================
-
-			case "set_steering_mode": {
+				break;
+			case "set_steering_mode":
 				session.setSteeringMode(command.mode);
-				return this.success(id, "set_steering_mode");
-			}
-
-			case "set_follow_up_mode": {
+				break;
+			case "set_follow_up_mode":
 				session.setFollowUpMode(command.mode);
-				return this.success(id, "set_follow_up_mode");
-			}
+				break;
 
-			// =================================================================
-			// Compaction
-			// =================================================================
-
-			case "compact": {
-				const result = await session.compact(command.customInstructions);
-				return this.success(id, "compact", result);
-			}
-
-			case "set_auto_compaction": {
+			case "compact":
+				return ok(await session.compact(command.customInstructions));
+			case "set_auto_compaction":
 				session.setAutoCompactionEnabled(command.enabled);
-				return this.success(id, "set_auto_compaction");
-			}
-
-			// =================================================================
-			// Retry
-			// =================================================================
-
-			case "set_auto_retry": {
+				break;
+			case "set_auto_retry":
 				session.setAutoRetryEnabled(command.enabled);
-				return this.success(id, "set_auto_retry");
-			}
-
-			case "abort_retry": {
+				break;
+			case "abort_retry":
 				session.abortRetry();
-				return this.success(id, "abort_retry");
-			}
-
-			// =================================================================
-			// Bash
-			// =================================================================
-
-			case "bash": {
-				const result = await session.executeBash(command.command);
-				return this.success(id, "bash", result);
-			}
-
-			case "abort_bash": {
+				break;
+			case "bash":
+				return ok(await session.executeBash(command.command));
+			case "abort_bash":
 				session.abortBash();
-				return this.success(id, "abort_bash");
-			}
+				break;
 
-			// =================================================================
-			// Session
-			// =================================================================
-
-			case "get_session_stats": {
-				const stats = session.getSessionStats();
-				return this.success(id, "get_session_stats", stats);
-			}
-
-			case "export_html": {
-				const path = await session.exportToHtml(command.outputPath);
-				return this.success(id, "export_html", { path });
-			}
-
-			case "switch_session": {
-				const cancelled = !(await session.switchSession(command.sessionPath));
-				this.syncScope();
-				return this.success(id, "switch_session", { cancelled });
-			}
-
+			case "get_session_stats":
+				return ok(session.getSessionStats());
+			case "export_html":
+				return ok({ path: await session.exportToHtml(command.outputPath) });
 			case "list_sessions": {
 				const manager = session.sessionManager;
 				const sessions = await SessionManager.list(manager.getCwd(), manager.getSessionDir());
@@ -694,55 +525,26 @@ export class RpcCommandHandler {
 					messageCount: s.messageCount,
 					firstMessage: s.firstMessage,
 				}));
-				return this.success(id, "list_sessions", { sessions: entries });
+				return ok({ sessions: entries });
 			}
-
-			case "fork": {
-				const result = await session.fork(command.entryId);
-				this.syncScope();
-				return this.success(id, "fork", { text: result.selectedText, cancelled: result.cancelled });
-			}
-
-			case "get_fork_messages": {
-				const messages = session.getUserMessagesForForking();
-				return this.success(id, "get_fork_messages", { messages });
-			}
-
-			case "get_last_assistant_text": {
-				const text = session.getLastAssistantText();
-				return this.success(id, "get_last_assistant_text", { text });
-			}
-
+			case "get_fork_messages":
+				return ok({ messages: session.getUserMessagesForForking() });
+			case "get_last_assistant_text":
+				return ok({ text: session.getLastAssistantText() });
 			case "set_session_name": {
 				const name = command.name.trim();
-				if (!name) {
-					return this.error(id, "set_session_name", "Session name cannot be empty");
-				}
+				if (!name) return fail("Session name cannot be empty");
 				session.setSessionName(name);
-				return this.success(id, "set_session_name");
+				break;
 			}
-
-			// =================================================================
-			// Messages
-			// =================================================================
-
-			case "get_messages": {
-				return this.success(id, "get_messages", { messages: session.messages });
-			}
-
-			// =================================================================
-			// Commands (available for invocation via prompt)
-			// =================================================================
-
-			case "get_commands": {
-				return this.success(id, "get_commands", { commands: buildRpcSlashCommands(session) });
-			}
-
-			default: {
-				const unknownCommand = command as { type: string };
-				return this.error(undefined, unknownCommand.type, `Unknown command: ${unknownCommand.type}`);
-			}
+			case "get_messages":
+				return ok({ messages: session.messages });
+			case "get_commands":
+				return ok({ commands: buildRpcSlashCommands(session) });
+			default:
+				return { ...fail(`Unknown command: ${kind}`), id: undefined };
 		}
+		return ok();
 	}
 
 	/**

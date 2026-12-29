@@ -3,7 +3,7 @@
  * [FROM]: Depends on @catui/tui (Container/Text/Spacer), config (VERSION/PACKAGE_NAME),
  *         theme, components/update-progress, controllers/release-channel, node:child_process (spawn)
  * [TO]: Consumed by modes/interactive/interactive-mode.ts (constructs one, delegates /update, /reinstall, startup check)
- * [HERE]: modes/interactive/controllers/self-update-controller.ts — P5 UI slice (UI02, 纯搬)
+ * [HERE]: modes/interactive/controllers/self-update-controller.ts — update prompts, progress and restart UI
  *
  * Extracted from InteractiveMode (P5 self-update). Owns the GitHub Releases-based update/reinstall workflow
  * and the startup version check — an ops flow that happens to use the TUI for prompts. Reads chat
@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import { CachedContainer, type Container, Spacer, Text } from "@catui/tui";
 import { PACKAGE_NAME, VERSION } from "../../../config.js";
 import { UpdateProgressComponent } from "../components/update-progress.js";
-import { theme } from "../theme/theme.js";
+import { theme, type ThemeColor } from "../theme/theme.js";
 import { fetchLatestRelease, type LatestRelease, RELEASES_PAGE_URL } from "./release-channel.js";
 
 function spawnNpm(args: string[]) {
@@ -38,6 +38,10 @@ function spawnNpm(args: string[]) {
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env,
   });
+}
+
+function installRelease(tarballUrl: string) {
+  return spawnNpm(["install", "-g", "--force", tarballUrl]);
 }
 
 /** Narrow capability seam: the chat/render/settings/selector capabilities the updater needs. */
@@ -74,6 +78,10 @@ export class SelfUpdateController {
     this.ctx.requestRender();
   }
 
+  private appendLine(color: ThemeColor, message: string): void {
+    this.chat.addChild(new Text(theme.fg(color, message), 1, 0));
+  }
+
   private renderProgress(progress: UpdateProgressComponent): void {
     if (this.chat instanceof CachedContainer) this.chat.markDirty(progress);
     this.render();
@@ -83,9 +91,7 @@ export class SelfUpdateController {
 
   async handleUpdateCommand(): Promise<void> {
     this.chat.addChild(new Spacer(1));
-    this.chat.addChild(
-      new Text(theme.fg("accent", "◌ Checking for updates..."), 1, 0),
-    );
+    this.appendLine("accent", "◌ Checking for updates...");
     this.render();
 
     try {
@@ -142,46 +148,20 @@ export class SelfUpdateController {
       this.chat.addChild(new Text(lines.join("\n"), 1, 0));
     } catch (error) {
       this.chat.addChild(new Spacer(1));
-      this.chat.addChild(
-        new Text(
-          theme.fg(
-            "warning",
-            `× Update failed: ${error instanceof Error ? error.message : "Unknown error"}`,
-          ),
-          1,
-          0,
-        ),
-      );
-      this.chat.addChild(
-        new Text(
-          theme.fg(
-            "dim",
-            `Visit ${RELEASES_PAGE_URL} to check manually`,
-          ),
-          1,
-          0,
-        ),
-      );
+      this.appendLine("warning", `× Update failed: ${error instanceof Error ? error.message : "Unknown error"}`);
+      this.appendLine("dim", `Visit ${RELEASES_PAGE_URL} to check manually`);
     }
 
     this.render();
   }
 
   /**
-   * Handle /reinstall command - force clean reinstall from the latest GitHub Release tarball.
+   * Handle /reinstall command - force clean reinstall.
    */
   async handleReinstallCommand(): Promise<void> {
     this.chat.addChild(new Spacer(1));
-    this.chat.addChild(
-      new Text(theme.fg("accent", "◌ Force Reinstalling Catui..."), 1, 0),
-    );
-    this.chat.addChild(
-      new Text(
-        theme.fg("dim", "This will uninstall and reinstall with cache cleared."),
-        1,
-        0,
-      ),
-    );
+    this.appendLine("accent", "◌ Force Reinstalling Catui...");
+    this.appendLine("dim", "This will uninstall and reinstall with cache cleared.");
     this.render();
 
     let installTarget: string | undefined;
@@ -191,13 +171,7 @@ export class SelfUpdateController {
       installTarget = undefined;
     }
     if (!installTarget) {
-      this.chat.addChild(
-        new Text(
-          theme.fg("warning", `× Could not find the latest GitHub release. Check ${RELEASES_PAGE_URL}`),
-          1,
-          0,
-        ),
-      );
+      this.appendLine("warning", `× Could not find the latest GitHub release. Check ${RELEASES_PAGE_URL}`);
       this.render();
       return;
     }
@@ -207,79 +181,57 @@ export class SelfUpdateController {
 
     uninstall.on("close", (code) => {
       if (code !== 0) {
-        this.chat.addChild(
-          new Text(theme.fg("warning", `× Uninstall failed (exit code ${code}), continuing anyway...`), 1, 0),
-        );
+        this.appendLine("warning", `× Uninstall failed (exit code ${code}), continuing anyway...`);
         this.render();
       }
 
       // Step 2: Clear cache
-      this.chat.addChild(
-        new Text(theme.fg("dim", "◌ Clearing npm cache..."), 1, 0),
-      );
+      this.appendLine("dim", "◌ Clearing npm cache...");
       this.render();
 
       const cacheClean = spawnNpm(["cache", "clean", "--force"]);
 
       cacheClean.on("close", () => {
         // Step 3: Reinstall
-        this.chat.addChild(
-          new Text(theme.fg("dim", "◌ Installing latest version..."), 1, 0),
-        );
+        this.appendLine("dim", "◌ Installing latest version...");
         this.render();
 
-        const install = spawnNpm(["install", "-g", "--force", installTarget]);
+        const install = installRelease(installTarget);
 
         install.on("close", (installCode) => {
           if (installCode === 0) {
-            this.chat.addChild(
-              new Text(theme.fg("success", "☻ Catui reinstalled successfully!"), 1, 0),
-            );
-            this.chat.addChild(
-              new Text(theme.fg("accent", "Press 'R' to restart Catui"), 1, 0),
-            );
+            this.appendLine("success", "☻ Catui reinstalled successfully!");
+            this.appendLine("accent", "Press 'R' to restart Catui");
             this.render();
 
-            // Wait for R to restart
-            const waitForRestart = async () => {
-              const key = await this.waitForKeyPress(["r", "R", "q", "Q", "\x03"] as const);
-              if (key === "r" || key === "R") {
-                this.restartCatui();
-              } else {
-                process.exit(0);
-              }
-            };
-            waitForRestart();
+            void this.waitForRestart(false);
           } else {
-            this.chat.addChild(
-              new Text(theme.fg("warning", `× Reinstall failed (exit code ${installCode})`), 1, 0),
-            );
-            this.chat.addChild(
-              new Text(
-                theme.fg("dim", `Try running manually: npm uninstall -g ${PACKAGE_NAME} && npm install -g ${installTarget}`),
-                1,
-                0,
-              ),
-            );
+            this.appendLine("warning", `× Reinstall failed (exit code ${installCode})`);
+            this.appendLine("dim", `Try running manually: npm uninstall -g ${PACKAGE_NAME} && npm install -g ${installTarget}`);
             this.render();
           }
         });
 
         install.on("error", (err) => {
-          this.chat.addChild(
-            new Text(theme.fg("warning", `× Install failed: ${err.message}`), 1, 0),
-          );
+          this.appendLine("warning", `× Install failed: ${err.message}`);
           this.render();
         });
       });
     });
 
     uninstall.on("error", (err) => {
-      this.chat.addChild(
-        new Text(theme.fg("warning", `× Uninstall failed: ${err.message}`), 1, 0),
-      );
+      this.appendLine("warning", `× Uninstall failed: ${err.message}`);
       this.render();
     });
+  }
+
+  private shouldOfferUpdate(release: LatestRelease | undefined): release is LatestRelease {
+    if (!release || this.ctx.getSkippedVersion() === release.version) return false;
+    return this.compareVersion(release.version, VERSION) > 0;
+  }
+
+  private updateTitle(latestVersion: string): string {
+    return `${theme.fg("accent", "↑ Update available")}\n${theme.fg("dim", `v${VERSION} → v${latestVersion}`)}`;
   }
 
   /**
@@ -294,13 +246,8 @@ export class SelfUpdateController {
 
     try {
       const release = await this.fetchLatestReleaseIfAllowed();
-      if (!release) return;
+      if (!this.shouldOfferUpdate(release)) return;
       const latestVersion = release.version;
-
-      const skippedVersion = this.ctx.getSkippedVersion();
-      if (skippedVersion === latestVersion) return;
-
-      if (this.compareVersion(latestVersion, VERSION) <= 0) return;
 
       if (autoUpdate === "always") {
         // Silent background install — no prompt, no interaction
@@ -309,7 +256,7 @@ export class SelfUpdateController {
       }
 
       // "prompt" mode: show selector dialog
-      const title = `${theme.fg("accent", "↑ Update available")}\n${theme.fg("dim", `v${VERSION} → v${latestVersion}`)}`;
+      const title = this.updateTitle(latestVersion);
 
       const choice = await this.ctx.showSelector(title, [
         "Update now and restart",
@@ -324,9 +271,7 @@ export class SelfUpdateController {
       } else if (choice.includes("Skip")) {
         this.ctx.setSkippedVersion(latestVersion);
         this.chat.addChild(new Spacer(1));
-        this.chat.addChild(
-          new Text(theme.fg("dim", `» Skipped version ${latestVersion}. You won't be prompted again.`), 1, 0),
-        );
+        this.appendLine("dim", `» Skipped version ${latestVersion}. You won't be prompted again.`);
         this.render();
       }
     } catch {
@@ -345,13 +290,8 @@ export class SelfUpdateController {
     this.pollTimer = setInterval(async () => {
       try {
         const release = await this.fetchLatestReleaseIfAllowed();
-        if (!release) return;
+        if (!this.shouldOfferUpdate(release)) return;
         const latestVersion = release.version;
-
-        const skippedVersion = this.ctx.getSkippedVersion();
-        if (skippedVersion === latestVersion) return;
-
-        if (this.compareVersion(latestVersion, VERSION) <= 0) return;
 
         // Already installed this version this session (awaiting restart) — don't
         // reinstall it every 30 minutes.
@@ -391,18 +331,19 @@ export class SelfUpdateController {
    * notification banner. No interactive prompts — user discovers it passively.
    */
   private async silentInstall(release: LatestRelease): Promise<void> {
+    const latestVersion = release.version;
     return new Promise((resolve) => {
-      const child = spawnNpm(["install", "-g", "--force", release.tarballUrl]);
+      const child = installRelease(release.tarballUrl);
       child.stdout?.resume();
       child.stderr?.resume();
       let settled = false;
       child.on("close", (code) => {
         if (settled) return;
         settled = true;
-        if (code === 0) this.lastSilentInstallVersion = release.version;
+        if (code === 0) this.lastSilentInstallVersion = latestVersion;
         this.chat.addChild(new Spacer(1));
         this.chat.addChild(new Text(code === 0
-          ? `${theme.fg("success", "☻ Update installed")}\n${theme.fg("dim", `v${release.version} · Restart to apply.`)}`
+          ? `${theme.fg("success", "☻ Update installed")}\n${theme.fg("dim", `v${latestVersion} · Restart to apply.`)}`
           : `${theme.fg("error", "× Background update failed")}\n${theme.fg("dim", `Exit code ${code} · /update to retry`)}`, 1, 0));
         this.render();
         resolve();
@@ -417,155 +358,81 @@ export class SelfUpdateController {
   private async showUpdateOptions(release: LatestRelease): Promise<void> {
     const latestVersion = release.version;
     const autoUpdate = this.ctx.getAutoUpdate();
-    const skippedVersion = this.ctx.getSkippedVersion();
-
-    // If user has already skipped this version, offer options to clear it
-    if (skippedVersion === latestVersion) {
-      const title = `${theme.fg("accent", "Update Skipped")}\n\n${theme.fg("dim", `You previously chose to skip version ${latestVersion}.`)}\n${theme.fg("dim", `Current: ${VERSION}`)}\n${theme.fg("success", `Latest:  ${latestVersion}`)}\n\n${theme.fg("dim", "What would you like to do?")}`;
-
-      const skipOptions = [
+    const skipped = this.ctx.getSkippedVersion() === latestVersion;
+    let choice: string | undefined;
+    if (skipped) {
+      const title = [
+        theme.fg("accent", "Update Skipped"),
+        "",
+        theme.fg("dim", `You previously chose to skip version ${latestVersion}.`),
+        theme.fg("dim", `Current: ${VERSION}`),
+        theme.fg("success", `Latest:  ${latestVersion}`),
+        "",
+        theme.fg("dim", "What would you like to do?"),
+      ].join("\n");
+      choice = await this.ctx.showSelector(title, [
         "1. Update now",
         "2. Clear skip and enable auto-update",
         "3. Continue without updating",
-      ];
-
-      const skipChoice = await this.ctx.showSelector(title, skipOptions);
-
-      if (!skipChoice) {
-        this.chat.addChild(
-          new Text(theme.fg("dim", "Returning to chat..."), 1, 0),
-        );
-        this.render();
-        return;
-      }
-
-      if (skipChoice.includes("Update now")) {
-        await this.performUpdate(release);
-        return;
-      } else if (skipChoice.includes("Clear skip")) {
-        this.ctx.setSkippedVersion(undefined);
-        this.ctx.setAutoUpdate("always");
-        this.chat.addChild(new Spacer(1));
-        this.chat.addChild(
-          new Text(
-            theme.fg("success", "☻ Skip cleared! Auto-update enabled. Catui will check for updates on startup."),
-            1,
-            0,
-          ),
-        );
-        this.render();
-        // Proceed with update
-        await this.performUpdate(release);
-        return;
-      }
-      // Continue without updating
-      this.chat.addChild(
-        new Text(theme.fg("dim", "Continuing without update..."), 1, 0),
-      );
-      this.render();
-      return;
-    }
-
-    // Build title with version info
-    const title = `${theme.fg("accent", "↑ Update available")}\n${theme.fg("dim", `v${VERSION} → v${latestVersion}`)}`;
-
-    // Build options list with consistent numbering
-    const options: string[] = [];
-    options.push("1. Update now and restart");
-    options.push("2. Exit and I'll update manually");
-    options.push("3. Skip this version");
-
-    // Add auto-update toggle option
-    if (autoUpdate !== "always") {
-      options.push("4. Enable auto-update");
+      ]);
     } else {
-      options.push("4. Disable auto-update");
+      const title = this.updateTitle(latestVersion);
+      const enabled = autoUpdate === "always";
+      const subtitle = enabled
+        ? theme.fg("success", "● Auto-update is enabled")
+        : theme.fg("dim", "○ Auto-update is disabled");
+      choice = await this.ctx.showSelector(`${title}\n\n${subtitle}`, [
+        "1. Update now and restart",
+        "2. Exit and I'll update manually",
+        "3. Skip this version",
+        enabled ? "4. Disable auto-update" : "4. Enable auto-update",
+      ]);
     }
-
-    // Add status subtitle
-    const subtitle = autoUpdate === "always"
-      ? `\n\n${theme.fg("success", "● Auto-update is enabled")}`
-      : `\n\n${theme.fg("dim", "○ Auto-update is disabled")}`;
-
-    const choice = await this.ctx.showSelector(title + subtitle, options);
 
     if (!choice) {
-      // User cancelled, return to chat
-      this.chat.addChild(
-        new Text(theme.fg("dim", "Returning to chat..."), 1, 0),
-      );
+      this.appendLine("dim", "Returning to chat...");
       this.render();
-      return;
-    }
-
-    if (choice.includes("Update now")) {
+    } else if (choice.includes("Update now")) {
+      await this.performUpdate(release);
+    } else if (skipped && !choice.includes("Clear skip")) {
+      this.appendLine("dim", "Continuing without update...");
+      this.render();
+    } else if (skipped || choice.includes("Enable auto-update")) {
+      if (skipped) this.ctx.setSkippedVersion(undefined);
+      this.ctx.setAutoUpdate("always");
+      this.chat.addChild(new Spacer(1));
+      this.appendLine("success", skipped
+        ? "☻ Skip cleared! Auto-update enabled. Catui will check for updates on startup."
+        : "☻ Auto-update enabled! Catui will check for updates on startup.");
+      this.render();
       await this.performUpdate(release);
     } else if (choice.includes("Exit")) {
-      this.chat.addChild(new Spacer(1));
-      this.chat.addChild(
-        new Text(
-          theme.fg("accent", "◌ Exiting. Run this command to update:"),
-          1,
-          0,
-        ),
-      );
-      this.chat.addChild(
-        new Text(
-          theme.fg("dim", `  npm install -g ${release.tarballUrl}`),
-          1,
-          0,
-        ),
-      );
-      this.render();
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await this.showManualUpdate(release);
       process.exit(0);
     } else if (choice.includes("Skip")) {
       this.ctx.setSkippedVersion(latestVersion);
       this.chat.addChild(new Spacer(1));
-      this.chat.addChild(
-        new Text(
-          theme.fg("dim", `» Skipped version ${latestVersion}. You won't be prompted for this version again.`),
-          1,
-          0,
-        ),
-      );
-      this.chat.addChild(
-        new Text(
-          theme.fg("dim", "   You can clear this skip later from settings."),
-          1,
-          0,
-        ),
-      );
+      this.appendLine("dim", `» Skipped version ${latestVersion}. You won't be prompted for this version again.`);
+      this.appendLine("dim", "   You can clear this skip later from settings.");
       this.render();
-    } else if (choice.includes("Enable auto-update")) {
-      this.ctx.setAutoUpdate("always");
-      this.chat.addChild(new Spacer(1));
-      this.chat.addChild(
-        new Text(
-          theme.fg("success", "☻ Auto-update enabled! Catui will check for updates on startup."),
-          1,
-          0,
-        ),
-      );
-      this.render();
-      // Proceed with update after enabling auto-update
-      await this.performUpdate(release);
     } else if (choice.includes("Disable auto-update")) {
       this.ctx.setAutoUpdate("prompt");
       this.chat.addChild(new Spacer(1));
-      this.chat.addChild(
-        new Text(
-          theme.fg("dim", "☻ Auto-update disabled. You'll be prompted when updates are available."),
-          1,
-          0,
-        ),
-      );
+      this.appendLine("dim", "☻ Auto-update disabled. You'll be prompted when updates are available.");
       this.render();
     }
   }
 
+  private showManualUpdate(release: LatestRelease): Promise<void> {
+    this.chat.addChild(new Spacer(1));
+    this.appendLine("accent", "◌ Exiting. Run this command to update:");
+    this.appendLine("dim", `  npm install -g ${release.tarballUrl}`);
+    this.render();
+    return new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+
   /**
-   * Perform the update by installing the release tarball.
+   * Install the selected release tarball.
    */
   private async performUpdate(release: LatestRelease, retryCount = 0): Promise<void> {
     const latestVersion = release.version;
@@ -576,7 +443,7 @@ export class SelfUpdateController {
     this.render();
 
     return new Promise((resolve) => {
-      const child = spawnNpm(["install", "-g", "--force", release.tarballUrl]);
+      const child = installRelease(release.tarballUrl);
       child.stdout?.resume();
 
       let errorOutput = "";
@@ -586,101 +453,54 @@ export class SelfUpdateController {
         errorOutput += data.toString();
       });
 
-      child.on("close", async (code) => {
-        if (settled) return;
+      // Both error and close can fire for one child process.
+      const finish = (success: boolean) => {
+        if (settled) return false;
         settled = true;
-        progress.finish(code === 0);
+        progress.finish(success);
         this.activeProgress.delete(progress);
         this.renderProgress(progress);
+        return true;
+      };
+      const fail = (message: string, detail: string) => {
+        this.appendLine("warning", message);
+        this.appendLine("dim", detail);
+        this.render();
+        resolve();
+        void this.showRetryOptions(release, retryCount);
+      };
+
+      child.on("close", async (code) => {
+        if (!finish(code === 0)) return;
         if (code === 0) {
           this.chat.addChild(new Spacer(1));
-          this.chat.addChild(
-            new Text(
-              theme.fg("dim", "R restart · Ctrl+C exit"),
-              1,
-              0,
-            ),
-          );
-
+          this.appendLine("dim", "R restart · Ctrl+C exit");
           this.render();
-
-          // Wait for user to press R to restart
-          const waitForRestart = async () => {
-            const key = await this.waitForKeyPress(["r", "R", "q", "Q", "\x03"] as const);
-            if (key === "r" || key === "R") {
-              this.chat.addChild(
-                new Text(
-                  theme.fg("dim", "◌ Restarting Catui..."),
-                  1,
-                  0,
-                ),
-              );
-              this.render();
-              // Use the improved restart method
-              this.restartCatui();
-            } else {
-              process.exit(0);
-            }
-          };
-
-          waitForRestart().then(() => resolve());
+          this.waitForRestart(true).then(() => resolve());
         } else {
-          this.chat.addChild(
-            new Text(
-              theme.fg("warning", `× Update failed (exit code ${code})`),
-              1,
-              0,
-            ),
-          );
-          const detail = errorOutput.trim()
-            ? errorOutput.trim().split("\n").slice(-5).join("\n")
-            : "";
-          this.chat.addChild(
-            new Text(
-              theme.fg(
-                "dim",
-                detail ||
-                  "This may be a network issue or permissions problem.",
-              ),
-              1,
-              0,
-            ),
-          );
-          this.render();
-          resolve();
-
-          // Offer retry option
-          this.showRetryOptions(release, retryCount);
+          const detail = errorOutput.trim().split("\n").slice(-5).join("\n");
+          fail(`× Update failed (exit code ${code})`, detail || "This may be a network issue or permissions problem.");
         }
       });
 
       child.on("error", async (err) => {
-        if (settled) return;
-        settled = true;
-        progress.finish(false);
-        this.activeProgress.delete(progress);
-        this.renderProgress(progress);
-        this.chat.addChild(
-          new Text(
-            theme.fg("warning", `× Failed to run npm: ${err.message}`),
-            1,
-            0,
-          ),
-        );
-        this.chat.addChild(
-          new Text(
-            theme.fg("dim", "Make sure npm is installed and in your PATH."),
-            1,
-            0,
-          ),
-        );
-        this.render();
-        resolve();
-
-        // Offer retry option
-        this.showRetryOptions(release, retryCount);
+        if (!finish(false)) return;
+        fail(`× Failed to run npm: ${err.message}`, "Make sure npm is installed and in your PATH.");
       });
     });
+  }
+
+  private async waitForRestart(announce: boolean): Promise<void> {
+    const key = await this.waitForKeyPress(["r", "R", "q", "Q", "\x03"] as const);
+    if (key === "r" || key === "R") {
+      if (announce) {
+        this.appendLine("dim", "◌ Restarting Catui...");
+        this.render();
+      }
+      this.restartCatui();
+    } else {
+      process.exit(0);
+    }
   }
 
   /**
@@ -699,40 +519,12 @@ export class SelfUpdateController {
       if (retryCount < 3) {
         await this.performUpdate(release, retryCount + 1);
       } else {
-        this.chat.addChild(
-          new Text(
-            theme.fg("dim", "Multiple retry attempts failed. Please try updating manually."),
-            1,
-            0,
-          ),
-        );
-        this.chat.addChild(
-          new Text(
-            theme.fg("dim", `  npm install -g ${release.tarballUrl}`),
-            1,
-            0,
-          ),
-        );
+        this.appendLine("dim", "Multiple retry attempts failed. Please try updating manually.");
+        this.appendLine("dim", `  npm install -g ${release.tarballUrl}`);
         this.render();
       }
     } else {
-      this.chat.addChild(new Spacer(1));
-      this.chat.addChild(
-        new Text(
-          theme.fg("accent", "◌ Exiting. Run this command to update:"),
-          1,
-          0,
-        ),
-      );
-      this.chat.addChild(
-        new Text(
-          theme.fg("dim", `  npm install -g ${release.tarballUrl}`),
-          1,
-          0,
-        ),
-      );
-      this.render();
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await this.showManualUpdate(release);
       process.exit(0);
     }
   }
@@ -804,28 +596,9 @@ export class SelfUpdateController {
    * Tries to detect the correct command to restart.
    */
   private restartCatui(): void {
-    // Try to detect how Catui was launched
-    const execArgv = process.argv;
-    const cmd = execArgv[0]; // e.g., /usr/local/bin/catui or node
-    const args = execArgv.slice(1);
-
-    // Check if running as global CLI (catui/catui) or via node (node dist/cli.js)
-    const isGlobalCli = cmd.includes("catui") || cmd.includes("catui");
-
-    if (isGlobalCli) {
-      // Running as global CLI command
-      spawn(cmd, args, {
-        detached: true,
-        stdio: "ignore",
-      }).unref();
-    } else {
-      // Running via node (development or bundled)
-      spawn(process.execPath, execArgv.slice(1), {
-        detached: true,
-        stdio: "ignore",
-      }).unref();
-    }
-
+    const [launcher, ...args] = process.argv;
+    const command = launcher.includes("catui") ? launcher : process.execPath;
+    spawn(command, args, { detached: true, stdio: "ignore" }).unref();
     process.exit(0);
   }
 

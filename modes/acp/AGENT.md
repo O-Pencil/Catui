@@ -3,7 +3,7 @@
 > P2 | Parent: ../AGENT.md
 
 Member List
-acp-mode.ts: ACP protocol integration, @agentclientprotocol/sdk implementation, Agent Communication Protocol handler, /session status includes last loop result. Extension lifecycle aligned with interactive mode: bindSession emits session_ready; activateSession re-emits session_ready after switchSession so memory/soul/presence/interview rebuild context. ExtensionUIContext degrades select/confirm/input/editor to safe defaults (ACP has no interactive surface) instead of throwing, so non-interactive extensions keep contributing context.
+acp-mode.ts: runAcpMode() binds CatuiAgent to ACP stdin and stdout. The adapter projects new and loaded sessions, dispatches slash commands including /session loop summaries, and enforces ask, read-only and bypass modes. Binding a session and switching during activation emit session_ready for extensions. The UI supplies non-interactive defaults. Bootstrap sends metadata and available commands before replaying history. Live updates stream immediately.
 
 Rule: Members complete, one item per line, parent links valid, precise terms first
 

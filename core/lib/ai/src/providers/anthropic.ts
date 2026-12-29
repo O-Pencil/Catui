@@ -1,8 +1,8 @@
 /**
  * [WHO]: AnthropicOptions, streamAnthropic, streamSimpleAnthropic
- * [FROM]: Depends on @anthropic-ai/sdk, ../env-api-keys.js, ../models.js, ../utils/event-stream.js, ../utils/json-parse.js
- * [TO]: Consumed by core/lib/ai/src/index.ts
- * [HERE]: core/lib/ai/src/providers/anthropic.ts -
+ * [FROM]: Anthropic SDK, Copilot headers, model costs, stream lifecycle and shared message transforms
+ * [TO]: Lazy provider registry and direct SDK callers
+ * [HERE]: core/lib/ai/src/providers/anthropic.ts - Messages streaming adapter
  */
 
 import Anthropic from "@anthropic-ai/sdk";
@@ -14,8 +14,6 @@ import type {
 import { getEnvApiKey } from "../env-api-keys.js";
 import { calculateCost } from "../models.js";
 import type {
-	Api,
-	AssistantMessage,
 	CacheRetention,
 	Context,
 	DocumentContent,
@@ -32,6 +30,7 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../types.js";
+import { copyErrorHeaders, createOutput, failStream, finishStream } from "../stream-message.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { parseStreamingJson } from "../utils/json-parse.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
@@ -229,23 +228,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicOpti
 	const stream = new AssistantMessageEventStream();
 
 	(async () => {
-		const output: AssistantMessage = {
-			role: "assistant",
-			content: [],
-			api: model.api as Api,
-			provider: model.provider,
-			model: model.id,
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now(),
-		};
+		const output = createOutput(model);
 
 		try {
 			const apiKey = options?.apiKey ?? getEnvApiKey(model.provider) ?? "";
@@ -429,31 +412,9 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicOpti
 				}
 			}
 
-			if (options?.signal?.aborted) {
-				throw new Error("Request was aborted");
-			}
-
-			if (output.stopReason === "aborted" || output.stopReason === "error") {
-				throw new Error("An unknown error occurred");
-			}
-
-			stream.push({ type: "done", reason: output.stopReason, message: output });
-			stream.end();
+			finishStream(stream, output, options?.signal);
 		} catch (error) {
-			for (const block of output.content) delete (block as any).index;
-			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-			output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-			// Extract HTTP headers from API errors for retry-after support
-			if (error && typeof error === "object" && "headers" in error) {
-				const headers = (error as { headers: Record<string, string> }).headers;
-				if (headers && typeof headers === "object") {
-					output.errorHeaders = Object.fromEntries(
-						Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]),
-					);
-				}
-			}
-			stream.push({ type: "error", reason: output.stopReason, error: output });
-			stream.end();
+			failStream(stream, output, options, error, copyErrorHeaders);
 		}
 	})();
 

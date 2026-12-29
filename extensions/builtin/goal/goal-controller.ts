@@ -1,6 +1,6 @@
 /**
  * [WHO]: GoalController class - per-thread runtime; serializes goal mutations via mutex; tracks per-turn accounting (on_turn_end); dispatches pull-model continuations at the agent idle point (maybe_dispatch_continuation) and budget-limit steering
- * [FROM]: Depends on ./goal-store, ./goal-types, ./goal-prompts, ./goal-format, core/extensions-host/types (ExtensionAPI)
+ * [FROM]: Depends on ./goal-store, ./goal-types, ./goal-prompts and extension continuation leases
  * [TO]: Consumed by ./index (lifecycle hooks) and ./goal-tools / ./goal-command (mutations)
  * [HERE]: extensions/builtin/goal/goal-controller.ts - per-thread state, exclusive continuation ownership, scoped cancellation and run-level limits
  */
@@ -10,6 +10,7 @@ import {
 	isActiveStatus,
 	type GoalControllerState,
 	type GoalRunKind,
+	type GoalSetMode,
 	type GoalTurnAccounting,
 	type ThreadGoal,
 	type ThreadGoalStatus,
@@ -110,6 +111,13 @@ export class GoalController {
 		this.api.sendUserMessage(tagged, { deliverAs: "followUp" });
 	}
 
+	private resetContinuationCounts(): void {
+		this.state.idleContinuationDispatched = false;
+		this.state.pendingContinuationDispatch = false;
+		this.state.consecutiveIdleContinuations = 0;
+		this.totalContinuationTurns = 0;
+	}
+
 	constructor(private readonly api: ExtensionAPI, private readonly threadId: string) {
 		this.store = new GoalStore(api.agentDir, threadId);
 	}
@@ -145,36 +153,23 @@ export class GoalController {
 	 */
 	async set_objective(
 		objective: string,
-		mode: "ConfirmIfExists" | "ReplaceExisting" | "UpdateExisting",
+		mode: GoalSetMode,
 		options: {
 			status?: ThreadGoalStatus;
 			tokenBudget?: number | null;
 		} = {},
 	): Promise<{ kind: "ok" | "confirm_required" | "blocked_existing"; goal: ThreadGoal | null; replaced: boolean }> {
 		return this.withLock(() => {
-			if (mode === "ConfirmIfExists") {
-				const existing = this.store.get_goal();
+			if (mode === "ConfirmIfExists" || mode === "ReplaceExisting") {
+				const existing = mode === "ConfirmIfExists" ? this.store.get_goal() : null;
 				if (existing && existing.status !== "complete") {
 					return { kind: "confirm_required" as const, goal: existing, replaced: false };
 				}
 				const created = this.store.replace_goal(objective, "active", options.tokenBudget ?? null);
 				this.cancelContinuation();
 				this.activateContinuation();
-				this.state.idleContinuationDispatched = false;
-				this.state.pendingContinuationDispatch = false;
-				this.state.consecutiveIdleContinuations = 0;
-				this.totalContinuationTurns = 0;
-				return { kind: "ok" as const, goal: created, replaced: existing !== null };
-			}
-			if (mode === "ReplaceExisting") {
-				const replaced = this.store.replace_goal(objective, "active", options.tokenBudget ?? null);
-				this.cancelContinuation();
-				this.activateContinuation();
-				this.state.idleContinuationDispatched = false;
-				this.state.pendingContinuationDispatch = false;
-				this.state.consecutiveIdleContinuations = 0;
-				this.totalContinuationTurns = 0;
-				return { kind: "ok" as const, goal: replaced, replaced: true };
+				this.resetContinuationCounts();
+				return { kind: "ok" as const, goal: created, replaced: mode === "ReplaceExisting" || existing !== null };
 			}
 			const next = this.store.update_goal({
 				objective,
@@ -186,10 +181,7 @@ export class GoalController {
 			}
 			this.cancelContinuation();
 			if (isActiveStatus(next.status)) this.activateContinuation();
-			this.state.idleContinuationDispatched = false;
-			this.state.pendingContinuationDispatch = false;
-			this.state.consecutiveIdleContinuations = 0;
-			this.totalContinuationTurns = 0;
+			this.resetContinuationCounts();
 			return { kind: "ok" as const, goal: next, replaced: false };
 		});
 	}
@@ -202,10 +194,7 @@ export class GoalController {
 			this.requested = false;
 			this.state.currentTurn = null;
 			this.state.budgetLimitReportedGoalId = null;
-			this.state.idleContinuationDispatched = false;
-			this.state.pendingContinuationDispatch = false;
-			this.state.consecutiveIdleContinuations = 0;
-			this.totalContinuationTurns = 0;
+			this.resetContinuationCounts();
 			return ok;
 		});
 	}
@@ -235,11 +224,8 @@ export class GoalController {
 			const created = this.store.insert_goal(objective, "active", tokenBudget);
 			if (created) {
 				this.activateContinuation();
-				this.state.idleContinuationDispatched = false;
-				this.state.pendingContinuationDispatch = false;
-				this.state.consecutiveIdleContinuations = 0;
+				this.resetContinuationCounts();
 				this.state.budgetLimitReportedGoalId = null;
-				this.totalContinuationTurns = 0;
 			}
 			return created;
 		});
@@ -265,31 +251,12 @@ export class GoalController {
 		});
 	}
 
-	/** Hook: turn_start. Marks the current turn as goal-active if goal is active.
-	 *  Uses pendingContinuationDispatch to distinguish user-initiated turns from
-	 *  continuation-triggered turns. User turns reset the consecutive continuation
-	 *  counter; continuation turns increment it. */
+	/** Record all turns, but exclude plan and review work from goal accounting. */
 	on_turn_start(turnId: string, runKind: GoalRunKind, totalTokensAtStart: number): void {
-		// Distinguish user turns from continuation turns
 		this.state.idleContinuationDispatched = false;
 		const goal = this.store.get_goal();
-		const isPlan = runKind === "plan";
-		const isReview = runKind === "review";
-		if (!goal || isPlan || isReview) {
-			this.state.currentTurn = {
-				turnId,
-				activeGoalId: null,
-				tokensAtStart: totalTokensAtStart,
-				tokensNow: totalTokensAtStart,
-				tokensLastAccounted: totalTokensAtStart,
-				turnStartedAt: Date.now(),
-				lastAccountedAt: Date.now(),
-				runKind,
-				budgetLimitReported: false,
-			};
-			return;
-		}
-		const isEligible = isActiveStatus(goal.status) || goal.status === "budget_limited";
+		const isEligible = goal && runKind !== "plan" && runKind !== "review" &&
+			(isActiveStatus(goal.status) || goal.status === "budget_limited");
 		this.state.currentTurn = {
 			turnId,
 			activeGoalId: isEligible ? goal.goal_id : null,

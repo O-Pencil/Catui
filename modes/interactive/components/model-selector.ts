@@ -1,29 +1,19 @@
 /**
  * [WHO]: Provides ModelSelectorComponent — model picker UI with scope/filter/add-OpenRouter/update-API-key affordances
  * [FROM]: Depends on @catui/ai, @catui/tui, model-registry types, theme,
- *         DynamicBorder, keybinding hints, selected-row presentation
- * [TO]: Consumed by modes/interactive/interactive-mode.ts and components/index.ts; emits selected
+ *         SearchableSelector, keybinding hints, selected-row presentation
+ * [TO]: Consumed by ModelOverlayController and components/index.ts; emits selected
  *       models only, while provider configuration is owned by the caller
  * [HERE]: modes/interactive/components/model-selector.ts — presentation component for model selection
  */
 
 import type { Model } from "@catui/ai/types";
 import { modelsAreEqual } from "@catui/ai/models";
-import {
-	Container,
-	type Focusable,
-	fuzzyFilter,
-	getEditorKeybindings,
-	Input,
-	matchesKey,
-	Spacer,
-	Text,
-	type TUI,
-} from "@catui/tui";
+import { getEditorKeybindings, type Input, matchesKey, Spacer, Text, type TUI } from "@catui/tui";
 import type { ModelRegistry } from "../../../core/model-registry.js";
 import { theme } from "../theme/theme.js";
 import { renderSelectedRows } from "./selected-row.js";
-import { DynamicBorder } from "./dynamic-border.js";
+import { SearchableSelector } from "./searchable-selector.js";
 import { keyHint } from "./keybinding-hints.js";
 
 interface ModelItem {
@@ -39,131 +29,47 @@ interface ScopedModelItem {
 
 type ModelScope = "all" | "scoped";
 
-export class ModelSelectorComponent extends Container implements Focusable {
+export class ModelSelectorComponent extends SearchableSelector<ModelItem> {
 	override render(width: number): string[] { return renderSelectedRows(super.render(width), width); }
-	private searchInput: Input;
-	private _focused = false;
-	private listContainer: Container;
 	private allModels: ModelItem[] = [];
 	private scopedModelItems: ModelItem[] = [];
-	private activeModels: ModelItem[] = [];
-	private filteredModels: ModelItem[] = [];
-	private selectedIndex = 0;
-	private currentModel?: Model<any>;
-	private modelRegistry: ModelRegistry;
-	private onSelectCallback: (model: Model<any>) => void;
-	private onCancelCallback: () => void;
 	private errorMessage?: string;
-	private tui: TUI;
-	private scopedModels: ReadonlyArray<ScopedModelItem>;
-	private scope: ModelScope = "all";
+	private scope: ModelScope;
 	private scopeText?: Text;
 	private scopeHintText?: Text;
-	private filterByProvider?: string;
-	/** When set, Ctrl+N runs this (parent closes selector and prompts for OpenRouter model id). */
-	private onAddOpenRouterModel?: () => void;
-	/** When set, Ctrl+K runs this (parent closes selector and prompts for API key). */
-	private onConfigureApiKey?: () => void;
-
-	get focused(): boolean {
-		return this._focused;
-	}
-
-	set focused(value: boolean) {
-		this._focused = value;
-		this.searchInput.focused = value;
-	}
 
 	constructor(
-		tui: TUI,
-		currentModel: Model<any> | undefined,
-		modelRegistry: ModelRegistry,
-		scopedModels: ReadonlyArray<ScopedModelItem>,
-		onSelect: (model: Model<any>) => void,
+		private readonly tui: TUI,
+		private readonly currentModel: Model<any> | undefined,
+		private readonly modelRegistry: ModelRegistry,
+		private readonly scopedModels: ReadonlyArray<ScopedModelItem>,
+		private readonly onSelectCallback: (model: Model<any>) => void,
 		onCancel: () => void,
 		initialSearchInput?: string,
-		filterByProvider?: string,
-		onAddOpenRouterModel?: () => void,
-		onConfigureApiKey?: () => void,
+		private readonly filterByProvider?: string,
+		private readonly onAddOpenRouterModel?: () => void,
+		private readonly onConfigureApiKey?: () => void,
 	) {
-		super();
-
-		this.tui = tui;
-		this.currentModel = currentModel;
-		this.modelRegistry = modelRegistry;
-		this.scopedModels = scopedModels;
-		this.filterByProvider = filterByProvider;
-		this.onAddOpenRouterModel = onAddOpenRouterModel;
-		this.onConfigureApiKey = onConfigureApiKey;
+		super(({ id, provider }) => `${id} ${provider}`, onCancel, "  No matching models");
 		this.scope = scopedModels.length > 0 && !filterByProvider ? "scoped" : "all";
-		this.onSelectCallback = onSelect;
-		this.onCancelCallback = onCancel;
-
-		this.addChild(new DynamicBorder());
-		this.addChild(new Spacer(1));
-
-		if (this.filterByProvider) {
-			this.addChild(
-				new Text(theme.fg("muted", `Provider: ${this.filterByProvider}`), 0, 0),
-			);
+		const headers: Text[] = [];
+		if (filterByProvider) {
+			headers.push(new Text(theme.fg("muted", `Provider: ${filterByProvider}`), 0, 0));
 		} else if (scopedModels.length > 0) {
 			this.scopeText = new Text(this.getScopeText(), 0, 0);
-			this.addChild(this.scopeText);
 			this.scopeHintText = new Text(this.getScopeHintText(), 0, 0);
-			this.addChild(this.scopeHintText);
-		}
-		this.addChild(new Spacer(1));
-
-		this.searchInput = new Input();
-		if (initialSearchInput) {
-			this.searchInput.setValue(initialSearchInput);
-		}
-		this.searchInput.onSubmit = () => {
-			if (this.filteredModels[this.selectedIndex]) {
-				void this.handleSelect(this.filteredModels[this.selectedIndex].model);
-			}
-		};
-		this.addChild(this.searchInput);
-
-		if (this.onAddOpenRouterModel) {
-			this.addChild(new Spacer(1));
-			this.addChild(
-				new Text(
-					theme.fg("muted", "Ctrl+N: add OpenRouter model by id (same as openrouter.ai)"),
-					0,
-					0,
-				),
-			);
+			headers.push(this.scopeText, this.scopeHintText);
 		}
 
-		if (this.onConfigureApiKey) {
-			this.addChild(new Spacer(1));
-			this.addChild(
-				new Text(
-					theme.fg("muted", "Ctrl+K: update API key for current provider"),
-					0,
-					0,
-				),
-			);
-		}
-
-		this.addChild(new Spacer(1));
-		this.addChild(
-			new Text(
-				theme.fg("muted", "Ctrl+R: refresh remote models (discovery)"),
-				0,
-				0,
-			),
-		);
-
-		this.listContainer = new Container();
-		this.addChild(this.listContainer);
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder());
+		const hints: string[] = [];
+		if (onAddOpenRouterModel) hints.push("Ctrl+N: add OpenRouter model by id (same as openrouter.ai)");
+		if (onConfigureApiKey) hints.push("Ctrl+K: update API key for current provider");
+		hints.push("Ctrl+R: refresh remote models (discovery)");
+		this.mountSearch(headers, initialSearchInput, hints);
 
 		this.loadModels().then(() => {
 			if (initialSearchInput) {
-				this.filterModels(initialSearchInput);
+				this.filter(initialSearchInput);
 			} else {
 				this.updateList();
 			}
@@ -190,8 +96,8 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		} catch (error) {
 			this.allModels = [];
 			this.scopedModelItems = [];
-			this.activeModels = [];
-			this.filteredModels = [];
+			this.items = [];
+			this.filteredItems = [];
 			this.errorMessage =
 				error instanceof Error ? error.message : String(error);
 			return;
@@ -211,15 +117,15 @@ export class ModelSelectorComponent extends Container implements Focusable {
 				model: scoped.model,
 			})),
 		);
-		this.activeModels =
+		this.items =
 			this.scope === "scoped" ? this.scopedModelItems : this.allModels;
 		if (this.filterByProvider) {
-			this.activeModels = this.allModels;
+			this.items = this.allModels;
 		}
-		this.filteredModels = this.activeModels;
+		this.filteredItems = this.items;
 		this.selectedIndex = Math.min(
 			this.selectedIndex,
-			Math.max(0, this.filteredModels.length - 1),
+			Math.max(0, this.filteredItems.length - 1),
 		);
 	}
 
@@ -254,104 +160,41 @@ export class ModelSelectorComponent extends Container implements Focusable {
 	private setScope(scope: ModelScope): void {
 		if (this.scope === scope) return;
 		this.scope = scope;
-		this.activeModels =
+		this.items =
 			this.scope === "scoped" ? this.scopedModelItems : this.allModels;
 		this.selectedIndex = 0;
-		this.filterModels(this.searchInput.getValue());
+		this.filter(this.searchInput.getValue());
 		if (this.scopeText) {
 			this.scopeText.setText(this.getScopeText());
 		}
 	}
 
-	private filterModels(query: string): void {
-		this.filteredModels = query
-			? fuzzyFilter(this.activeModels, query, ({ id, provider }) => `${id} ${provider}`)
-			: this.activeModels;
-		this.selectedIndex = Math.min(
-			this.selectedIndex,
-			Math.max(0, this.filteredModels.length - 1),
-		);
-		this.updateList();
+	protected formatRow(item: ModelItem, selected: boolean): string {
+		const isCurrent = modelsAreEqual(this.currentModel, item.model);
+		const needsKey = !this.modelRegistry.authStorage.hasAuth(item.provider);
+		const label = this.label(item.id, selected);
+		const providerBadge = theme.fg("muted", `[${item.provider}]`);
+		const discoveredBadge = item.model.source === "discovery" ? theme.fg("muted", " (remote)") : "";
+		const checkmark = isCurrent ? theme.fg("success", " current") : "";
+		const needsKeyHint = needsKey ? theme.fg("warning", " [needs API key]") : "";
+		return `${label} ${providerBadge}${discoveredBadge}${checkmark}${needsKeyHint}`;
 	}
 
-	private updateList(): void {
-		this.listContainer.clear();
-
-		const maxVisible = 10;
-		const startIndex = Math.max(
-			0,
-			Math.min(
-				this.selectedIndex - Math.floor(maxVisible / 2),
-				this.filteredModels.length - maxVisible,
-			),
-		);
-		const endIndex = Math.min(
-			startIndex + maxVisible,
-			this.filteredModels.length,
-		);
-
-		for (let index = startIndex; index < endIndex; index++) {
-			const item = this.filteredModels[index];
-			if (!item) continue;
-
-			const isSelected = index === this.selectedIndex;
-			const isCurrent = modelsAreEqual(this.currentModel, item.model);
-			const needsKey = !this.modelRegistry.authStorage.hasAuth(item.provider);
-
-			const prefix = isSelected
-				? theme.fg("accent", "->")
-				: "  ";
-			const modelText = isSelected
-				? theme.fg("accent", item.id)
-				: item.id;
-			const providerBadge = theme.fg("muted", `[${item.provider}]`);
-			const discoveredBadge =
-				item.model.source === "discovery" ? theme.fg("muted", " (remote)") : "";
-			const checkmark = isCurrent ? theme.fg("success", " current") : "";
-			const needsKeyHint = needsKey
-				? theme.fg("warning", " [needs API key]")
-				: "";
-
-			this.listContainer.addChild(
-				new Text(`${prefix}${modelText} ${providerBadge}${discoveredBadge}${checkmark}${needsKeyHint}`, 0, 0),
-			);
-		}
-
-		if (startIndex > 0 || endIndex < this.filteredModels.length) {
-			this.listContainer.addChild(
-				new Text(
-					theme.fg(
-						"muted",
-						`  (${this.selectedIndex + 1}/${this.filteredModels.length})`,
-					),
-					0,
-					0,
-				),
-			);
-		}
-
+	protected override addFooter(): void {
 		if (this.errorMessage) {
 			for (const line of this.errorMessage.split("\n")) {
 				this.listContainer.addChild(new Text(theme.fg("error", line), 0, 0));
 			}
-		} else if (this.filteredModels.length === 0) {
-			this.listContainer.addChild(
-				new Text(theme.fg("muted", "  No matching models"), 0, 0),
-			);
+		} else if (!this.filteredItems.length) {
+			super.addFooter();
 		} else {
-			const selected = this.filteredModels[this.selectedIndex];
+			const selected = this.filteredItems[this.selectedIndex];
 			this.listContainer.addChild(new Spacer(1));
-			this.listContainer.addChild(
-				new Text(
-					theme.fg("muted", `  Model Name: ${selected.model.name}`),
-					0,
-					0,
-				),
-			);
+			this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name: ${selected.model.name}`), 0, 0));
 		}
 	}
 
-	handleInput(keyData: string): void {
+	override handleInput(keyData: string): void {
 		const kb = getEditorKeybindings();
 		if (kb.matches(keyData, "tab")) {
 			if (!this.filterByProvider && this.scopedModelItems.length > 0) {
@@ -365,36 +208,15 @@ export class ModelSelectorComponent extends Container implements Focusable {
 			return;
 		}
 
-		if (kb.matches(keyData, "selectUp")) {
-			if (this.filteredModels.length === 0) return;
-			this.selectedIndex =
-				this.selectedIndex === 0
-					? this.filteredModels.length - 1
-					: this.selectedIndex - 1;
-			this.updateList();
-		} else if (kb.matches(keyData, "selectDown")) {
-			if (this.filteredModels.length === 0) return;
-			this.selectedIndex =
-				this.selectedIndex === this.filteredModels.length - 1
-					? 0
-					: this.selectedIndex + 1;
-			this.updateList();
-		} else if (kb.matches(keyData, "selectConfirm")) {
-			const selectedModel = this.filteredModels[this.selectedIndex];
-			if (selectedModel) {
-				void this.handleSelect(selectedModel.model);
-			}
-		} else if (kb.matches(keyData, "selectCancel")) {
-			this.onCancelCallback();
-		} else if (this.onAddOpenRouterModel && matchesKey(keyData, "ctrl+n")) {
+		if (this.handleNavigation(keyData, kb)) return;
+		if (this.onAddOpenRouterModel && matchesKey(keyData, "ctrl+n")) {
 			this.onAddOpenRouterModel();
 		} else if (this.onConfigureApiKey && matchesKey(keyData, "ctrl+k")) {
 			this.onConfigureApiKey();
 		} else if (matchesKey(keyData, "ctrl+r")) {
 			void this.refreshDiscovery();
 		} else {
-			this.searchInput.handleInput(keyData);
-			this.filterModels(this.searchInput.getValue());
+			this.search(keyData);
 		}
 	}
 
@@ -414,7 +236,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 			await this.modelRegistry.refreshWithDiscovery();
 			await this.loadModels();
 			if (this.searchInput.getValue()) {
-				this.filterModels(this.searchInput.getValue());
+				this.filter(this.searchInput.getValue());
 			} else {
 				this.updateList();
 			}
@@ -425,7 +247,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		this.tui.requestRender();
 	}
 
-	private async handleSelect(model: Model<any>): Promise<void> {
+	protected async select({ model }: ModelItem): Promise<void> {
 		try {
 			const refreshedModel =
 				this.modelRegistry.find(model.provider, model.id) ?? model;

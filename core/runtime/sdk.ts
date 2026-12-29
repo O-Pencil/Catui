@@ -19,7 +19,7 @@ import {
 import type { Message, Model } from "@catui/ai/types";
 import { streamSimple } from "@catui/ai/stream";
 import { createLocalModelStream } from "./local-model-budget.js";
-import { getAgentDir, getDocsPath } from "../../config.js";
+import { getDocsPath } from "../../config.js";
 import { AgentSession } from "./agent-session.js";
 import { resolveRoleModel } from "./model-routing.js";
 import type { Theme as ThemeContract } from "../theme-contract.js";
@@ -378,12 +378,6 @@ function normalizeSettingsManager(
     }
   }
   return fallback;
-}
-
-// Helper Functions
-
-function getDefaultAgentDir(): string {
-  return getAgentDir();
 }
 
 /**

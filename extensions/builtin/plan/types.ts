@@ -1,6 +1,6 @@
 /**
- * [WHO]: PlanModeState, PlanModeAttachment types, PlanModeConfig
- * [FROM]: Depends on core/extensions-host/types (EventBus reference)
+ * [WHO]: Plan state, persisted entries, permissions, configuration and teammate approval contracts
+ * [FROM]: Depends on core/runtime/event-bus for the session state map key
  * [TO]: Consumed by all plan extension modules
  * [HERE]: extensions/builtin/plan/types.ts - type definitions for plan mode
  */
@@ -57,54 +57,6 @@ export interface PlanSessionState {
 export type PlanStateMap = WeakMap<EventBus, PlanSessionState>;
 
 // ============================================================================
-// Plan File System
-// ============================================================================
-
-export interface PlanFileInfo {
-	slug: string;
-	path: string;
-	content: string | null;
-	exists: boolean;
-}
-
-// ============================================================================
-// Workflow Prompt Attachments
-// ============================================================================
-
-export type PlanAttachmentType = "plan_mode" | "plan_mode_exit" | "plan_mode_reentry" | "plan_file_reference";
-
-export interface PlanModeAttachment {
-	type: "plan_mode";
-	reminderType: "full" | "sparse";
-	isSubAgent: boolean;
-	planFilePath: string;
-	planExists: boolean;
-}
-
-export interface PlanModeReentryAttachment {
-	type: "plan_mode_reentry";
-	planFilePath: string;
-}
-
-export interface PlanModeExitAttachment {
-	type: "plan_mode_exit";
-	planFilePath: string;
-	planExists: boolean;
-}
-
-export interface PlanFileReferenceAttachment {
-	type: "plan_file_reference";
-	planFilePath: string;
-	planContent: string;
-}
-
-export type PlanAttachment =
-	| PlanModeAttachment
-	| PlanModeReentryAttachment
-	| PlanModeExitAttachment
-	| PlanFileReferenceAttachment;
-
-// ============================================================================
 // Permission gating
 // ============================================================================
 
@@ -145,14 +97,6 @@ export interface PlanModeConfig {
 	interviewPhaseEnabled?: boolean;
 }
 
-export const DEFAULT_PLAN_CONFIG: PlanModeConfig = {
-	turnsBetweenFullReminder: 3,
-	fullReminderEveryN: 3,
-	maxExploreAgents: 3,
-	maxPlanAgents: 1,
-	interviewPhaseEnabled: false,
-};
-
 // ============================================================================
 // Tool call event input shape (for permission checking)
 // ============================================================================
@@ -182,17 +126,3 @@ export interface PlanApprovalResponse {
 	approved: boolean;
 	feedback?: string;
 }
-
-// ============================================================================
-// Plan validation
-// ============================================================================
-
-export interface PlanValidationResult {
-	valid: boolean;
-	missingSections: string[];
-}
-
-export const REQUIRED_PLAN_SECTIONS = [
-	"Context",
-	"context",
-] as const;

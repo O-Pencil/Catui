@@ -7,9 +7,10 @@ config-path.ts: getDebugLogPath, debug log file path resolution, respects CATUI_
 debug-logger.ts: DebugLogLevel, DebugLogger, debug logging system for troubleshooting AI provider issues
 cli.ts: OAuth CLI tool, AI package CLI for managing credentials, handles login/token operations
 env-api-keys.ts: getEnvApiKey, environment-based API key utilities, lazy-loaded for browser/Vite compatibility
-stream.ts: stream, streamSimple, streaming entry functions, lazily resolves registered API providers, retry wrapper and abort event handling
+stream.ts: stream, streamSimple, complete, completeSimple, lazy resolution, retries, heartbeats and cancellation
+stream-message.ts: createOutput, streamError, finishStream, failStream, copyErrorHeaders, private message creation and stream finalization
 types.ts: ThinkingBudgets, StreamOptions, SimpleStreamOptions, TextContent, ThinkingContent, core AI types, foundational for all modules
-api-registry.ts: ApiProvider, registerApiProvider, registerApiProviderLoader, ensureApiProvider, API endpoint registry for provider dispatch
+api-registry.ts: ApiProvider, registerApiProvider, registerApiProviderLoader, ensureApiProvider, checked dispatch and lazy event forwarding
 index.ts: ai barrel exports, entry point for package, exports all providers, models, types, utilities
 schema.ts: TypeBox re-exports, StringEnum, validation helpers, subpath entry for @catui/ai/schema
 events.ts: EventStream, AssistantMessageEventStream, AsyncEventStream type export, subpath entry for @catui/ai/events
@@ -19,7 +20,8 @@ overflow.ts: isContextOverflow, context overflow helper subpath entry for @catui
 json.ts: parseStreamingJson, streaming JSON helper subpath entry for @catui/ai/json
 models.ts: getModel, getProviders, getModels, calculateCost, supportsXhigh, model registry and lookup functions
 models.generated.ts: MODELS, auto-generated model definitions from scripts/generate-models.ts
-providers/simple-options.ts: buildBaseOptions, clampReasoning, adjustMaxTokensForThinking, common options builder
+providers/simple-options.ts: buildBaseOptions, clampReasoning, adjustMaxTokensForThinking, resolveCacheRetention, shared request preferences
+providers/openai-client.ts: createOpenAIClient, simpleOpenAIOptions, shared OpenAI client headers and simple request options
 providers/openai-responses.ts: OpenAIResponsesOptions, streamOpenAIResponses, streamSimpleOpenAIResponses, OpenAI Responses API provider
 providers/github-copilot-headers.ts: inferCopilotInitiator, hasCopilotVisionInput, buildCopilotDynamicHeaders, Copilot-specific header utilities
 providers/openai-completions.ts: OpenAICompletionsOptions, streamOpenAICompletions, OpenAI Chat Completions API provider
@@ -27,11 +29,12 @@ providers/anthropic.ts: AnthropicOptions, streamAnthropic, streamSimpleAnthropic
 providers/openai-codex-responses.ts: streamOpenAICodexResponses, streamSimpleOpenAICodexResponses, OpenAI Codex (ChatGPT OAuth) provider
 providers/google-gemini-cli.ts: GoogleGeminiCliOptions, streamGoogleGeminiCli, streamSimpleGoogleGeminiCli, Google Gemini CLI/Cloud Code Assist
 providers/transform-messages.ts: transformMessages, message normalization for cross-provider compatibility, ID sanitization, empty assistant pruning, orphan/duplicate/interrupted tool-result filtering
-providers/google-vertex.ts: GoogleVertexOptions, streamGoogleVertex, streamSimpleGoogleVertex, Google Vertex AI provider
-providers/google.ts: GoogleOptions, streamGoogle, streamSimpleGoogle, Google Gemini API provider
+providers/google-vertex.ts: GoogleVertexOptions, streamGoogleVertex, streamSimpleGoogleVertex, Vertex cloud settings and client
+providers/google.ts: GoogleOptions, streamGoogle, streamSimpleGoogle, Gemini API credentials and client
+providers/google-sdk.ts: streamGoogleSdk, buildGoogleOptions, shared Google and Vertex SDK requests, stream events and thinking budgets
 providers/google-shared.ts: isThinkingPart, retainThoughtSignature, convertMessages, convertTools, shared Google utilities
 providers/register-builtins.ts: registerBuiltInApiProviders, resetApiProviders, built-in provider lazy-loader registration
-providers/openai-responses-shared.ts: convertResponsesMessages, convertResponsesTools, shared OpenAI Responses utilities
+providers/openai-responses-shared.ts: ResponsesOptions, streamResponsesSdk, convertResponsesMessages, convertResponsesTools, processResponsesStream, shared Responses transport and conversion
 providers/amazon-bedrock.ts: BedrockOptions, streamBedrock, streamSimpleBedrock, AWS Bedrock Converse API provider
 providers/azure-openai-responses.ts: AzureOpenAIResponsesOptions, streamAzureOpenAIResponses, Azure OpenAI Responses provider
 utils/validation.ts: validateToolCall, validateToolArguments, tool call validation using AJV

@@ -1,8 +1,8 @@
 /**
  * [WHO]: DangerDetector, trusted skill-directory install detection, persisted prompt-injection and authority-boundary detection
  * [FROM]: Depends on node:os, node:path, ../interface.js
- * [TO]: Consumed by extension entry point (./index.ts)
- * [HERE]: extensions/builtin/security-audit/engine/detector.ts -
+ * [TO]: Consumed by ../index.ts for tool_call checks
+ * [HERE]: extensions/builtin/security-audit/engine/detector.ts - command and content checks
  */
 
 
@@ -263,15 +263,6 @@ function detectPersistedPromptInjection(text: string): SecurityCheckResult | und
 		pattern: "html-comment-prompt-injection",
 		requiresConfirm: true,
 	};
-}
-
-/**
- * Check if path is under home directory
- */
-function isUnderHome(path: string): boolean {
-	const expanded = expandHome(path);
-	const home = homedir();
-	return expanded.startsWith(home);
 }
 
 /**

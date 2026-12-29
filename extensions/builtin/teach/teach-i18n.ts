@@ -1,7 +1,7 @@
 /**
  * [WHO]: teachI18n - internationalization for teach extension
- * [FROM]: Depends on core/platform/i18n for locale detection
- * [TO]: Consumed by teach-runtime.ts, teach-prompts.ts, teach-format.ts
+ * [FROM]: Local English and Chinese strings with an English default
+ * [TO]: Consumed by teach-runtime.ts and teach-prompts.ts
  * [HERE]: extensions/builtin/teach/teach-i18n.ts - i18n strings for teach extension
  */
 

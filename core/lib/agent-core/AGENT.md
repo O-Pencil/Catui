@@ -6,15 +6,16 @@ Queue contract: agent.ts clearFollowUpQueue optionally removes only messages mat
 
 Member List
 agent.ts: Agent class, AgentOptions, AgentLoopPolicyOptions, main agent with message loop, coordinates execution, resumes durable approval checkpoints with paired tool results, stores last run result including transition history, runtime-settable loop policy plumbing; prepareContext commits working state at provider boundaries
-agent-loop.ts: agentLoop and agentLoopContinue, agent execution loop and state machine, transforms to Message[] at LLM boundary, emits request/result telemetry and semantic transition traces, recovers model/output errors with paired failed-turn traces, tombstones recovered error turns, enforces standard tool lifecycle and tool-result budget gates; applies committed prepareContext before transient transforms
+agent-loop.ts: agentLoop and agentLoopContinue, agent state machine, provider context preparation and conversion, request/result telemetry, semantic transition traces, failed-turn recovery and tombstones, ordered tool scheduling, approval and steering boundaries, aggregate tool budget
 agent-loop-continuations.ts: computeRecoveryMaxTokens, createOutputTokenRecoveryMessage, createTokenBudgetContinuation, shared output continuation policy for agent loops
 agent-loop-stream-events.ts: waitForAssistantStreamEvent, shared abortable assistant-stream iterator utility for agent loops
+agent-loop-tool-execution.ts: beginToolUse, executeToolUse, skipToolCall and extractPermissionDenials, private validation, policy, permission, execution, event and per-call result handling
 agent-loop-tool-results.ts: enforceToolResultBatchSize, createInterruptedToolResults, and createSkippedToolCallLimitResults, shared aggregate tool-result budget and skipped/interrupted tool-call completion policy for agent loops
 agent-loop-tool-summaries.ts: PendingToolUseSummary, flushReadyToolUseSummaries, startToolUseSummary, shared non-blocking tool summary policy for agent loops
 agent-run-result.ts: resolveAgentRunLoopFramework(), buildAgentRunPolicy(), shared agent_result framework/policy telemetry helpers
 structured-adaptive-agent-loop.ts: structuredAdaptiveAgentLoop and structuredAdaptiveAgentLoopContinue, compatibility wrappers delegating to the unified standard loop; weak-model-compatible is an alias.
-structured-adaptive-tool-orchestration.ts: runStructuredAdaptiveTools and partitionStructuredAdaptiveToolCalls, weak-model-compatible tool batching/execution layer with ordered tool_result pairing and approval checkpoint identity propagation
-structured-adaptive-streaming-tool-executor.ts: StructuredAdaptiveStreamingToolExecutor, starts and inventories complete streamed tool calls before assistant done while preserving ordered tool_result emission and terminal trace accounting
+structured-adaptive-tool-orchestration.ts: runStructuredAdaptiveTools and runStructuredAdaptiveToolUse compatibility entry points, shared alias resolution, batch partitioning and worker pool, approval extraction
+structured-adaptive-streaming-tool-executor.ts: StructuredAdaptiveStreamingToolExecutor, compatibility scheduler for early streamed tool calls with ordered results, cancellation and deferred approvals
 tool-policy.ts: ToolPolicyPipeline, deterministic fail-closed pre-execution policy evaluation with typed allow/deny/pause decisions and input transforms
 loop-progress.ts: LoopProgressTracker, bounded canonical tool-evidence fingerprinting and livelock detection primitive
 run-checkpoint.ts: AgentRunCheckpoint with session/conversation boundary, CheckpointStore, resolveRunCheckpoint, and InMemoryCheckpointStore versioned at-most-once pause/resume primitives

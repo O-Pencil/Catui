@@ -1,6 +1,6 @@
 /**
  * [WHO]: TaskGet tool - retrieves a task by ID
- * [FROM]: Depends on @sinclair/typebox, ../task-store, ../task-types
+ * [FROM]: TypeBox, agent and TUI types, theme, task store and task-lookup
  * [TO]: Consumed by task extension via registerTool()
  * [HERE]: extensions/builtin/task/task-tools/task-get-tool.ts
  */
@@ -12,7 +12,7 @@ import type { ExtensionContext } from "../../../../core/extensions-host/types.js
 import { Container, Text, type Component } from "@catui/tui";
 import type { Theme } from "../../../../core/theme-contract.js";
 import { getTask } from "../task-store.js";
-
+import { taskSummaryLines } from "./task-lookup.js";
 
 const taskGetSchema = Type.Object({
 	taskId: Type.String({ description: "The ID of the task to retrieve" }),
@@ -104,13 +104,7 @@ Returns full task details:
 					};
 				}
 
-				const lines = [
-					`Task #${task.id}: ${task.subject}`,
-					`Status: ${task.status}`,
-					`Description: ${task.description}`,
-				];
-				if (task.owner) lines.push(`Owner: ${task.owner}`);
-				if (task.activeForm) lines.push(`Active form: ${task.activeForm}`);
+				const lines = taskSummaryLines(task);
 				if (task.blockedBy.length > 0) {
 					lines.push(`Blocked by: ${task.blockedBy.map(id => `#${id}`).join(", ")}`);
 				}

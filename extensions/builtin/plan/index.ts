@@ -1,6 +1,6 @@
 /**
  * [WHO]: planExtension - registers /plan command and local task status, EnterPlanMode/ExitPlanMode tools, plan mode state management, permission gating, and workflow prompt injection
- * [FROM]: Depends on core/extensions-host/types, ./types, ./plan-file-manager, ./plan-permissions, ./plan-workflow-prompt, ./enter-plan-mode-tool, ./exit-plan-mode-tool, ./plan-agents
+ * [FROM]: Depends on core/extensions-host/types, ./types, ./plan-file-manager, ./plan-permissions, ./plan-workflow-prompt, ./enter-plan-mode-tool, ./exit-plan-mode-tool, ./clear-context-state and ./plan-validation
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/plan/index.ts - plan mode entry, owner snapshot and constrained remote command contract
  */

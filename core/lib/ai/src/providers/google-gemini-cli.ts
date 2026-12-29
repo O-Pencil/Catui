@@ -3,8 +3,8 @@
  * Shared implementation for both google-gemini-cli and google-antigravity providers.
  * Uses the Cloud Code Assist API endpoint to access Gemini and Claude models.
  * [WHO]: GoogleThinkingLevel, GoogleGeminiCliOptions, extractRetryDelay, streamGoogleGeminiCli, streamSimpleGoogleGeminiCli, buildRequest
- * [FROM]: @google/genai
- * [TO]: Consumed by core/lib/ai/src/providers/google-vertex.ts, core/lib/ai/src/providers/google.ts, core/lib/ai/src/utils/oauth/index.ts
+ * [FROM]: Google SDK types, shared transforms, stream lifecycle, model costs and simple options
+ * [TO]: Lazy provider registry and direct SDK callers
  * [HERE]: core/lib/ai/src/providers/google-gemini-cli.ts - owned by core/lib/ai/AGENT.md
  */
 
@@ -12,8 +12,6 @@
 import type { Content, ThinkingConfig } from "@google/genai";
 import { calculateCost } from "../models.js";
 import type {
-	Api,
-	AssistantMessage,
 	Context,
 	Model,
 	SimpleStreamOptions,
@@ -25,6 +23,7 @@ import type {
 	ThinkingLevel,
 	ToolCall,
 } from "../types.js";
+import { createOutput, failStream, finishStream } from "../stream-message.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import {
@@ -332,23 +331,7 @@ export const streamGoogleGeminiCli: StreamFunction<"google-gemini-cli", GoogleGe
 	const stream = new AssistantMessageEventStream();
 
 	(async () => {
-		const output: AssistantMessage = {
-			role: "assistant",
-			content: [],
-			api: "google-gemini-cli" as Api,
-			provider: model.provider,
-			model: model.id,
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now(),
-		};
+		const output = createOutput(model, "google-gemini-cli");
 
 		try {
 			// apiKey is JSON-encoded: { token, projectId }
@@ -766,26 +749,9 @@ export const streamGoogleGeminiCli: StreamFunction<"google-gemini-cli", GoogleGe
 				throw new Error("Cloud Code Assist API returned an empty response");
 			}
 
-			if (options?.signal?.aborted) {
-				throw new Error("Request was aborted");
-			}
-
-			if (output.stopReason === "aborted" || output.stopReason === "error") {
-				throw new Error("An unknown error occurred");
-			}
-
-			stream.push({ type: "done", reason: output.stopReason, message: output });
-			stream.end();
+			finishStream(stream, output, options?.signal);
 		} catch (error) {
-			for (const block of output.content) {
-				if ("index" in block) {
-					delete (block as { index?: number }).index;
-				}
-			}
-			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-			output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-			stream.push({ type: "error", reason: output.stopReason, error: output });
-			stream.end();
+			failStream(stream, output, options, error);
 		}
 	})();
 

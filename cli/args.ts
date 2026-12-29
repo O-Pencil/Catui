@@ -1,8 +1,8 @@
 /**
- * [WHO]: Args, Mode, parseArgs(), printHelp()
+ * [WHO]: Args, Mode, isValidThinkingLevel(), parseArgs() with typed flag tables, printHelp()
  * [FROM]: Depends on agent-core, chalk, cli/help, runtime policy types and core/tools
  * [TO]: Consumed by main.ts, cli/session-start.ts, cli/session-options.ts, core/model-resolver.ts
- * [HERE]: cli/args.ts - CLI argument parsing and help display (incl. remote serve flags: --serve/--port/--host/--tunnel)
+ * [HERE]: cli/args.ts - two-pass parsing for built-in and extension flags, including remote serve options
  */
 import {
 	normalizeAgentLoopFramework,
@@ -121,17 +121,11 @@ function parseAgentLoopFramework(value: string): AgentLoopFrameworkInput | undef
 	return undefined;
 }
 
-function parsePositiveIntegerOption(flag: string, value: string): number | undefined {
+function parseIntegerOption(flag: string, value: string, minimum: 0 | 1): number | undefined {
 	const parsed = Number(value);
-	if (Number.isInteger(parsed) && parsed > 0) return parsed;
-	console.error(chalk.yellow(`Warning: Invalid ${flag} value "${value}". Expected a positive integer.`));
-	return undefined;
-}
-
-function parseNonNegativeIntegerOption(flag: string, value: string): number | undefined {
-	const parsed = Number(value);
-	if (Number.isInteger(parsed) && parsed >= 0) return parsed;
-	console.error(chalk.yellow(`Warning: Invalid ${flag} value "${value}". Expected a non-negative integer.`));
+	if (Number.isInteger(parsed) && parsed >= minimum) return parsed;
+	const expected = minimum === 0 ? "non-negative" : "positive";
+	console.error(chalk.yellow(`Warning: Invalid ${flag} value "${value}". Expected a ${expected} integer.`));
 	return undefined;
 }
 
@@ -142,13 +136,68 @@ function parseUnitIntervalOption(flag: string, value: string): number | undefine
 	return undefined;
 }
 
-function setLoopPolicyOption<K extends keyof NonNullable<Args["loopPolicy"]>>(
-	result: Args,
-	key: K,
-	value: NonNullable<Args["loopPolicy"]>[K],
-): void {
-	result.loopPolicy = result.loopPolicy ?? {};
-	result.loopPolicy[key] = value;
+const SWITCHES = {
+	"--help": "help", "-h": "help",
+	"--version": "version", "-v": "version",
+	"--continue": "continue", "-c": "continue",
+	"--resume": "resume", "-r": "resume",
+	"--print": "print", "-p": "print",
+	"--no-session": "noSession",
+	"--no-tools": "noTools",
+	"--reset-session-policy": "resetSessionPolicy",
+	"--print-loop-result": "printLoopResult",
+	"--print-transcript": "printTranscript",
+	"--fail-on-agent-error": "failOnAgentError",
+	"--fail-on-tool-denial": "failOnToolDenial",
+	"--no-extensions": "noExtensions", "-ne": "noExtensions",
+	"--no-skills": "noSkills", "-ns": "noSkills",
+	"--no-prompt-templates": "noPromptTemplates", "-np": "noPromptTemplates",
+	"--no-themes": "noThemes",
+	"--refresh-models": "refreshModels",
+	"--verbose": "verbose",
+	"--offline": "offline",
+	"--disable-soul": "disableSoul",
+	"--no-mcp": "noMcp",
+	"--acp": "acp",
+	"--serve": "serve",
+	"--tunnel": "tunnel",
+} as const;
+
+const STRING_OPTIONS = {
+	"--provider": "provider",
+	"--cwd": "cwd",
+	"--model": "model",
+	"--api-key": "apiKey",
+	"--system-prompt": "systemPrompt",
+	"--append-system-prompt": "appendSystemPrompt",
+	"--session-dir": "sessionDir",
+	"--export": "export",
+	"--host": "host",
+	"--token": "serveToken",
+	"--advertise": "advertiseUrl",
+	"--agent": "agent",
+} as const;
+
+const RESOURCE_OPTIONS = {
+	"--extension": "extensions", "-e": "extensions",
+	"--skill": "skills",
+	"--prompt-template": "promptTemplates",
+	"--theme": "themes",
+} as const;
+
+// Each limit names its policy field and the smallest accepted integer.
+const LOOP_LIMITS = {
+	"--max-turns-per-prompt": ["maxTurnsPerPrompt", 1],
+	"--max-tool-calls-per-prompt": ["maxToolCallsPerPrompt", 1],
+	"--max-tool-concurrency": ["maxToolConcurrency", 1],
+	"--max-tool-result-batch-size-chars": ["maxToolResultBatchSizeChars", 1],
+	"--max-output-token-recovery-attempts": ["maxOutputTokenRecoveryAttempts", 0],
+	"--max-model-error-recovery-attempts": ["maxModelErrorRecoveryAttempts", 0],
+	"--max-stop-hook-continuations": ["maxStopHookContinuations", 0],
+} as const;
+
+function lookup<T extends object>(table: T, arg: string) {
+	return Object.hasOwn(table, arg) ? table[arg as keyof T] : undefined;
 }
 
 export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "boolean" | "string" }>): Args {
@@ -166,44 +215,32 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
 
-		if (arg === "--help" || arg === "-h") {
-			result.help = true;
-		} else if (arg === "--version" || arg === "-v") {
-			result.version = true;
-		} else if (arg === "--mode" && i + 1 < args.length) {
+		const toggle = lookup(SWITCHES, arg);
+		// Preserve extension fallback for options without a following token.
+		const hasValue = i + 1 < args.length;
+		const field = hasValue && lookup(STRING_OPTIONS, arg);
+		const resource = hasValue && lookup(RESOURCE_OPTIONS, arg);
+		const limit = hasValue && lookup(LOOP_LIMITS, arg);
+		if (toggle) {
+			result[toggle] = true;
+		} else if (field) {
+			result[field] = args[++i];
+		} else if (resource) {
+			(result[resource] ??= []).push(args[++i]);
+		} else if (limit) {
+			const [key, minimum] = limit;
+			const value = parseIntegerOption(arg, args[++i], minimum);
+			if (value !== undefined) (result.loopPolicy ??= {})[key] = value;
+		} else if (arg === "--mode" && hasValue) {
 			const mode = args[++i];
 			if (mode === "text" || mode === "json" || mode === "rpc") {
 				result.mode = mode;
 			}
-		} else if (arg === "--continue" || arg === "-c") {
-			result.continue = true;
-		} else if (arg === "--resume" || arg === "-r") {
-			result.resume = true;
-		} else if (arg === "--provider" && i + 1 < args.length) {
-			result.provider = args[++i];
-		} else if (arg === "--cwd" && i + 1 < args.length) {
-			result.cwd = args[++i];
-		} else if (arg === "--model" && i + 1 < args.length) {
-			result.model = args[++i];
-		} else if (arg === "--api-key" && i + 1 < args.length) {
-			result.apiKey = args[++i];
-		} else if (arg === "--system-prompt" && i + 1 < args.length) {
-			result.systemPrompt = args[++i];
-		} else if (arg === "--append-system-prompt" && i + 1 < args.length) {
-			result.appendSystemPrompt = args[++i];
-		} else if (arg === "--no-session") {
-			result.noSession = true;
 		} else if (arg === "--session") {
 			if (!args[i + 1]?.trim() || args[i + 1].startsWith("-")) throw new Error("--session requires a file or ID");
 			result.session = args[++i];
-		} else if (arg === "--session-dir" && i + 1 < args.length) {
-			result.sessionDir = args[++i];
-		} else if (arg === "--models" && i + 1 < args.length) {
+		} else if (arg === "--models" && hasValue) {
 			result.models = args[++i].split(",").map((s) => s.trim());
-		} else if (arg === "--no-tools") {
-			result.noTools = true;
-		} else if (arg === "--reset-session-policy") {
-			result.resetSessionPolicy = true;
 		} else if (arg === "--memory" || arg.startsWith("--memory=")) {
 			const value = arg === "--memory" ? args[++i] : arg.slice("--memory=".length);
 			if (value !== "off" && value !== "read-only" && value !== "auto") throw new Error("--memory requires off, read-only or auto");
@@ -228,7 +265,7 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 				throw new Error("--tool-loading requires auto, eager, or deferred");
 			}
 			result.toolLoading = value;
-		} else if (arg === "--tools" && i + 1 < args.length) {
+		} else if (arg === "--tools" && hasValue) {
 			const toolNames = args[++i].split(",").map((s) => s.trim());
 			const validTools: ToolName[] = [];
 			for (const name of toolNames) {
@@ -241,7 +278,7 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 				}
 			}
 			result.tools = validTools;
-		} else if (arg === "--thinking" && i + 1 < args.length) {
+		} else if (arg === "--thinking" && hasValue) {
 			const level = args[++i];
 			if (isValidThinkingLevel(level)) {
 				result.thinking = level;
@@ -252,8 +289,6 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 					),
 				);
 			}
-		} else if (arg === "--print" || arg === "-p") {
-			result.print = true;
 		} else if (arg === "--stdin-context") {
 			result.stdinContext = true;
 			result.print = true;
@@ -262,15 +297,7 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 			if (!file || file.startsWith("-")) throw new Error("--output-schema requires a JSON Schema file path");
 			result.outputSchema = file;
 			result.print = true;
-		} else if (arg === "--print-loop-result") {
-			result.printLoopResult = true;
-		} else if (arg === "--print-transcript") {
-			result.printTranscript = true;
-		} else if (arg === "--fail-on-agent-error") {
-			result.failOnAgentError = true;
-		} else if (arg === "--fail-on-tool-denial") {
-			result.failOnToolDenial = true;
-		} else if (arg === "--agent-loop" && i + 1 < args.length) {
+		} else if (arg === "--agent-loop" && hasValue) {
 			const framework = args[++i];
 			const normalized = parseAgentLoopFramework(framework);
 			if (normalized) {
@@ -282,92 +309,25 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 					),
 				);
 			}
-		} else if (arg === "--max-turns-per-prompt" && i + 1 < args.length) {
-			const value = parsePositiveIntegerOption(arg, args[++i]);
-			if (value !== undefined) setLoopPolicyOption(result, "maxTurnsPerPrompt", value);
-		} else if (arg === "--max-tool-calls-per-prompt" && i + 1 < args.length) {
-			const value = parsePositiveIntegerOption(arg, args[++i]);
-			if (value !== undefined) setLoopPolicyOption(result, "maxToolCallsPerPrompt", value);
-		} else if (arg === "--max-tool-concurrency" && i + 1 < args.length) {
-			const value = parsePositiveIntegerOption(arg, args[++i]);
-			if (value !== undefined) setLoopPolicyOption(result, "maxToolConcurrency", value);
-		} else if (arg === "--max-tool-result-batch-size-chars" && i + 1 < args.length) {
-			const value = parsePositiveIntegerOption(arg, args[++i]);
-			if (value !== undefined) setLoopPolicyOption(result, "maxToolResultBatchSizeChars", value);
-		} else if (arg === "--output-token-budget" && i + 1 < args.length) {
-			const value = parsePositiveIntegerOption(arg, args[++i]);
+		} else if (arg === "--output-token-budget" && hasValue) {
+			const value = parseIntegerOption(arg, args[++i], 1);
 			if (value !== undefined) outputTokenBudget.targetTokens = value;
-		} else if (arg === "--output-token-budget-threshold" && i + 1 < args.length) {
+		} else if (arg === "--output-token-budget-threshold" && hasValue) {
 			const value = parseUnitIntervalOption(arg, args[++i]);
 			if (value !== undefined) outputTokenBudget.thresholdPct = value;
-		} else if (arg === "--output-token-budget-continuations" && i + 1 < args.length) {
-			const value = parseNonNegativeIntegerOption(arg, args[++i]);
+		} else if (arg === "--output-token-budget-continuations" && hasValue) {
+			const value = parseIntegerOption(arg, args[++i], 0);
 			if (value !== undefined) outputTokenBudget.maxContinuations = value;
-		} else if (arg === "--max-output-token-recovery-attempts" && i + 1 < args.length) {
-			const value = parseNonNegativeIntegerOption(arg, args[++i]);
-			if (value !== undefined) setLoopPolicyOption(result, "maxOutputTokenRecoveryAttempts", value);
-		} else if (arg === "--max-model-error-recovery-attempts" && i + 1 < args.length) {
-			const value = parseNonNegativeIntegerOption(arg, args[++i]);
-			if (value !== undefined) setLoopPolicyOption(result, "maxModelErrorRecoveryAttempts", value);
-		} else if (arg === "--max-stop-hook-continuations" && i + 1 < args.length) {
-			const value = parseNonNegativeIntegerOption(arg, args[++i]);
-			if (value !== undefined) setLoopPolicyOption(result, "maxStopHookContinuations", value);
-		} else if (arg === "--export" && i + 1 < args.length) {
-			result.export = args[++i];
-		} else if ((arg === "--extension" || arg === "-e") && i + 1 < args.length) {
-			result.extensions = result.extensions ?? [];
-			result.extensions.push(args[++i]);
-		} else if (arg === "--no-extensions" || arg === "-ne") {
-			result.noExtensions = true;
-		} else if (arg === "--skill" && i + 1 < args.length) {
-			result.skills = result.skills ?? [];
-			result.skills.push(args[++i]);
-		} else if (arg === "--prompt-template" && i + 1 < args.length) {
-			result.promptTemplates = result.promptTemplates ?? [];
-			result.promptTemplates.push(args[++i]);
-		} else if (arg === "--theme" && i + 1 < args.length) {
-			result.themes = result.themes ?? [];
-			result.themes.push(args[++i]);
-		} else if (arg === "--no-skills" || arg === "-ns") {
-			result.noSkills = true;
-		} else if (arg === "--no-prompt-templates" || arg === "-np") {
-			result.noPromptTemplates = true;
-		} else if (arg === "--no-themes") {
-			result.noThemes = true;
 		} else if (arg === "--list-models") {
 			// Check if next arg is a search pattern (not a flag or file arg)
-			if (i + 1 < args.length && !args[i + 1].startsWith("-") && !args[i + 1].startsWith("@")) {
+			if (hasValue && !args[i + 1].startsWith("-") && !args[i + 1].startsWith("@")) {
 				result.listModels = args[++i];
 			} else {
 				result.listModels = true;
 			}
-		} else if (arg === "--refresh-models") {
-			result.refreshModels = true;
-		} else if (arg === "--verbose") {
-			result.verbose = true;
-		} else if (arg === "--offline") {
-			result.offline = true;
-		} else if (arg === "--disable-soul") {
-			result.disableSoul = true;
-		} else if (arg === "--no-mcp") {
-			result.noMcp = true;
-		} else if (arg === "--acp") {
-			result.acp = true;
-		} else if (arg === "--serve") {
-			result.serve = true;
-		} else if (arg === "--port" && i + 1 < args.length) {
-			const value = parsePositiveIntegerOption(arg, args[++i]);
+		} else if (arg === "--port" && hasValue) {
+			const value = parseIntegerOption(arg, args[++i], 1);
 			if (value !== undefined) result.port = value;
-		} else if (arg === "--host" && i + 1 < args.length) {
-			result.host = args[++i];
-		} else if (arg === "--tunnel") {
-			result.tunnel = true;
-		} else if (arg === "--token" && i + 1 < args.length) {
-			result.serveToken = args[++i];
-		} else if (arg === "--advertise" && i + 1 < args.length) {
-			result.advertiseUrl = args[++i];
-		} else if (arg === "--agent" && i + 1 < args.length) {
-			result.agent = args[++i];
 		} else if (arg.startsWith("@")) {
 			result.fileArgs.push(arg.slice(1)); // Remove @ prefix
 		} else if (arg.startsWith("--") && extensionFlags) {
@@ -377,7 +337,7 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 			if (extFlag) {
 				if (extFlag.type === "boolean") {
 					result.unknownFlags.set(flagName, true);
-				} else if (extFlag.type === "string" && i + 1 < args.length) {
+				} else if (extFlag.type === "string" && hasValue) {
 					result.unknownFlags.set(flagName, args[++i]);
 				}
 			}
@@ -388,11 +348,11 @@ export function parseArgs(args: string[], extensionFlags?: Map<string, { type: "
 	}
 
 	if (outputTokenBudget.targetTokens !== undefined) {
-		setLoopPolicyOption(result, "outputTokenBudget", {
+		(result.loopPolicy ??= {}).outputTokenBudget = {
 			targetTokens: outputTokenBudget.targetTokens,
 			thresholdPct: outputTokenBudget.thresholdPct,
 			maxContinuations: outputTokenBudget.maxContinuations,
-		});
+		};
 	}
 
 	if ((result.stdinContext || result.outputSchema) && (result.mode === "rpc" || result.acp || result.serve || result.export)) {

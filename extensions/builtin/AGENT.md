@@ -6,8 +6,13 @@ Member List
 Task center: goal/index.ts, plan/index.ts and loop/index.ts supply local task rows and owner-specific actions through SessionSupervision.
 task/index.ts: Task tools, active catalog search and /tasks registration
 task/task-center.ts: Local task hierarchy, priority, usage, message receipts, log tails and fresh owner dispatch
+task/task-tools/task-create-tool.ts: Create a local task for the current list
+task/task-tools/task-get-tool.ts: Fetch a local task with dependency details
+task/task-tools/task-list-tool.ts: Summarize tasks and unresolved dependencies
+task/task-tools/task-lookup.ts: Common local task summary and fresh session-scoped shell then agent lookup
 task/task-tools/task-output-tool.ts: Read local task output or poll a session-owned child or shell with cancellation
 task/task-tools/task-stop-tool.ts: Stop local tasks, children and shells through their owning session
+task/task-tools/task-update-tool.ts: Apply requested field and dependency changes in order or delete a task
 task/task-types.ts: Task schema, states, task list ID and path normalization
 task/task-store.ts: Session task files, watchers and fallback handling
 task/task-tools/tool-search-tool.ts: Eligible tool search and next-request selection results
@@ -23,7 +28,7 @@ goal/goal-types.ts: ThreadGoalStatus enum (active/paused/blocked/usage_limited/b
 goal/goal-store.ts: GoalStore JSON-file persistence layer; get/replace/insert/update/delete/account_usage primitives, atomic temp-file rename, status-filtered accounting modes, budget-limit auto-downgrade
 goal/goal-format.ts: formatGoalElapsedSeconds, formatTokens, goalStatusLabel, goalUsageSummary, goalSummaryLines, goalStatusIndicator, shouldConfirmBeforeReplacing, editedGoalStatus, validateObjective, validateBudget
 goal/goal-prompts.ts: buildContinuationPrompt, buildBudgetLimitPrompt, buildObjectiveUpdatedPrompt - three steering templates mirroring codex-rs prompts/templates/goals/*
-goal/goal-controller.ts: GoalController class, per-thread mutex, on_turn_start/on_token_usage/on_tool_finish/on_turn_end/on_turn_abort/on_turn_error/on_usage_limit hooks, idle continuation followUp injection, blocked-signal escalation counter, budget-limit steering emission
+goal/goal-controller.ts: GoalController serializes goal changes, owns continuation leases and counter resets, records eligible turns, dispatches idle follow-ups and steers at the budget limit
 goal/goal-tools.ts: get_goal/create_goal/update_goal LLM tool factories, TypeBox parameter schemas, host singleton for controller lookup, renderGoalResponse formatter
 goal/goal-parser.ts: parseGoalCommand, buildGoalHelp, getGoalArgumentCompletions for /goal subcommand autocomplete
 goal/goal-command.ts: runGoalCommand handler for /goal show/clear/edit/pause/resume/set with ConfirmIfExists dialog, multi-line summary renderer
@@ -62,16 +67,16 @@ next-step/index.ts: Default-on Codex-style "suggest next steps" rule injected in
 presence/index.ts: AI-driven opening + idle presence lines, git/cwd snapshot, systemPrompt injection of recent presence lines, timers/debounce/idle in-flight lock, settings.presence.enabled guard, PRESENCE_MESSAGE_TYPE renderer
 presence/presence-memory.ts: Presence memory boundary - NanoMem directory/project discovery, memory-derived locale detection, randomized preference/lesson highlight selection for greeting prompts
 plan/index.ts: Plan Mode extension entry, /plan /plan:validate /plan:approve commands, EnterPlanMode/ExitPlanMode tools, permission gating, TUI status/widget, workflow prompt injection
-plan/types.ts: Plan mode types, persisted state payload, attachment variants, permission result model
-plan/plan-file-manager.ts: Plan file path management, slug generation, settings-aware plans directory, plan state hydration/serialization, resume/fork copy helpers
+plan/types.ts: Plan mode state and persisted payload, configuration, permissions and teammate approval contracts
+plan/plan-file-manager.ts: Plan paths, slug generation, settings-aware plans directory, session state hydration/serialization and atomic writes
+plan/clear-context-state.ts: One-shot approved plan handoff from ExitPlanMode to the next turn
 plan/plan-permissions.ts: Plan mode tool permission gating, exact plan-file write checks, read-only bash allowlist, agent/tool blocking policy
 plan/plan-workflow-prompt.ts: Plan mode full/sparse workflow prompt, reentry prompt, exit prompt, EnterPlanMode/ExitPlanMode tool result text
 plan/enter-plan-mode-tool.ts: EnterPlanMode tool for model-initiated plan mode entry and UI state activation
 plan/exit-plan-mode-tool.ts: ExitPlanMode tool for user-approved plan mode exit, validation, teammate approval, UI cleanup
-plan/plan-agents.ts: Explore/Plan subagent prompt helpers and read-only tool list for plan mode
 plan/plan-validation.ts: Plan structure validation for Context, Approach, Files/Changes, and Verification sections
 plan/teammate-approval.ts: Teammate plan approval mailbox integration and approval/waiting message formatting
-subagent/index.ts: /subagent run, stop, status, report, merge and per-file apply commands, task owner actions and local /changes, /diff, /checkpoint, /undo, /review
+subagent/index.ts: /subagent run, stop, status, report, merge and per-file apply commands, report delivery, task owner actions and local /changes, /diff, /checkpoint, /undo, /review
 subagent/change-history.ts: ChangeHistory pins edit/write snapshots and session logs to canonical path, device and inode, records shell and MCP limits, lists unattributed Git changes and supports named markers and checked undo
 subagent/subagent-parser.ts: parseSubAgentCommand and buildSubAgentHelp cover slash commands, merge and exact relative path selection
 subagent/subagent-runner.ts: Session-scoped research and isolated implementation with restricted worker tools, three-way merge previews, checked recovery, selected file apply and retained workspaces
@@ -79,9 +84,9 @@ subagent/pending-work.ts: PendingWork scopes private Git preview evidence to one
 subagent/subagent-types.ts: SubAgentPhase, SubAgentWorkerInfo, SubAgentRunState and SubAgentRunReport track pending, applied and detached workspaces
 interview/index.ts: Requirement clarification extension entry, /interview and /grill-me commands, interview tool registration, custom message renderers, lightweight before_agent_start hook
 interview/interview-runtime.ts: Interview probe/runtime boundary - synchronous prompt heuristics, workspace context collection, LLM probe coercion, UI follow-up loop, refined intent injection text
+recap/AGENT.md: Free and Smart recap, shared text extraction and message rendering
 security-audit/interface.ts: Security audit interface, SecurityCheckResult/AuditEvent/SecurityEngine
-security-audit/index.ts: Security extension entry, audit logging and dangerous pattern detection
-security-audit/engine/interceptor.ts: Request/response interception, InterceptorResult confirmation flow
+security-audit/index.ts: Security extension entry, tool_call checks, audit logging and blocking decisions
 security-audit/engine/logger.ts: Security event logging, JSON file audit trail
 security-audit/engine/detector.ts: Vulnerability detection, pattern matching for dangerous commands
 grub/index.ts: Grub extension entry, /grub and task controls, owned tool result capture, local manual confirmation and rendering
@@ -97,12 +102,19 @@ grub/grub-feature-list.ts: feature-list.json IO, initializer skeleton, legacy ch
 grub/grub-persistence.ts: Cross-session .grub/<id>/state.json persistence, active task discovery, stale harness pruning
 grub/grub-types.ts: Grub types, GrubStatus/GrubDecisionStatus/GrubDecision/GrubTaskState/GrubTaskSnapshot/FeatureList/PersistedGrubState
 grub/README.md: Grub extension documentation - autonomous "keep digging until done" runner without default git commits
-loop/index.ts: Loop extension entry - session-scoped recurring prompt/command scheduler with pause/resume/run-now/max-runs/quiet, /loop command + LOOP_MESSAGE_TYPE renderer
-loop/scheduler-controller.ts: SchedulerController - in-memory recurring task store with pause/resume/run-now/max-runs, MAX_SCHEDULED_TASKS=50
-loop/scheduler-parser.ts: Loop command parsing with flags/subcommands, parseSchedulerCommand/parseDurationSpec/buildSchedulerHelp, --name/--max/--quiet
-loop/scheduler-types.ts: Scheduled loop types, LoopPayloadKind/ScheduledLoopTask/LoopStartSpec/ParsedSchedulerCommand
-loop/README.md: Loop extension documentation - recurring scheduler usage and flags
-loop/cron/cron-scheduler.ts: Durable scheduled task checks with file polling and session lock ownership
+loop/index.ts: /loop registration, message renderer, schedule controls, legacy migration and scheduler lifecycle
+loop/loop-skill.ts: Usage text and model-facing scheduling instructions
+loop/README.md: Loop extension usage
+loop/cron/index.ts: Scheduler and storage exports
+loop/cron/cron-scheduler.ts: Session and durable task checks with file polling and lock ownership, inactive without a directory
+loop/cron/cron-tasks.ts: Session task storage, durable JSON, jitter and missed schedules
+loop/cron/cron-tasks-lock.ts: Acquire, recover and release the scheduler lock
+loop/cron/cron-parser.ts: Cron expressions, next run and human-readable intervals
+loop/cron-tools/index.ts: Cron tool exports
+loop/cron-tools/prompt.ts: Tool names, feature switches and descriptions
+loop/cron-tools/cron-create-tool.ts: Validate and add a scheduled prompt
+loop/cron-tools/cron-delete-tool.ts: Remove a scheduled prompt
+loop/cron-tools/cron-list-tool.ts: List scheduled prompts
 sal/index.ts: SAL extension entry, enabled by default, registers flags, /sal:* commands, lifecycle hooks including agent_result, terrain snapshot refresh, eval event emission, and stale-run cleanup scheduling; delegates config, context, runtime contracts, and tool_trace analytics to focused SAL modules
 sal/sal-config.ts: SAL build metadata, eval environment constants, credential loading, truthy parsing, stale-cleanup/A-B flag resolution, experiment id normalization, and sidecar directory resolution
 sal/sal-context.ts: SAL anchor system-prompt injection formatting plus A/B sidecar turn-record persistence
@@ -121,7 +133,7 @@ team/index.ts: AgentTeam extension entry, task center and /team <task>, /team:le
 team/team-ui.ts: AgentTeam message renderer, pending permission rows, list/status/task formatting, dashboard visibility/timer ownership, realtime observer, speaker-stream emission helpers
 team/team-types.ts: TeammateRole/TeammateMode/TeammateStatus/TeamTask/HarnessState/PsycheWeights/TeamUtterance/Handoff/LeaderPlan/AgentLiveView/TeammateIdentity/PersistedTeammate/TeamSpawnSpec/TeamSendResult types
 team/team-state-store.ts: TeamStateStore, teamProject and workspaceIdentity scope teammates to <agentDir>/teams/projects/<checkout-id>/. listLegacyTeammates supplies identity-only local review for /team:legacy.
-team/team-parser.ts: Team command parser - parseTeamCommand/buildTeamHelp for /team:* subcommands
+team/team-parser.ts: Team command parser and completions, preserving root aliases and colon subcommands
 team/team-runtime.ts: TeamRuntime owns checkout membership, profile-bound and cancellable sends, durable tasks, transcripts, mail and permissions
 team/team-runtime-helpers.ts: Teammate prompts, model role routing, harness turns, live events, tool selection, path guards, labels and text helpers
 team/team-orchestrator.ts: Leader plans, dependency validation, bounded harness cycles, @mention handoffs and completion checks

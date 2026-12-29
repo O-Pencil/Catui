@@ -1,7 +1,7 @@
 /**
- * [WHO]: extractFreeRecap(), formatFreeRecap(), FreeRecap — zero-LLM deterministic recap from session entries
- * [FROM]: Depends on core/session/session-manager (SessionEntry types), @catui/ai (UserMessage, AssistantMessage)
- * [TO]: Consumed by extensions/builtin/recap/index.ts (Free path), recap-synthesizer (shared walker for activity counts)
+ * [WHO]: extractText(), walkSessionActivity(), extractFreeRecap() and formatFreeRecap()
+ * [FROM]: Depends on core/session/session-manager for SessionEntry types
+ * [TO]: Consumed by index.ts, recap-synthesizer.ts and recap-renderer.ts
  * [HERE]: extensions/builtin/recap/recap-extractor.ts - heuristic Free recap: longest user message as goal, tool/file frequency as facts, question detection as next-step
  */
 import type { SessionEntry } from "../../../core/session/session-manager.js";
@@ -24,7 +24,7 @@ const NEXT_TRUNCATE = 120;
 const TOP_TOOLS = 3;
 const TOP_FILES = 3;
 
-function extractText(content: unknown): string {
+export function extractText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
 	return content

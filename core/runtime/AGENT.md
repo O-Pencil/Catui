@@ -2,7 +2,7 @@
 
 > P2 | Parent: ../AGENT.md
 
-Queue contract: agent-session.ts and extension-core-bindings.ts forward optional text predicates for cancellation, preserving unrelated agent messages and the UI queue mirror.
+Queue contract: agent-session.ts shares expansion and user-message construction across prompts and both queues. Direct queue calls reject extension commands. Streaming prompts handle commands and input hooks first. Cancellation predicates preserve unrelated engine messages and the UI mirror.
 Startup contract: interactive persona binding defers MCP initialization to the single background warmup. Ordinary reloads refresh MCP tools.
 
 MCP contract: sdk.ts injects AuthStorage, tool filters and the agent directory into file-configured MCP, reloading credentials before discovery. AgentSession discards stale discoveries and replaces only the reconnecting server's tools. It disposes configured servers, never host-owned McpConnection objects passed through customTools.

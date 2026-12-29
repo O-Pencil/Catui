@@ -1,7 +1,7 @@
 /**
  * [WHO]: OpenAI Codex Responses API provider
- * [FROM]: Depends on node:os (lazy), openai, env-api-keys, models, types
- * [TO]: Consumed by core/lib/ai/src/index.ts
+ * [FROM]: Lazy node:os, OpenAI types, shared Responses events, stream message creation and simple options
+ * [TO]: Lazy provider registry and direct SDK callers
  * [HERE]: core/lib/ai/src/providers/openai-codex-responses.ts - Codex provider
  */
 // NEVER convert to top-level import - breaks browser/Vite builds (web-ui)
@@ -16,7 +16,6 @@ import type { Tool as OpenAITool, ResponseInput, ResponseStreamEvent } from "ope
 import { getEnvApiKey } from "../env-api-keys.js";
 import { supportsXhigh } from "../models.js";
 import type {
-	Api,
 	AssistantMessage,
 	Context,
 	Model,
@@ -24,6 +23,7 @@ import type {
 	StreamFunction,
 	StreamOptions,
 } from "../types.js";
+import { createOutput } from "../stream-message.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.js";
 import { buildBaseOptions, clampReasoning } from "./simple-options.js";
@@ -113,23 +113,7 @@ export const streamOpenAICodexResponses: StreamFunction<"openai-codex-responses"
 	const stream = new AssistantMessageEventStream();
 
 	(async () => {
-		const output: AssistantMessage = {
-			role: "assistant",
-			content: [],
-			api: "openai-codex-responses" as Api,
-			provider: model.provider,
-			model: model.id,
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now(),
-		};
+		const output = createOutput(model, "openai-codex-responses");
 
 		try {
 			const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";

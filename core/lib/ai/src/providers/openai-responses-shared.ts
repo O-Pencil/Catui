@@ -1,8 +1,8 @@
 /**
- * [WHO]: OpenAIResponsesStreamOptions, ConvertResponsesMessagesOptions, ConvertResponsesToolsOptions, convertResponsesMessages, convertResponsesTools
- * [FROM]: Depends on ../models.js, ../utils/json-parse.js, ../utils/sanitize-unicode.js, ./transform-messages.js
- * [TO]: Consumed by core/lib/ai/src/index.ts
- * [HERE]: core/lib/ai/src/providers/openai-responses-shared.ts -
+ * [WHO]: Responses SDK execution, message and tool conversion, streamed event processing and pricing hooks
+ * [FROM]: OpenAI types, credentials, model costs, stream lifecycle, message transforms and parsers
+ * [TO]: OpenAI, Azure and Codex Responses providers
+ * [HERE]: core/lib/ai/src/providers/openai-responses-shared.ts - Responses SDK execution and event conversion
  */
 
 import type OpenAI from "openai";
@@ -26,13 +26,16 @@ import type {
 	ImageContent,
 	Model,
 	StopReason,
+	StreamOptions,
 	TextContent,
 	ThinkingContent,
 	Tool,
 	ToolCall,
 	Usage,
 } from "../types.js";
-import type { AssistantMessageEventStream } from "../utils/event-stream.js";
+import { getEnvApiKey } from "../env-api-keys.js";
+import { copyErrorHeaders, createOutput, failStream, finishStream } from "../stream-message.js";
+import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { parseStreamingJson } from "../utils/json-parse.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { transformMessages } from "./transform-messages.js";
@@ -61,6 +64,72 @@ export interface OpenAIResponsesStreamOptions {
 		usage: Usage,
 		serviceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
 	) => void;
+}
+
+export interface ResponsesOptions extends StreamOptions {
+	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh";
+	reasoningSummary?: "auto" | "detailed" | "concise" | null;
+	toolChoice?: unknown;
+}
+
+type ResponsesEndpoint = {
+	createClient: (apiKey: string) => OpenAI;
+	allowedProviders: ReadonlySet<string>;
+} & (
+	| { kind: "azure"; deployment: () => string }
+	| {
+		kind: "openai";
+		cache: () => Pick<ResponseCreateParamsStreaming, "prompt_cache_key" | "prompt_cache_retention">;
+		applyServiceTierPricing: NonNullable<OpenAIResponsesStreamOptions["applyServiceTierPricing"]>;
+	}
+);
+
+export function streamResponsesSdk(
+	model: Model<"openai-responses" | "azure-openai-responses">,
+	context: Context,
+	options: (ResponsesOptions & Pick<OpenAIResponsesStreamOptions, "serviceTier">) | undefined,
+	endpoint: ResponsesEndpoint,
+): AssistantMessageEventStream {
+	const stream = new AssistantMessageEventStream();
+	void (async () => {
+		const deployment = endpoint.kind === "azure" ? endpoint.deployment() : undefined;
+		const output = createOutput(model, endpoint.kind === "azure" ? "azure-openai-responses" : model.api);
+		try {
+			const client = endpoint.createClient(options?.apiKey || getEnvApiKey(model.provider) || "");
+			const input = convertResponsesMessages(model, context, endpoint.allowedProviders);
+			const params: ResponseCreateParamsStreaming = {
+				model: deployment ?? model.id,
+				input,
+				stream: true,
+				...(endpoint.kind === "azure" ? { prompt_cache_key: options?.sessionId } : { ...endpoint.cache(), store: false }),
+			};
+			if (options?.maxTokens) params.max_output_tokens = options.maxTokens;
+			if (options?.temperature !== undefined) params.temperature = options.temperature;
+			if (endpoint.kind === "openai" && options?.serviceTier !== undefined) params.service_tier = options.serviceTier;
+			if (context.tools) params.tools = convertResponsesTools(context.tools);
+			if (options?.toolChoice !== undefined) params.tool_choice = options.toolChoice as ResponseCreateParamsStreaming["tool_choice"];
+
+			if (model.reasoning) {
+				if (options?.reasoningEffort || options?.reasoningSummary) {
+					params.reasoning = { effort: options.reasoningEffort || "medium", summary: options.reasoningSummary || "auto" };
+					params.include = ["reasoning.encrypted_content"];
+				} else if ((endpoint.kind === "azure" ? model.name.toLowerCase() : model.name).startsWith("gpt-5")) {
+					input.push({ role: "developer", content: [{ type: "input_text", text: "# Juice: 0 !important" }] });
+				}
+			}
+
+			options?.onPayload?.(params);
+			const events = await client.responses.create(params, options?.signal ? { signal: options.signal } : undefined);
+			stream.push({ type: "start", partial: output });
+			await processResponsesStream(events, output, stream, model, endpoint.kind === "openai"
+				? { serviceTier: options?.serviceTier, applyServiceTierPricing: endpoint.applyServiceTierPricing }
+				: undefined);
+			finishStream(stream, output, options?.signal);
+		} catch (error) {
+			failStream(stream, output, options, error, endpoint.kind === "openai" ? copyErrorHeaders : undefined);
+		}
+	})();
+	return stream;
 }
 
 export interface ConvertResponsesMessagesOptions {

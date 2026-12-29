@@ -1,5 +1,5 @@
 /**
- * [WHO]: ExtensionRunner class, ordered tool-call input composition, lifecycle events, command dispatch and telemetry; optional context-window capability forwarding
+ * [WHO]: ExtensionRunner, live ordered hook dispatch, tool-call input composition, command diagnostics, telemetry and optional context-window forwarding
  * [FROM]: Depends on agent-core, ai, tui, modes/theme, session-manager, types.ts, core/platform/telemetry (ExtensionTelemetrySink + classifyArgsSignature for the P1 ext_command_events writer)
  * [TO]: Consumed by core/extensions-host/index.ts, core/extensions-host/wrapper.ts, core/runtime/agent-session.ts (delegates command dispatch via invokeCommand)
  * [HERE]: core/extensions-host/runner.ts - lifecycle, supervised command/dialog binding, scoped queues, command errors and telemetry
@@ -406,24 +406,21 @@ export class ExtensionRunner {
 
 	/** Get every registered tool so the runtime registry can detect cross-extension collisions. */
 	getAllRegisteredTools(): RegisteredTool[] {
-		const tools: RegisteredTool[] = [];
+		return this.extensions.flatMap((ext) => Array.from(ext.tools.values()));
+	}
+
+	/** Individual registrations resolve in load order. Bulk listings still expose collisions. */
+	private firstRegistration<T>(lookup: (ext: Extension) => T | undefined): T | undefined {
 		for (const ext of this.extensions) {
-			for (const tool of ext.tools.values()) {
-				tools.push(tool);
-			}
+			const entry = lookup(ext);
+			if (entry) return entry;
 		}
-		return tools;
+		return undefined;
 	}
 
 	/** Get a tool definition by name. Returns undefined if not found. */
 	getToolDefinition(toolName: string): RegisteredTool["definition"] | undefined {
-		for (const ext of this.extensions) {
-			const tool = ext.tools.get(toolName);
-			if (tool) {
-				return tool.definition;
-			}
-		}
-		return undefined;
+		return this.firstRegistration((ext) => ext.tools.get(toolName))?.definition;
 	}
 
 	getFlags(): Map<string, ExtensionFlag> {
@@ -523,23 +520,11 @@ export class ExtensionRunner {
 	}
 
 	hasHandlers(eventType: string): boolean {
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get(eventType);
-			if (handlers && handlers.length > 0) {
-				return true;
-			}
-		}
-		return false;
+		return this.extensions.some((ext) => (ext.handlers.get(eventType)?.length ?? 0) > 0);
 	}
 
 	getMessageRenderer(customType: string): MessageRenderer | undefined {
-		for (const ext of this.extensions) {
-			const renderer = ext.messageRenderers.get(customType);
-			if (renderer) {
-				return renderer;
-			}
-		}
-		return undefined;
+		return this.firstRegistration((ext) => ext.messageRenderers.get(customType));
 	}
 
 	getRegisteredCommands(reserved?: Set<string>): RegisteredCommand[] {
@@ -549,16 +534,7 @@ export class ExtensionRunner {
 		const commandOwners = new Map<string, string>();
 		for (const ext of this.extensions) {
 			for (const command of ext.commands.values()) {
-				if (reserved?.has(command.name)) {
-					const message = `Extension command '${command.name}' from ${ext.path} conflicts with built-in commands. Skipping.`;
-					this.commandDiagnostics.push({ type: "warning", message, path: ext.path });
-					if (!this.hasUI()) {
-						console.warn(message);
-					}
-					continue;
-				}
-
-				const existingOwner = commandOwners.get(command.name);
+				const existingOwner = reserved?.has(command.name) ? "built-in commands" : commandOwners.get(command.name);
 				if (existingOwner) {
 					const message = `Extension command '${command.name}' from ${ext.path} conflicts with ${existingOwner}. Skipping.`;
 					this.commandDiagnostics.push({ type: "warning", message, path: ext.path });
@@ -580,23 +556,13 @@ export class ExtensionRunner {
 	}
 
 	getRegisteredCommandsWithPaths(): Array<{ command: RegisteredCommand; extensionPath: string }> {
-		const result: Array<{ command: RegisteredCommand; extensionPath: string }> = [];
-		for (const ext of this.extensions) {
-			for (const command of ext.commands.values()) {
-				result.push({ command, extensionPath: ext.path });
-			}
-		}
-		return result;
+		return this.extensions.flatMap((ext) =>
+			Array.from(ext.commands.values(), (command) => ({ command, extensionPath: ext.path })),
+		);
 	}
 
 	getCommand(name: string): RegisteredCommand | undefined {
-		for (const ext of this.extensions) {
-			const command = ext.commands.get(name);
-			if (command) {
-				return command;
-			}
-		}
-		return undefined;
+		return this.firstRegistration((ext) => ext.commands.get(name));
 	}
 
 	/**
@@ -605,10 +571,7 @@ export class ExtensionRunner {
 	 * row. Falls back to undefined when no extension claims the command.
 	 */
 	private findCommandOwner(name: string): Extension | undefined {
-		for (const ext of this.extensions) {
-			if (ext.commands.has(name)) return ext;
-		}
-		return undefined;
+		return this.extensions.find((ext) => ext.commands.has(name));
 	}
 
 	/**
@@ -855,6 +818,24 @@ export class ExtensionRunner {
 		};
 	}
 
+	/** Read live handler arrays in registration order without introducing an extra await. */
+	private *hookHandlers(event: RunnerEmitEvent | string) {
+		for (const ext of this.extensions) {
+			const handlers = ext.handlers.get(typeof event === "string" ? event : event.type);
+			if (!handlers?.length) continue;
+			for (const handler of handlers) yield { ext, handler };
+		}
+	}
+
+	private reportHookError(ext: Extension, event: string, err: unknown): void {
+		this.emitError({
+			extensionPath: ext.path,
+			event,
+			error: err instanceof Error ? err.message : String(err),
+			stack: err instanceof Error ? err.stack : undefined,
+		});
+	}
+
 	private isSessionBeforeEvent(event: RunnerEmitEvent): event is SessionBeforeEvent {
 		return (
 			event.type === "session_before_switch" ||
@@ -870,30 +851,18 @@ export class ExtensionRunner {
 		const ctx = this.createContext();
 		let result: SessionBeforeEventResult | undefined;
 
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get(event.type);
-			if (!handlers || handlers.length === 0) continue;
+		for (const { ext, handler } of this.hookHandlers(event)) {
+			try {
+				const handlerResult = await this.invokeHookHandler(ext, event.type, () => handler(event, ctx));
 
-			for (const handler of handlers) {
-				try {
-					const handlerResult = await this.invokeHookHandler(ext, event.type, () => handler(event, ctx));
-
-					if (this.isSessionBeforeEvent(event) && handlerResult) {
-						result = handlerResult as SessionBeforeEventResult;
-						if (result.cancel) {
-							return result as RunnerEmitResult<TEvent>;
-						}
+				if (this.isSessionBeforeEvent(event) && handlerResult) {
+					result = handlerResult as SessionBeforeEventResult;
+					if (result.cancel) {
+						return result as RunnerEmitResult<TEvent>;
 					}
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: event.type,
-						error: message,
-						stack,
-					});
 				}
+			} catch (err) {
+				this.reportHookError(ext, event.type, err);
 			}
 		}
 
@@ -905,37 +874,25 @@ export class ExtensionRunner {
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get("tool_result");
-			if (!handlers || handlers.length === 0) continue;
+		for (const { ext, handler } of this.hookHandlers("tool_result")) {
+			try {
+				const handlerResult = (await this.invokeHookHandler(ext, "tool_result", () => handler(currentEvent, ctx))) as ToolResultEventResult | undefined;
+				if (!handlerResult) continue;
 
-			for (const handler of handlers) {
-				try {
-					const handlerResult = (await this.invokeHookHandler(ext, "tool_result", () => handler(currentEvent, ctx))) as ToolResultEventResult | undefined;
-					if (!handlerResult) continue;
-
-					if (handlerResult.content !== undefined) {
-						currentEvent.content = handlerResult.content;
-						modified = true;
-					}
-					if (handlerResult.details !== undefined) {
-						currentEvent.details = handlerResult.details;
-						modified = true;
-					}
-					if (handlerResult.isError !== undefined) {
-						currentEvent.isError = handlerResult.isError;
-						modified = true;
-					}
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "tool_result",
-						error: message,
-						stack,
-					});
+				if (handlerResult.content !== undefined) {
+					currentEvent.content = handlerResult.content;
+					modified = true;
 				}
+				if (handlerResult.details !== undefined) {
+					currentEvent.details = handlerResult.details;
+					modified = true;
+				}
+				if (handlerResult.isError !== undefined) {
+					currentEvent.isError = handlerResult.isError;
+					modified = true;
+				}
+			} catch (err) {
+				this.reportHookError(ext, "tool_result", err);
 			}
 		}
 
@@ -950,25 +907,20 @@ export class ExtensionRunner {
 		};
 	}
 
-  async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
+	async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
 		const ctx = this.createContext();
 		let result: ToolCallEventResult | undefined;
 		const currentEvent = { ...event };
 
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get("tool_call");
-			if (!handlers || handlers.length === 0) continue;
+		for (const { ext, handler } of this.hookHandlers("tool_call")) {
+			const handlerResult = await this.invokeHookHandler(ext, "tool_call", () => handler(currentEvent, ctx));
 
-			for (const handler of handlers) {
-				const handlerResult = await this.invokeHookHandler(ext, "tool_call", () => handler(currentEvent, ctx));
-
-				if (handlerResult) {
-					const next = handlerResult as ToolCallEventResult;
-					if (next.input !== undefined) currentEvent.input = next.input;
-					result = { ...next, input: currentEvent.input };
-					if (next.block) {
-						return result;
-					}
+			if (handlerResult) {
+				const next = handlerResult as ToolCallEventResult;
+				if (next.input !== undefined) currentEvent.input = next.input;
+				result = { ...next, input: currentEvent.input };
+				if (next.block) {
+					return result;
 				}
 			}
 		}
@@ -979,26 +931,14 @@ export class ExtensionRunner {
 	async emitUserBash(event: UserBashEvent): Promise<UserBashEventResult | undefined> {
 		const ctx = this.createContext();
 
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get("user_bash");
-			if (!handlers || handlers.length === 0) continue;
-
-			for (const handler of handlers) {
-				try {
-					const handlerResult = await this.invokeHookHandler(ext, "user_bash", () => handler(event, ctx));
-					if (handlerResult) {
-						return handlerResult as UserBashEventResult;
-					}
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "user_bash",
-						error: message,
-						stack,
-					});
+		for (const { ext, handler } of this.hookHandlers("user_bash")) {
+			try {
+				const handlerResult = await this.invokeHookHandler(ext, "user_bash", () => handler(event, ctx));
+				if (handlerResult) {
+					return handlerResult as UserBashEventResult;
 				}
+			} catch (err) {
+				this.reportHookError(ext, "user_bash", err);
 			}
 		}
 
@@ -1009,28 +949,16 @@ export class ExtensionRunner {
 		const ctx = this.createContext();
 		let currentMessages = structuredClone(messages);
 
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get("context");
-			if (!handlers || handlers.length === 0) continue;
+		for (const { ext, handler } of this.hookHandlers("context")) {
+			try {
+				const event: ContextEvent = { type: "context", messages: currentMessages };
+				const handlerResult = await this.invokeHookHandler(ext, "context", () => handler(event, ctx));
 
-			for (const handler of handlers) {
-				try {
-					const event: ContextEvent = { type: "context", messages: currentMessages };
-					const handlerResult = await this.invokeHookHandler(ext, "context", () => handler(event, ctx));
-
-					if (handlerResult && (handlerResult as ContextEventResult).messages) {
-						currentMessages = (handlerResult as ContextEventResult).messages!;
-					}
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "context",
-						error: message,
-						stack,
-					});
+				if (handlerResult && (handlerResult as ContextEventResult).messages) {
+					currentMessages = (handlerResult as ContextEventResult).messages!;
 				}
+			} catch (err) {
+				this.reportHookError(ext, "context", err);
 			}
 		}
 
@@ -1052,57 +980,45 @@ export class ExtensionRunner {
 		this.promptBytes.clear();
 		let systemPromptModified = false;
 
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get("before_agent_start");
-			if (!handlers || handlers.length === 0) continue;
-
-			for (const handler of handlers) {
-				try {
-					const event: BeforeAgentStartEvent = {
-						type: "before_agent_start",
-						prompt,
-						images,
-						systemPrompt: currentSystemPrompt,
-					};
-					const handlerResult = await this.withTimeout(
-						this.invokeHookHandler(ext, "before_agent_start", () => handler(event, ctx)),
-						this.beforeAgentStartTimeoutMs,
-					);
-					if (handlerResult === this.beforeAgentStartTimeoutSentinel) {
-						this.reportBeforeAgentStartTimeout(ext.path);
-						continue;
-					}
-
-					if (handlerResult) {
-						const result = handlerResult as BeforeAgentStartEventResult;
-						if (result.message) {
-							messages.push(result.message);
-						}
-						if (result.systemPrompt !== undefined) {
-							this.promptBytes.clear();
-							currentSystemPrompt = result.systemPrompt;
-							systemPromptModified = true;
-						}
-						if (result.appendSystemPrompt !== undefined) {
-							const before = Buffer.byteLength(currentSystemPrompt);
-							currentSystemPrompt = this.appendSystemPrompt(
-								currentSystemPrompt,
-								result.appendSystemPrompt,
-							);
-							this.promptBytes.set(ext.path, (this.promptBytes.get(ext.path) ?? 0) + Buffer.byteLength(currentSystemPrompt) - before);
-							systemPromptModified = true;
-						}
-					}
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "before_agent_start",
-						error: message,
-						stack,
-					});
+		for (const { ext, handler } of this.hookHandlers("before_agent_start")) {
+			try {
+				const event: BeforeAgentStartEvent = {
+					type: "before_agent_start",
+					prompt,
+					images,
+					systemPrompt: currentSystemPrompt,
+				};
+				const handlerResult = await this.withTimeout(
+					this.invokeHookHandler(ext, "before_agent_start", () => handler(event, ctx)),
+					this.beforeAgentStartTimeoutMs,
+				);
+				if (handlerResult === this.beforeAgentStartTimeoutSentinel) {
+					this.reportBeforeAgentStartTimeout(ext.path);
+					continue;
 				}
+
+				if (handlerResult) {
+					const result = handlerResult as BeforeAgentStartEventResult;
+					if (result.message) {
+						messages.push(result.message);
+					}
+					if (result.systemPrompt !== undefined) {
+						this.promptBytes.clear();
+						currentSystemPrompt = result.systemPrompt;
+						systemPromptModified = true;
+					}
+					if (result.appendSystemPrompt !== undefined) {
+						const before = Buffer.byteLength(currentSystemPrompt);
+						currentSystemPrompt = this.appendSystemPrompt(
+							currentSystemPrompt,
+							result.appendSystemPrompt,
+						);
+						this.promptBytes.set(ext.path, (this.promptBytes.get(ext.path) ?? 0) + Buffer.byteLength(currentSystemPrompt) - before);
+						systemPromptModified = true;
+					}
+				}
+			} catch (err) {
+				this.reportHookError(ext, "before_agent_start", err);
 			}
 		}
 
@@ -1135,35 +1051,23 @@ export class ExtensionRunner {
 		const promptPaths: Array<{ path: string; extensionPath: string }> = [];
 		const themePaths: Array<{ path: string; extensionPath: string }> = [];
 
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get("resources_discover");
-			if (!handlers || handlers.length === 0) continue;
+		for (const { ext, handler } of this.hookHandlers("resources_discover")) {
+			try {
+				const event: ResourcesDiscoverEvent = { type: "resources_discover", cwd, reason };
+				const handlerResult = await this.invokeHookHandler(ext, "resources_discover", () => handler(event, ctx));
+				const result = handlerResult as ResourcesDiscoverResult | undefined;
 
-			for (const handler of handlers) {
-				try {
-					const event: ResourcesDiscoverEvent = { type: "resources_discover", cwd, reason };
-					const handlerResult = await this.invokeHookHandler(ext, "resources_discover", () => handler(event, ctx));
-					const result = handlerResult as ResourcesDiscoverResult | undefined;
-
-					if (result?.skillPaths?.length) {
-						skillPaths.push(...result.skillPaths.map((path) => ({ path, extensionPath: ext.path })));
-					}
-					if (result?.promptPaths?.length) {
-						promptPaths.push(...result.promptPaths.map((path) => ({ path, extensionPath: ext.path })));
-					}
-					if (result?.themePaths?.length) {
-						themePaths.push(...result.themePaths.map((path) => ({ path, extensionPath: ext.path })));
-					}
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "resources_discover",
-						error: message,
-						stack,
-					});
+				if (result?.skillPaths?.length) {
+					skillPaths.push(...result.skillPaths.map((path) => ({ path, extensionPath: ext.path })));
 				}
+				if (result?.promptPaths?.length) {
+					promptPaths.push(...result.promptPaths.map((path) => ({ path, extensionPath: ext.path })));
+				}
+				if (result?.themePaths?.length) {
+					themePaths.push(...result.themePaths.map((path) => ({ path, extensionPath: ext.path })));
+				}
+			} catch (err) {
+				this.reportHookError(ext, "resources_discover", err);
 			}
 		}
 
@@ -1176,24 +1080,17 @@ export class ExtensionRunner {
 		let currentText = text;
 		let currentImages = images;
 
-		for (const ext of this.extensions) {
-			for (const handler of ext.handlers.get("input") ?? []) {
-				try {
-					const event: InputEvent = { type: "input", text: currentText, images: currentImages, source };
-					const result = (await this.invokeHookHandler(ext, "input", () => handler(event, ctx))) as InputEventResult | undefined;
-					if (result?.action === "handled") return result;
-					if (result?.action === "transform") {
-						currentText = result.text;
-						currentImages = result.images ?? currentImages;
-					}
-				} catch (err) {
-					this.emitError({
-						extensionPath: ext.path,
-						event: "input",
-						error: err instanceof Error ? err.message : String(err),
-						stack: err instanceof Error ? err.stack : undefined,
-					});
+		for (const { ext, handler } of this.hookHandlers("input")) {
+			try {
+				const event: InputEvent = { type: "input", text: currentText, images: currentImages, source };
+				const result = (await this.invokeHookHandler(ext, "input", () => handler(event, ctx))) as InputEventResult | undefined;
+				if (result?.action === "handled") return result;
+				if (result?.action === "transform") {
+					currentText = result.text;
+					currentImages = result.images ?? currentImages;
 				}
+			} catch (err) {
+				this.reportHookError(ext, "input", err);
 			}
 		}
 		return currentText !== text || currentImages !== images

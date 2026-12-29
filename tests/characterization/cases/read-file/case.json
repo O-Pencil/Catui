@@ -4,5 +4,6 @@
   "baseUrl": "https://token-plan-cn.xiaomimimo.com/v1",
   "api": "openai-completions",
   "input": "Read the file note.txt and tell me what it says.",
+  "expectedRead": "note.txt",
   "workspace": "workspace"
 }

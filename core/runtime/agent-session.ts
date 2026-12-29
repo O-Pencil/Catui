@@ -1,5 +1,5 @@
 /**
- * [WHO]: AgentSession class, lifecycle, deferred MCP warmup, tool permissions, context budgets, traces, recovery, compaction and extension binding
+ * [WHO]: AgentSession facade, prompt expansion and queue delivery, deferred MCP warmup, permissions, context budgets, traces and recovery
  * [FROM]: Depends on agent-core, ai, core/tools/*, core/session/* (including per-model compaction budgets), core/platform/config/*
  * [TO]: Consumed by core/index.ts, core/runtime/sdk.ts, modes/interactive/interactive-mode.ts, modes/print-mode.ts, modes/rpc/rpc-mode.ts, modes/acp/acp-mode.ts, modes/rpc/rpc-types.ts, modes/rpc/rpc-client.ts, modes/interactive/components/footer.ts, modes/interactive/components/skill-invocation-message.ts
  * [HERE]: Central runtime hub; all modes delegate here; scoped cancellation keeps engine and UI queues consistent
@@ -23,10 +23,9 @@ import type {
 } from "@catui/agent-core";
 import { type RunTraceEventV1 } from "@catui/agent-core";
 import type {
-  AssistantMessage,
   DocumentContent,
   ImageContent,
-  Message,
+  UserMessage,
   Model,
   TextContent,
 } from "@catui/ai/types";
@@ -199,14 +198,20 @@ export type { SessionStats } from "./session-queries.js";
 
 export type SlashCommandExecutor = (text: string) => Promise<boolean>;
 
-// ============================================================================
-// Constants
-// ============================================================================
+function userMessage(text: string, images?: ImageContent[]): UserMessage {
+  const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
+  if (images) content.push(...images);
+  return { role: "user", content, timestamp: Date.now() };
+}
 
-/** Standard thinking levels */
-// ============================================================================
-// AgentSession Class
-// ============================================================================
+/** Only literal spaces delimit command arguments. Extension commands receive the unchanged suffix. */
+function splitCommand(text: string, prefixLength = 1) {
+  const space = text.indexOf(" ");
+  return {
+    name: text.slice(prefixLength, space === -1 ? undefined : space),
+    args: space === -1 ? "" : text.slice(space + 1),
+  };
+}
 
 /**
  * Base class holding AgentSession's session logic. The exported `AgentSession`
@@ -629,27 +634,6 @@ class AgentSessionBase {
   private readonly _runTrace = new SessionRunTrace();
   private _handleAgentEvent = (event: AgentEvent): void => this._eventHandler.handle(event);
 
-  /** Extract text content from a message */
-  private _getUserMessageText(message: Message): string {
-    if (message.role !== "user") return "";
-    const content = message.content;
-    if (typeof content === "string") return content;
-    const textBlocks = content.filter((c) => c.type === "text");
-    return textBlocks.map((c) => (c as TextContent).text).join("");
-  }
-
-  /** Find the last assistant message in agent state (including aborted ones) */
-  private _findLastAssistantMessage(): AssistantMessage | undefined {
-    const messages = this.agent.state.messages;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (msg.role === "assistant") {
-        return msg as AssistantMessage;
-      }
-    }
-    return undefined;
-  }
-
   /**
    * Subscribe to agent events.
    * Session persistence is handled internally (saves messages on message_end).
@@ -914,14 +898,7 @@ class AgentSessionBase {
       }
     }
 
-    // Expand skill commands (/skill:name args) and prompt templates (/template args)
-    let expandedText = currentText;
-    if (expandPromptTemplates) {
-      expandedText = this._expandSkillCommand(expandedText);
-      expandedText = expandPromptTemplate(expandedText, [
-        ...this.promptTemplates,
-      ]);
-    }
+    const expandedText = expandPromptTemplates ? this._expandText(currentText) : currentText;
 
     // If streaming, queue via steer() or followUp() based on option
     if (this.isStreaming) {
@@ -930,11 +907,8 @@ class AgentSessionBase {
           "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
         );
       }
-      if (options.streamingBehavior === "followUp") {
-        await this._queueFollowUp(expandedText, currentImages);
-      } else {
-        await this._queueSteer(expandedText, currentImages);
-      }
+      const delivery = options.streamingBehavior === "followUp" ? "followUp" : "steer";
+      await this._queueUserMessage(delivery, expandedText, currentImages);
       return;
     }
 
@@ -967,18 +941,9 @@ class AgentSessionBase {
       );
     }
 
-    // Build messages array (custom message if any, then user message)
     const messages: AgentMessage[] = [];
-
-    // Add user message
-    const userContent: (TextContent | ImageContent)[] = [
-      { type: "text", text: expandedText },
-    ];
-    if (currentImages) {
-      userContent.push(...currentImages);
-    }
-    const incoming: AgentMessage = { role: "user", content: userContent, timestamp: Date.now() };
-    const lastAssistant = this._findLastAssistantMessage();
+    const incoming = userMessage(expandedText, currentImages);
+    const lastAssistant = this.agent.state.messages.findLast(message => message.role === "assistant");
     if (lastAssistant) await this._compactionCoordinator.check(lastAssistant, false, incoming);
     messages.push(incoming);
 
@@ -1044,10 +1009,7 @@ class AgentSessionBase {
   private async _tryExecuteExtensionCommand(text: string): Promise<boolean> {
     if (!this._extensionRunner) return false;
 
-    const spaceIndex = text.indexOf(" ");
-    const commandName =
-      spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
-    const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1);
+    const { name: commandName, args } = splitCommand(text);
 
     const ctx = this._extensionRunner.createCommandContext();
     const result = await this._extensionRunner.invokeCommand(commandName, args, ctx, {
@@ -1064,10 +1026,8 @@ class AgentSessionBase {
   private _expandSkillCommand(text: string): string {
     if (!text.startsWith("/skill:")) return text;
 
-    const spaceIndex = text.indexOf(" ");
-    const skillName =
-      spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex);
-    const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim();
+    const { name: skillName, args: suffix } = splitCommand(text, 7);
+    const args = suffix.trim();
 
     const skill = this.resourceLoader
       .getSkills()
@@ -1098,18 +1058,7 @@ class AgentSessionBase {
    * @throws Error if text is an extension command
    */
   async steer(text: string, images?: ImageContent[]): Promise<void> {
-    // Check for extension commands (cannot be queued)
-    if (text.startsWith("/")) {
-      this._throwIfExtensionCommand(text);
-    }
-
-    // Expand skill commands and prompt templates
-    let expandedText = this._expandSkillCommand(text);
-    expandedText = expandPromptTemplate(expandedText, [
-      ...this.promptTemplates,
-    ]);
-
-    await this._queueSteer(expandedText, images);
+    await this._queueUserMessage("steer", this._expandText(text, true), images);
   }
 
   /**
@@ -1120,74 +1069,25 @@ class AgentSessionBase {
    * @throws Error if text is an extension command
    */
   async followUp(text: string, images?: ImageContent[]): Promise<void> {
-    // Check for extension commands (cannot be queued)
-    if (text.startsWith("/")) {
-      this._throwIfExtensionCommand(text);
-    }
-
-    // Expand skill commands and prompt templates
-    let expandedText = this._expandSkillCommand(text);
-    expandedText = expandPromptTemplate(expandedText, [
-      ...this.promptTemplates,
-    ]);
-
-    await this._queueFollowUp(expandedText, images);
+    await this._queueUserMessage("followUp", this._expandText(text, true), images);
   }
 
-  /**
-   * Internal: Queue a steering message (already expanded, no extension command check).
-   */
-  private async _queueSteer(
-    text: string,
-    images?: ImageContent[],
-  ): Promise<void> {
-    this._messageQueue.enqueue("steer", text);
-    const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
-    if (images) {
-      content.push(...images);
+  private _expandText(text: string, queued = false): string {
+    if (queued && text.startsWith("/") && this._extensionRunner) {
+      const { name } = splitCommand(text);
+      if (this._extensionRunner.getCommand(name)) {
+        throw new Error(
+          `Extension command "/${name}" cannot be queued. Use prompt() or execute the command when not streaming.`,
+        );
+      }
     }
-    this.agent.steer({
-      role: "user",
-      content,
-      timestamp: Date.now(),
-    });
+    return expandPromptTemplate(this._expandSkillCommand(text), [...this.promptTemplates]);
   }
 
-  /**
-   * Internal: Queue a follow-up message (already expanded, no extension command check).
-   */
-  private async _queueFollowUp(
-    text: string,
-    images?: ImageContent[],
-  ): Promise<void> {
-    this._messageQueue.enqueue("followUp", text);
-    const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
-    if (images) {
-      content.push(...images);
-    }
-    this.agent.followUp({
-      role: "user",
-      content,
-      timestamp: Date.now(),
-    });
-  }
-
-  /**
-   * Throw an error if the text is an extension command.
-   */
-  private _throwIfExtensionCommand(text: string): void {
-    if (!this._extensionRunner) return;
-
-    const spaceIndex = text.indexOf(" ");
-    const commandName =
-      spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
-    const command = this._extensionRunner.getCommand(commandName);
-
-    if (command) {
-      throw new Error(
-        `Extension command "/${commandName}" cannot be queued. Use prompt() or execute the command when not streaming.`,
-      );
-    }
+  /** The streaming prompt path has already handled commands and input hooks. */
+  private async _queueUserMessage(mode: "steer" | "followUp", text: string, images?: ImageContent[]): Promise<void> {
+    this._messageQueue.enqueue(mode, text);
+    this.agent[mode](userMessage(text, images));
   }
 
   /**
@@ -1223,11 +1123,7 @@ class AgentSessionBase {
     if (options?.deliverAs === "nextTurn") {
       this._messageQueue.nextTurn(appMessage);
     } else if (this.isStreaming) {
-      if (options?.deliverAs === "followUp") {
-        this.agent.followUp(appMessage);
-      } else {
-        this.agent.steer(appMessage);
-      }
+      this.agent[options?.deliverAs === "followUp" ? "followUp" : "steer"](appMessage);
     } else if (options?.triggerTurn) {
       await this._eventHandler.waitForCompletion();
       await this.agent.prompt(appMessage);
@@ -1555,7 +1451,7 @@ class AgentSessionBase {
       abort: () => this.abort(),
       clearFollowUpQueue: (matches) => {
         this.agent.clearFollowUpQueue(matches ? (message) =>
-          message.role === "user" && matches(this._getUserMessageText(message)) : undefined);
+          message.role === "user" && matches(extractUserMessageText(message.content)) : undefined);
         // Keep the UI mirror in sync: cleared messages will never be delivered,
         // so the message_start removal path can never prune them.
         this._messageQueue.clearFollowUp(matches);

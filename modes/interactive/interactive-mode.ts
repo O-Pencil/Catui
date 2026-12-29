@@ -1,5 +1,5 @@
 /**
- * [WHO]: InteractiveMode class, local editor-only foreground session handoff
+ * [WHO]: InteractiveMode, shared editor and selector wiring, local editor-only foreground session handoff
  * [FROM]: Depends on agent-core, ai, tui, startup profiling, core/* (session, model, config, tools)
  * [TO]: Consumed by modes/index.ts
  * [HERE]: modes/interactive/interactive-mode.ts - TUI orchestration hub (slash-command bodies
@@ -73,7 +73,7 @@ import { PersistentSurfaceRegistry } from "./controllers/extension-ui/persistent
 import { PromptHost } from "./controllers/extension-ui/prompt-host.js";
 import { CustomOverlayHost } from "./controllers/extension-ui/custom-overlay-host.js";
 import { EditorComponentAdapter } from "./controllers/extension-ui/editor-component-adapter.js";
-import { ModelOverlayController } from "./controllers/model-overlay-controller.js";
+import { ModelOverlayController, type ModelOverlaySurface } from "./controllers/model-overlay-controller.js";
 import { AuthProviderConfigController } from "./controllers/auth-provider-config-controller.js";
 import { TreeOverlayController } from "./controllers/tree-overlay-controller.js";
 import { SettingsOverlayController } from "./controllers/settings-overlay-controller.js";
@@ -488,22 +488,33 @@ export class InteractiveMode {
     );
     this.editorContainer.addChild(this.attachmentsContainer);
     this.editorContainer.addChild(this.editorBuddyLayout);
+
+    // Keep callbacks live when the active editor or UI changes.
+    const getUi = () => this.ui;
+    const requestRender = () => this.ui.requestRender();
+    const getEditorContainer = () => this.editorContainer;
+    const remountEditorShell = () => this.remountEditorShell();
+    const showWarning = (message: string) => this.showWarning(message);
+    const notices = {
+      showStatus: (message: string) => this.showStatus(message),
+      showError: (message: string) => this.showError(message),
+    };
     this.imagePipeline = new ImagePipelineController({
       getCwd: () => this.session.cwd,
       getAutoResizeImages: () => this.settingsManager.getImageAutoResize(),
-      requestRender: () => this.ui.requestRender(),
-      showStatus: (message) => this.showStatus(message),
+      requestRender,
+      showStatus: notices.showStatus,
       getThemeName: () => this.settingsManager.getTheme(),
       isEditorCursorAtTop: () =>
         this.editor.isCursorOnFirstVisualLine?.() ??
         !this.editor.getText().includes("\n"),
-      getEditorContainer: () => this.editorContainer,
+      getEditorContainer,
       getAttachmentsContainer: () => this.attachmentsContainer,
       getEditorBuddyLayout: () => this.editorBuddyLayout,
     });
     this.selfUpdate = new SelfUpdateController({
       getChatContainer: () => this.chatContainer,
-      requestRender: () => this.ui.requestRender(),
+      requestRender,
       getAutoUpdate: () => this.settingsManager.getAutoUpdate(),
       getSkippedVersion: () => this.settingsManager.getSkippedVersion(),
       setSkippedVersion: (version) => this.settingsManager.setSkippedVersion(version),
@@ -511,8 +522,8 @@ export class InteractiveMode {
       showSelector: (title, options) => this.promptHost.selector(title, options),
     });
     this.surfaces = new PersistentSurfaceRegistry({
-      requestRender: () => this.ui.requestRender(),
-      getUi: () => this.ui,
+      requestRender,
+      getUi,
       getWidgetContainerAbove: () => this.widgetContainerAbove,
       getWidgetContainerBelow: () => this.widgetContainerBelow,
       getHeaderContainer: () => this.headerContainer,
@@ -520,50 +531,42 @@ export class InteractiveMode {
       getFooter: () => this.footer,
       getFooterDataProvider: () => this.footerDataProvider,
     });
+    const editorShell = {
+      getEditorContainer,
+      getEditor: () => this.editor,
+      remountEditorShell,
+    };
+    const extensionEditor = { ...editorShell, getUi, getKeybindings: () => this.keybindings };
     this.promptHost = new PromptHost({
-      getEditorContainer: () => this.editorContainer,
-      getUi: () => this.ui,
-      getEditor: () => this.editor as Component,
+      ...extensionEditor,
       getEditorBuddyLayout: () => this.editorBuddyLayout,
-      getKeybindings: () => this.keybindings,
-      remountEditorShell: () => this.remountEditorShell(),
     });
-    this.customOverlay = new CustomOverlayHost({
-      getEditor: () => this.editor,
-      getUi: () => this.ui,
-      getEditorContainer: () => this.editorContainer,
-      getKeybindings: () => this.keybindings,
-      remountEditorShell: () => this.remountEditorShell(),
-    });
+    this.customOverlay = new CustomOverlayHost(extensionEditor);
     this.editorAdapter = new EditorComponentAdapter({
-      getEditor: () => this.editor,
+      ...extensionEditor,
       setEditor: (editor) => {
         this.editor = editor;
       },
       getDefaultEditor: () => this.defaultEditor,
-      getEditorContainer: () => this.editorContainer,
-      getUi: () => this.ui,
-      getKeybindings: () => this.keybindings,
       getAutocompleteProvider: () => this.autocompleteProvider,
-      remountEditorShell: () => this.remountEditorShell(),
     });
     this.footerDataProvider = new FooterDataProvider(session.cwd);
     this.footer = new FooterComponent(session, this.footerDataProvider, this.settingsManager.getShowTokenStats());
     this.footer.setAutoCompactEnabled(session.autoCompactionEnabled);
+    const showSelector: ModelOverlaySurface["showSelector"] = (create) => this.showSelector(create);
+    const selectors = { ...notices, showSelector };
+    const modelSurface: ModelOverlaySurface = {
+      ...selectors,
+      promptInput: (title, placeholder, opts) => this.promptHost.input(title, placeholder, opts),
+      getUi,
+    };
     this.authProviderConfig = new AuthProviderConfigController({
       modelRegistry: this.session.modelRegistry,
       surface: {
-        showSelector: (create) => this.showSelector(create),
-        showStatus: (message) => this.showStatus(message),
-        showError: (message) => this.showError(message),
-        promptInput: (title, placeholder, opts) =>
-          this.promptHost.input(title, placeholder, opts),
+        ...modelSurface,
+        ...editorShell,
         pickOption: (title, options) => this.promptHost.selector(title, options),
-        requestRender: () => this.ui.requestRender(),
-        getUi: () => this.ui,
-        getEditorContainer: () => this.editorContainer,
-        getEditor: () => this.editor as Component,
-        remountEditorShell: () => this.remountEditorShell(),
+        requestRender,
       },
       modelBridge: {
         getCurrentModel: () => this.session.model,
@@ -616,14 +619,7 @@ export class InteractiveMode {
         promptForProviderApiKey: (provider, options) =>
           this.authProviderConfig.promptForProviderApiKey(provider, options),
       },
-      surface: {
-        showSelector: (create) => this.showSelector(create),
-        showStatus: (message) => this.showStatus(message),
-        showError: (message) => this.showError(message),
-        promptInput: (title, placeholder, opts) =>
-          this.promptHost.input(title, placeholder, opts),
-        getUi: () => this.ui,
-      },
+      surface: modelSurface,
       footer: {
         invalidate: () => this.footer.invalidate(),
         setAvailableProviderCount: (count) =>
@@ -636,11 +632,9 @@ export class InteractiveMode {
       session: this.session,
       getSessionManager: () => this.sessionManager,
       surface: {
-        showSelector: (create) => this.showSelector(create),
-        showStatus: (message) => this.showStatus(message),
-        showError: (message) => this.showError(message),
-        requestRender: () => this.ui.requestRender(),
-        getUi: () => this.ui,
+        ...selectors,
+        requestRender,
+        getUi,
         getChatContainer: () => this.chatContainer,
         getStatusContainer: () => this.statusContainer,
         clearChat: () => { this.clearStatusTimers(); this.chatContainer.clear(); },
@@ -678,11 +672,9 @@ export class InteractiveMode {
       session: this.session,
       settingsManager: this.settingsManager,
       surface: {
-        showSelector: (create) => this.showSelector(create),
-        showStatus: (message) => this.showStatus(message),
-        showError: (message) => this.showError(message),
+        ...selectors,
         invalidateUi: () => this.ui.invalidate(),
-        requestRender: () => this.ui.requestRender(),
+        requestRender,
         setShowHardwareCursor: (enabled) =>
           this.ui.setShowHardwareCursor(enabled),
         setClearOnShrink: (enabled) => this.ui.setClearOnShrink(enabled),
@@ -741,15 +733,19 @@ export class InteractiveMode {
       syncBuddyPet: () => this.syncBuddyPet(),
     });
     const self = this;
-    this.sessionCommands = new SessionCommandHandlersController({
+    const commandSurface = {
       session: this.session,
+      chatContainer: this.chatContainer,
+      ui: this.ui,
+      ...notices,
+    };
+    this.sessionCommands = new SessionCommandHandlersController({
+      ...commandSurface,
       sessionManager: this.session.sessionManager,
       settingsManager: this.settingsManager,
       state: this.state,
-      ui: this.ui,
       defaultEditor: this.defaultEditor,
       editorContainer: this.editorContainer,
-      chatContainer: this.chatContainer,
       pendingMessagesContainer: this.pendingMessagesContainer,
       statusContainer: this.statusContainer,
       footer: this.footer,
@@ -770,11 +766,9 @@ export class InteractiveMode {
       set bashComponent(value: BashExecutionComponent | undefined) {
         self.bashComponent = value;
       },
-      showStatus: (message) => this.showStatus(message),
-      showError: (errorMessage) => this.showError(errorMessage),
-      showWarning: (warningMessage) => this.showWarning(warningMessage),
+      showWarning,
       resetExtensionUI: () => this.resetExtensionUI(),
-      remountEditorShell: () => this.remountEditorShell(),
+      remountEditorShell,
       setupAutocomplete: (fdPath) => this.setupAutocomplete(fdPath),
       setupExtensionShortcuts: (extensionRunner) =>
         this.setupExtensionShortcuts(extensionRunner),
@@ -786,38 +780,26 @@ export class InteractiveMode {
       flushCompactionQueue: (options) => this.flushCompactionQueue(options),
     });
     this.personaCommands = new PersonaCommandHandlersController({
-      session: this.session,
-      chatContainer: this.chatContainer,
-      ui: this.ui,
-      showError: (errorMessage) => this.showError(errorMessage),
-      showStatus: (message) => this.showStatus(message),
-      showSelector: (create) => this.showSelector(create),
+      ...commandSurface,
+      showSelector,
       handleReloadCommand: () => this.sessionCommands.handleReloadCommand(),
     });
     this.configCommands = new ConfigCommandHandlersController({
-      session: this.session,
-      chatContainer: this.chatContainer,
-      ui: this.ui,
+      ...commandSurface,
       footer: this.footer,
-      showStatus: (message) => this.showStatus(message),
-      showError: (errorMessage) => this.showError(errorMessage),
     });
     this.infoCommands = new InfoCommandHandlersController({
-      session: this.session,
+      ...commandSurface,
       sessionManager: this.session.sessionManager,
-      ui: this.ui,
       version: this.version,
       footerDataProvider: this.footerDataProvider,
-      chatContainer: this.chatContainer,
       editorContainer: this.editorContainer,
       keybindings: this.keybindings,
       get editor() {
         return self.editor;
       },
-      showStatus: (message) => this.showStatus(message),
-      showError: (errorMessage) => this.showError(errorMessage),
-      showWarning: (warningMessage) => this.showWarning(warningMessage),
-      remountEditorShell: () => this.remountEditorShell(),
+      showWarning,
+      remountEditorShell,
       updateTerminalTitle: () => this.updateTerminalTitle(),
       getMarkdownThemeWithSettings: () => this.getMarkdownThemeWithSettings(),
       showLoadedResources: (options) => this.showLoadedResources(options),
@@ -922,11 +904,10 @@ export class InteractiveMode {
           this.sessionCommands.handleBashCommand(command, excludeFromContext),
       },
       render: {
-        showStatus: (message) => this.showStatus(message),
-        showWarning: (message) => this.showWarning(message),
-        showError: (message) => this.showError(message),
+        ...notices,
+        showWarning,
         notify: (message, options) => this.notify(message, options),
-        requestRender: () => this.ui.requestRender(),
+        requestRender,
         flushPendingBashComponents: () => this.flushPendingBashComponents(),
         updatePendingMessagesDisplay: () => this.updatePendingMessagesDisplay(),
         addOptimisticUserMessage: (text, content) => {
@@ -984,13 +965,13 @@ export class InteractiveMode {
     this.streamRender = new StreamRenderController({
       state: { get: () => this.state },
       layout: {
-        getUi: () => this.ui,
+        getUi,
         getChatContainer: () => this.chatContainer,
         getStatusContainer: () => this.statusContainer,
         addMessageToChat: (message) => this.addMessageToChat(message),
         updatePendingMessagesDisplay: () => this.updatePendingMessagesDisplay(),
         rebuildChatFromMessages: () => this.rebuildChatFromMessages(),
-        requestRender: () => this.ui.requestRender(),
+        requestRender,
         invalidateFooter: () => this.footer.invalidate(),
       },
       loaders: {
@@ -1037,8 +1018,7 @@ export class InteractiveMode {
           this.promptHost.restoreEditorFocusIfPossible(),
         getUserMessageText: (message) => this.getUserMessageText(message),
         getMarkdownThemeWithSettings: () => this.getMarkdownThemeWithSettings(),
-        showStatus: (message) => this.showStatus(message),
-        showError: (message) => this.showError(message),
+        ...notices,
       },
     });
     this.syncBuddyPet();
@@ -1565,174 +1545,69 @@ export class InteractiveMode {
     }
 
     const metadata = this.session.resourceLoader.getPathMetadata();
-    const sectionHeader = (name: string, color: ThemeColor = "mdHeading") =>
-      theme.fg(color, `[${name}]`);
+    const appendSection = (name: string, lines: string, color: ThemeColor = "mdHeading") => {
+      const heading = theme.fg(color, `[${name}]`);
+      this.chatContainer.addChild(new Text(`${heading}\n${lines}`, 0, 0));
+      this.chatContainer.addChild(new Spacer(1));
+    };
 
     const skillsResult = this.session.resourceLoader.getSkills();
     const promptsResult = this.session.resourceLoader.getPrompts();
     const themesResult = this.session.resourceLoader.getThemes();
 
     if (showListing) {
-      const contextFiles =
-        this.session.resourceLoader.getAgentsFiles().agentsFiles;
-      if (contextFiles.length > 0) {
+      const appendPaths = (name: string, paths: string[]) => {
+        if (!paths.length) return;
+        const groups = buildScopeGroups(paths, metadata);
+        appendSection(name, formatScopeGroups(groups, {
+          formatPath: formatDisplayPath,
+          formatPackagePath: getShortPath,
+        }));
+      };
+      const contextFiles = this.session.resourceLoader.getAgentsFiles().agentsFiles;
+      if (contextFiles.length) {
         this.chatContainer.addChild(new Spacer(1));
         const contextList = contextFiles
           .map((f) => theme.fg("dim", `  ${formatDisplayPath(f.path)}`))
           .join("\n");
-        this.chatContainer.addChild(
-          new Text(`${sectionHeader("Context")}\n${contextList}`, 0, 0),
-        );
-        this.chatContainer.addChild(new Spacer(1));
+        appendSection("Context", contextList);
       }
-
-      const skills = skillsResult.skills;
-      if (skills.length > 0) {
-        const skillPaths = skills.map((s) => s.filePath);
-        const groups = buildScopeGroups(skillPaths, metadata);
-        const skillList = formatScopeGroups(groups, {
-          formatPath: (p) => formatDisplayPath(p),
-          formatPackagePath: (p, source) => getShortPath(p, source),
-        });
-        this.chatContainer.addChild(
-          new Text(`${sectionHeader("Skills")}\n${skillList}`, 0, 0),
-        );
-        this.chatContainer.addChild(new Spacer(1));
-      }
+      appendPaths("Skills", skillsResult.skills.map((s) => s.filePath));
 
       const templates = this.session.promptTemplates;
-      if (templates.length > 0) {
-        const templatePaths = templates.map((t) => t.filePath);
-        const groups = buildScopeGroups(templatePaths, metadata);
+      if (templates.length) {
+        const groups = buildScopeGroups(templates.map((t) => t.filePath), metadata);
         const templateByPath = new Map(templates.map((t) => [t.filePath, t]));
-        const templateList = formatScopeGroups(groups, {
-          formatPath: (p) => {
-            const template = templateByPath.get(p);
-            return template ? `/${template.name}` : formatDisplayPath(p);
-          },
-          formatPackagePath: (p) => {
-            const template = templateByPath.get(p);
-            return template ? `/${template.name}` : formatDisplayPath(p);
-          },
-        });
-        this.chatContainer.addChild(
-          new Text(`${sectionHeader("Prompts")}\n${templateList}`, 0, 0),
-        );
-        this.chatContainer.addChild(new Spacer(1));
+        const formatTemplate = (p: string) => {
+          const template = templateByPath.get(p);
+          return template ? `/${template.name}` : formatDisplayPath(p);
+        };
+        appendSection("Prompts", formatScopeGroups(groups, {
+          formatPath: formatTemplate,
+          formatPackagePath: formatTemplate,
+        }));
       }
 
-      const extensionPaths = options?.extensionPaths ?? [];
-      if (extensionPaths.length > 0) {
-        const groups = buildScopeGroups(extensionPaths, metadata);
-        const extList = formatScopeGroups(groups, {
-          formatPath: (p) => formatDisplayPath(p),
-          formatPackagePath: (p, source) => getShortPath(p, source),
-        });
-        this.chatContainer.addChild(
-          new Text(
-            `${sectionHeader("Extensions", "mdHeading")}\n${extList}`,
-            0,
-            0,
-          ),
-        );
-        this.chatContainer.addChild(new Spacer(1));
-      }
-
-      // Show loaded themes (excluding built-in)
-      const loadedThemes = themesResult.themes;
-      const customThemes = loadedThemes.filter((t) => t.sourcePath);
-      if (customThemes.length > 0) {
-        const themePaths = customThemes.map((t) => t.sourcePath!);
-        const groups = buildScopeGroups(themePaths, metadata);
-        const themeList = formatScopeGroups(groups, {
-          formatPath: (p) => formatDisplayPath(p),
-          formatPackagePath: (p, source) => getShortPath(p, source),
-        });
-        this.chatContainer.addChild(
-          new Text(`${sectionHeader("Themes")}\n${themeList}`, 0, 0),
-        );
-        this.chatContainer.addChild(new Spacer(1));
-      }
+      appendPaths("Extensions", options?.extensionPaths ?? []);
+      const customThemes = themesResult.themes.filter((t) => t.sourcePath);
+      appendPaths("Themes", customThemes.map((t) => t.sourcePath!));
     }
 
     if (showDiagnostics) {
-      const skillDiagnostics = skillsResult.diagnostics;
-      if (skillDiagnostics.length > 0) {
-        const warningLines = formatDiagnostics(skillDiagnostics, metadata);
-        this.chatContainer.addChild(
-          new Text(
-            `${theme.fg("warning", "[Skill conflicts]")}\n${warningLines}`,
-            0,
-            0,
-          ),
-        );
-        this.chatContainer.addChild(new Spacer(1));
-      }
-
-      const promptDiagnostics = promptsResult.diagnostics;
-      if (promptDiagnostics.length > 0) {
-        const warningLines = formatDiagnostics(
-          promptDiagnostics,
-          metadata,
-        );
-        this.chatContainer.addChild(
-          new Text(
-            `${theme.fg("warning", "[Prompt conflicts]")}\n${warningLines}`,
-            0,
-            0,
-          ),
-        );
-        this.chatContainer.addChild(new Spacer(1));
-      }
+      const appendDiagnostics = (name: string, diagnostics: readonly ResourceDiagnostic[]) => {
+        if (diagnostics.length) appendSection(name, formatDiagnostics(diagnostics, metadata), "warning");
+      };
+      appendDiagnostics("Skill conflicts", skillsResult.diagnostics);
+      appendDiagnostics("Prompt conflicts", promptsResult.diagnostics);
 
       const extensionDiagnostics: ResourceDiagnostic[] = [];
-      const extensionErrors =
-        this.session.resourceLoader.getExtensions().errors;
-      if (extensionErrors.length > 0) {
-        for (const error of extensionErrors) {
-          extensionDiagnostics.push({
-            type: "error",
-            message: error.error,
-            path: error.path,
-          });
-        }
+      for (const error of this.session.resourceLoader.getExtensions().errors) {
+        extensionDiagnostics.push({ type: "error", message: error.error, path: error.path });
       }
-
-      const commandDiagnostics =
-        this.session.extensionRunner?.getCommandDiagnostics() ?? [];
-      extensionDiagnostics.push(...commandDiagnostics);
-
-      const shortcutDiagnostics =
-        this.session.extensionRunner?.getShortcutDiagnostics() ?? [];
-      extensionDiagnostics.push(...shortcutDiagnostics);
-
-      if (extensionDiagnostics.length > 0) {
-        const warningLines = formatDiagnostics(
-          extensionDiagnostics,
-          metadata,
-        );
-        this.chatContainer.addChild(
-          new Text(
-            `${theme.fg("warning", "[Extension issues]")}\n${warningLines}`,
-            0,
-            0,
-          ),
-        );
-        this.chatContainer.addChild(new Spacer(1));
-      }
-
-      const themeDiagnostics = themesResult.diagnostics;
-      if (themeDiagnostics.length > 0) {
-        const warningLines = formatDiagnostics(themeDiagnostics, metadata);
-        this.chatContainer.addChild(
-          new Text(
-            `${theme.fg("warning", "[Theme conflicts]")}\n${warningLines}`,
-            0,
-            0,
-          ),
-        );
-        this.chatContainer.addChild(new Spacer(1));
-      }
+      extensionDiagnostics.push(...(this.session.extensionRunner?.getCommandDiagnostics() ?? []));
+      extensionDiagnostics.push(...(this.session.extensionRunner?.getShortcutDiagnostics() ?? []));
+      appendDiagnostics("Extension issues", extensionDiagnostics);
+      appendDiagnostics("Theme conflicts", themesResult.diagnostics);
     }
   }
 

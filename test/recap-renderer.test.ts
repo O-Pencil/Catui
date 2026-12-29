@@ -1,14 +1,16 @@
 /**
- * [WHO]: Verifies recap renderer header accounting and content extraction behavior
- * [FROM]: Depends on node:test, node:assert, extensions/builtin/recap/recap-renderer, recap-types
- * [TO]: Guards the recap message renderer registered by extensions/builtin/recap/index.ts
- * [HERE]: test/recap-renderer.test.ts - focused rendering coverage for recap custom messages
+ * [WHO]: Verifies recap header accounting and text extraction across Free, Smart and rendered messages
+ * [FROM]: Depends on node:test, node:assert, recap renderer, extractor, synthesizer and local types
+ * [TO]: Guards recap output and the model input assembled for Smart recap
+ * [HERE]: test/recap-renderer.test.ts - content and rendering coverage for recap
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Usage } from "@catui/ai/types";
-import type { MessageRenderer } from "../core/extensions-host/types.js";
+import type { ExtensionCommandContext, MessageRenderer } from "../core/extensions-host/types.js";
+import { extractFreeRecap } from "../extensions/builtin/recap/recap-extractor.js";
 import { createRecapRenderer } from "../extensions/builtin/recap/recap-renderer.js";
+import { buildRecapContext } from "../extensions/builtin/recap/recap-synthesizer.js";
 import type { RecapEntry } from "../extensions/builtin/recap/recap-types.js";
 
 const theme = {
@@ -25,9 +27,10 @@ function renderRecap(input: { content: unknown; details?: Partial<RecapEntry>; w
 			content: input.content as any,
 			details: input.details,
 		} as any,
-		{},
+		{ expanded: false },
 		theme,
 	);
+	assert.ok(component);
 	return component.render(input.width ?? 120).join("\n");
 }
 
@@ -38,13 +41,6 @@ function usage(overrides: Partial<Usage> = {}): Usage {
 		cacheRead: 0,
 		cacheWrite: 0,
 		totalTokens: 501,
-		cost: {
-			input: 0.0008,
-			output: 0.00125,
-			cacheRead: 0,
-			cacheWrite: 0,
-			total: 0.00205,
-		},
 		...overrides,
 		cost: {
 			input: 0.0008,
@@ -56,6 +52,22 @@ function usage(overrides: Partial<Usage> = {}): Usage {
 		},
 	};
 }
+
+test("Free and Smart recaps keep text order and exclude non-text blocks from the prompt", () => {
+	const content = [{ type: "text", text: "  First" }, { type: "image", data: "hidden" }, { type: "text", text: "last  " }];
+	const ctx = { sessionManager: { getEntries: () => [
+		{ type: "message", message: { role: "user", content } },
+		{ type: "message", message: { role: "assistant", content: [
+			{ type: "thinking", thinking: "hidden" }, { type: "text", text: "Done." },
+			{ type: "toolCall", name: "read", arguments: { file_path: "hidden" } },
+		] } },
+	] } } as unknown as ExtensionCommandContext;
+	assert.equal(extractFreeRecap(ctx.sessionManager.getEntries()).goal, "First\nlast");
+	assert.deepEqual(buildRecapContext(ctx), {
+		prompt: "Recent conversation turns:\nUser:   First\nlast  \n\nAssistant: Done.\n\nRecent tool calls (names only): read",
+		userTurns: 1, assistantTurns: 1, toolCalls: 1,
+	});
+});
 
 test("recap renderer shows free header without token accounting", () => {
 	const output = renderRecap({

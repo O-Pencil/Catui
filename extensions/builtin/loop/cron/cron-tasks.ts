@@ -1,7 +1,7 @@
 /**
  * [WHO]: CronTask, add/get/removeSessionCronTasks, getCronFilePath, scheduled-task storage primitives
  * [FROM]: Depends on node:crypto, node:fs, node:fs/promises, node:path, ./cron-parser
- * [TO]: Consumed by ./cron-scheduler, ./index
+ * [TO]: Consumed by ./cron-scheduler, ./index, ../index and ../cron-tools
  * [HERE]: extensions/builtin/loop/cron/cron-tasks.ts - scheduled-prompt storage under <agentDir>/cron/scheduled_tasks.json
  *
  * Scheduled prompts, stored under the agent's config dir
@@ -157,10 +157,7 @@ export async function readCronTasks(dir: string): Promise<CronTask[]> {
 	}
 }
 
-/**
- * Sync check for whether the cron file has any valid tasks. Used by
- * cronScheduler.start() to decide whether to auto-enable. One file read.
- */
+/** Check for a non-empty task array in a single read, without validating entries. */
 export function hasCronTasksSync(dir: string): boolean {
 	let raw: string;
 	try {

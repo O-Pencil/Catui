@@ -1,5 +1,5 @@
 /**
- * [WHO]: Smoke tests for lightly-covered built-in and optional extensions
+ * [WHO]: Extension smoke tests including HTML export output and failure semantics
  * [FROM]: Depends on node:test and extension entry points
  * [TO]: Consumed by extension quality verification
  * [HERE]: test/extension-smoke.test.ts - registration-level coverage for low-blast-radius extensions
@@ -18,7 +18,9 @@ import debugExtension from "../extensions/builtin/debug/index.js";
 import { sanitizeForLLM } from "../extensions/builtin/debug/collectors.js";
 import idleThinkExtension from "../extensions/builtin/idle-think/index.js";
 import recapExtension from "../extensions/builtin/recap/index.js";
-import exportHtmlExtension, { extExportSessionToHtml } from "../extensions/optional/export-html/index.js";
+import exportHtmlExtension, {
+	exportFromFile, exportSessionToHtml, extExportFromFile, extExportSessionToHtml,
+} from "../extensions/optional/export-html/index.js";
 
 type CapturedHandler = (event?: unknown, ctx?: unknown) => unknown;
 
@@ -431,14 +433,12 @@ test("debug sanitization redacts nested credentials before LLM analysis", () => 
 		},
 		git: { data: null, error: "skip" },
 		agent: { data: null, error: "skip" },
-	} as never) as {
-		model: { data: { apiKey: string } };
-		config: { data: { nested: { accessToken: string; harmless: string } } };
-	};
+	} as never);
 
+	assert.ok(sanitized.model.data && "apiKey" in sanitized.model.data);
+	assert.ok(sanitized.config.data && "nested" in sanitized.config.data);
 	assert.equal(sanitized.model.data.apiKey, "***REDACTED***");
-	assert.equal(sanitized.config.data.nested.accessToken, "***REDACTED***");
-	assert.equal(sanitized.config.data.nested.harmless, "visible");
+	assert.deepEqual(sanitized.config.data.nested, { accessToken: "***REDACTED***", harmless: "visible" });
 });
 
 test("discipline discovers bundled skills and injects bootstrap prompt when assets exist", async () => {
@@ -488,6 +488,34 @@ test("export-html writes a standalone HTML file with encoded session data", asyn
 			entries: Array<{ message?: { content?: string } }>;
 		};
 		assert.equal(decoded.entries[0]?.message?.content, "Export this session as HTML.");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("export-html compatibility entry points preserve bytes, paths and failures", async () => {
+	const tmp = mkdtempSync(join(tmpdir(), "catui-export-parity-"));
+	try {
+		const session = SessionManager.create(tmp, join(tmp, "sessions"));
+		session.appendMessage({ role: "user", content: "Unicode 猫 </script>", timestamp: 1 });
+		const input = session.getSessionFile()!;
+		const output = join(tmp, "fixed.html");
+		await exportSessionToHtml(session, undefined, { outputPath: output });
+		const expected = readFileSync(output);
+		for (const [index, write] of [
+			(path: string) => extExportSessionToHtml(session, undefined, path),
+			(path: string) => extExportFromFile(input, { outputPath: path }),
+			(path: string) => exportFromFile(input, path),
+		].entries()) {
+			const path = join(tmp, index + ".html");
+			assert.equal(await write(path), path);
+			assert.ok(readFileSync(path).equals(expected));
+		}
+		await assert.rejects(extExportSessionToHtml(SessionManager.inMemory(tmp)), {
+			message: "Cannot export in-memory session to HTML",
+		});
+		const missing = join(tmp, "missing.jsonl");
+		await assert.rejects(extExportFromFile(missing), { message: "File not found: " + missing });
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
@@ -562,7 +590,7 @@ test("idle-think starts interval only when enabled and clears it on shutdown", a
 	const intervals: Array<{ id: ReturnType<typeof setInterval>; delay?: number }> = [];
 	const cleared: Array<ReturnType<typeof setInterval>> = [];
 	try {
-		globalThis.setInterval = ((handler: TimerHandler, delay?: number) => {
+		globalThis.setInterval = ((handler: Parameters<typeof setInterval>[0], delay?: number) => {
 			const id = { handler, delay } as unknown as ReturnType<typeof setInterval>;
 			intervals.push({ id, delay });
 			return id;

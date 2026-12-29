@@ -1,6 +1,6 @@
 /**
- * [WHO]: AgentTeam extension, registers project-scoped /team commands, /workflow templates, task controls and dashboard
- * [FROM]: Depends on @catui/tui, core/extensions-host/types, ./team-runtime, ./team-parser, ./team-types, ./team-harness, ./team-presets, ./team-dashboard
+ * [WHO]: AgentTeam registration and dispatch, local task actions, /workflow templates, dashboard and message delivery
+ * [FROM]: ExtensionAPI, TeamRuntime, team parser, checkout state, orchestration, presets, workflow templates, team tools and UI helpers
  * [TO]: Consumed by builtin-extensions.ts as default extension
  * [HERE]: extensions/builtin/team/index.ts - AgentTeam extension entry point
  *
@@ -55,7 +55,30 @@ import { createTeamCreateTool } from "./team-tools/team-create-tool.js";
 import { createTeamDeleteTool } from "./team-tools/team-delete-tool.js";
 import { registerWorkflows } from "./workflow-template.js";
 
+const teamCommands = {
+	"team": "Create or manage teammates",
+	"team:legacy": "Inspect unbound teammates or recreate a member without history or grants",
+	"team:spawn": "Create a persistent teammate (/team:spawn <role> [--name <name>])",
+	"team:send": "Send work or a note to a teammate (/team:send <name> <message>)",
+	"team:status": "Show team or teammate status",
+	"team:stop": "Stop teammate's current turn",
+	"team:terminate": "Remove a teammate",
+	"team:approve": "Approve a teammate request",
+	"team:mode": "Change how a teammate works (/team:mode <name> <plan|execute|review>)",
+	"team:preset": "Create teammates from a preset",
+	"team:dashboard": "Toggle the team dashboard",
+	"team:progress": "Show teammate progress",
+	"team:psyche": "Show teammate decision settings",
+	"team:task": "Manage shared team tasks",
+	"team:mail": "Send a note from one teammate to another",
+	"team:allow-path": "Grant a teammate write access to a path prefix",
+};
+
 export default async function teamExtension(api: ExtensionAPI): Promise<void> {
+	function show(content: string | string[]): void {
+		api.sendMessage({ customType: TEAM_MESSAGE_TYPE, content: Array.isArray(content) ? content.join("\n") : content, display: true });
+	}
+
 	const projects = new Map<string, Promise<TeamRuntime>>();
 	const getRuntime = (cwd: string): Promise<TeamRuntime> => {
 		const project = teamProject(cwd);
@@ -104,7 +127,6 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 	api.supervision?.registerTaskSource?.("team", async ctx => {
 		const runtime = await getRuntime(ctx.cwd);
 		const tasks = await runtime.listTasks();
-		const show = (lines: string[]) => api.sendMessage({ customType: TEAM_MESSAGE_TYPE, content: lines.join("\n"), display: true });
 		return [
 			...teamPermissionRows(runtime),
 			...runtime.getAllTeammates().map(member => ({
@@ -136,28 +158,9 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 	});
 
 	// Register commands
-	const commandNames = [
-		"team",
-		"team:legacy",
-		"team:spawn",
-		"team:send",
-		"team:status",
-		"team:stop",
-		"team:terminate",
-		"team:approve",
-		"team:mode",
-		"team:preset",
-		"team:dashboard",
-		"team:progress",
-		"team:psyche",
-		"team:task",
-		"team:mail",
-		"team:allow-path",
-	] as const;
-
-	for (const commandName of commandNames) {
+	for (const [commandName, description] of Object.entries(teamCommands)) {
 		api.registerCommand(commandName, {
-			description: getCommandDescription(commandName),
+			description,
 			getArgumentCompletions: (argumentPrefix, context) => getTeamArgumentCompletions(commandName, argumentPrefix, context),
 			handler: async (args: string, ctx) => {
 				const teamRuntime = await getRuntime(ctx.cwd);
@@ -166,6 +169,11 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 				if (!parsed) {
 					ctx.ui.notify(`Invalid /team command. Use /team for usage.`, "error");
 					return;
+				}
+
+				function reportFailure(message: string): void {
+					ctx.ui.notify(message, "error");
+					show(message);
 				}
 
 				switch (parsed.command) {
@@ -201,22 +209,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 						return;
 					}
 					case "help": {
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: buildTeamHelp(),
-							display: true,
-						});
-						break;
-					}
-
-					case "list": {
-						const teammates = teamRuntime.getAllTeammates();
-						const lines = formatTeammateList(teammates);
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: lines.join("\n"),
-							display: true,
-						});
+						show(buildTeamHelp());
 						break;
 					}
 
@@ -250,12 +243,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							updateTeamUi(ctx, teamRuntime);
 						} catch (error: unknown) {
 							const message = error instanceof Error ? error.message : String(error);
-							ctx.ui.notify(`Failed to auto-select team: ${message}`, "error");
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Failed to auto-select team: ${message}`,
-								display: true,
-							});
+							reportFailure(`Failed to auto-select team: ${message}`);
 							updateTeamUi(ctx, teamRuntime);
 						} finally {
 							ctx.ui.setWorkingMessage();
@@ -269,11 +257,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							return;
 						}
 
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: `Spawning ${parsed.role} teammate${parsed.name ? ` named "${parsed.name}"` : ""}...`,
-							display: true,
-						});
+						show(`Spawning ${parsed.role} teammate${parsed.name ? ` named "${parsed.name}"` : ""}...`);
 						ctx.ui.setWorkingMessage(`Team: spawning ${parsed.role} teammate...`);
 
 						try {
@@ -294,20 +278,11 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 								...(teammate.worktreePath ? [`  Worktree: ${teammate.worktreePath}`] : []),
 							];
 
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: lines.join("\n"),
-								display: true,
-							});
+							show(lines);
 							updateTeamUi(ctx, teamRuntime);
 						} catch (error: unknown) {
 							const message = error instanceof Error ? error.message : String(error);
-							ctx.ui.notify(`Failed to spawn teammate: ${message}`, "error");
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Failed to spawn teammate: ${message}`,
-								display: true,
-							});
+							reportFailure(`Failed to spawn teammate: ${message}`);
 						} finally {
 							ctx.ui.setWorkingMessage();
 						}
@@ -391,24 +366,11 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 									);
 								}
 							} else {
-								ctx.ui.notify(
-									`Teammate ${result.teammateName} failed: ${result.error ?? "Unknown error"}`,
-									"error",
-								);
-								api.sendMessage({
-									customType: TEAM_MESSAGE_TYPE,
-									content: `Teammate ${result.teammateName} failed: ${result.error ?? "Unknown error"}`,
-									display: true,
-								});
+								reportFailure(`Teammate ${result.teammateName} failed: ${result.error ?? "Unknown error"}`);
 							}
 						} catch (error: unknown) {
 							const message = error instanceof Error ? error.message : String(error);
-							ctx.ui.notify(`Failed to send message: ${message}`, "error");
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Failed to send message: ${message}`,
-								display: true,
-							});
+							reportFailure(`Failed to send message: ${message}`);
 							updateTeamUi(ctx, teamRuntime);
 						} finally {
 							ctx.ui.setWorkingMessage();
@@ -416,67 +378,32 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 						break;
 					}
 
+					case "list":
 					case "status": {
-						if (parsed.target) {
-							const teammate = teamRuntime.getTeammate(parsed.target);
-							if (!teammate) {
-								ctx.ui.notify(`Teammate "${parsed.target}" not found`, "error");
-								return;
-							}
-							const lines = formatTeammateStatus(teammate);
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: lines.join("\n"),
-								display: true,
-							});
-						} else {
-							const teammates = teamRuntime.getAllTeammates();
-							const lines = formatTeammateList(teammates);
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: lines.join("\n"),
-								display: true,
-							});
-						}
-						break;
-					}
-
-					case "stop": {
 						if (!parsed.target) {
-							ctx.ui.notify("Usage: /team:stop <name>", "error");
-							return;
+							show(formatTeammateList(teamRuntime.getAllTeammates()));
+							break;
 						}
-
-						const success = await teamRuntime.stop(parsed.target);
-						updateTeamUi(ctx, teamRuntime);
-						if (success) {
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Stopped ${parsed.target}'s current turn.`,
-								display: true,
-							});
-						} else {
-							ctx.ui.notify(`Teammate "${parsed.target}" not found`, "error");
-						}
+						const teammate = teamRuntime.getTeammate(parsed.target);
+						if (teammate) show(formatTeammateStatus(teammate));
+						else ctx.ui.notify(`Teammate "${parsed.target}" not found`, "error");
 						break;
 					}
 
+					case "stop":
 					case "terminate": {
 						if (!parsed.target) {
-							ctx.ui.notify("Usage: /team:terminate <name>", "error");
+							ctx.ui.notify(`Usage: /team:${parsed.command} <name>`, "error");
 							return;
 						}
-
-						const success = await teamRuntime.terminate(parsed.target);
+						const success = await teamRuntime[parsed.command](parsed.target);
 						updateTeamUi(ctx, teamRuntime);
-						if (success) {
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Terminated teammate "${parsed.target}".`,
-								display: true,
-							});
-						} else {
+						if (!success) {
 							ctx.ui.notify(`Teammate "${parsed.target}" not found`, "error");
+						} else {
+							show(parsed.command === "stop"
+								? `Stopped ${parsed.target}'s current turn.`
+								: `Terminated teammate "${parsed.target}".`);
 						}
 						break;
 					}
@@ -494,19 +421,10 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							break;
 						}
 						if (result.pending) {
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content:
-									`Mode change for ${parsed.target} → ${parsed.mode} requires approval.\n` +
-									`Approve with: /team:approve ${result.pending.requestId}`,
-								display: true,
-							});
+							show(`Mode change for ${parsed.target} → ${parsed.mode} requires approval.\n` +
+									`Approve with: /team:approve ${result.pending.requestId}`);
 						} else {
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Changed ${parsed.target}'s mode to "${parsed.mode}".`,
-								display: true,
-							});
+							show(`Changed ${parsed.target}'s mode to "${parsed.mode}".`);
 						}
 						break;
 					}
@@ -516,11 +434,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							// No id → list pending requests for convenience.
 							const pending = teamRuntime.getPermissionStore().listPending();
 							if (pending.length === 0) {
-								api.sendMessage({
-									customType: TEAM_MESSAGE_TYPE,
-									content: "No pending permission requests.",
-									display: true,
-								});
+								show("No pending permission requests.");
 							} else {
 								const lines = ["Pending permission requests:", ""];
 								for (const req of pending) {
@@ -530,22 +444,14 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 									lines.push(`    detail:   ${req.detail}`);
 								}
 								lines.push("", "Approve with: /team:approve <id>");
-								api.sendMessage({
-									customType: TEAM_MESSAGE_TYPE,
-									content: lines.join("\n"),
-									display: true,
-								});
+								show(lines);
 							}
 							break;
 						}
 
 						const ok = teamRuntime.approvePermission(parsed.requestId);
 						if (ok) {
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Approved request ${parsed.requestId}.`,
-								display: true,
-							});
+							show(`Approved request ${parsed.requestId}.`);
 						} else {
 							ctx.ui.notify(
 								`Permission request "${parsed.requestId}" not found or already resolved.`,
@@ -561,11 +467,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							return;
 						}
 
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: `Creating "${parsed.presetName}" preset...`,
-							display: true,
-						});
+						show(`Creating "${parsed.presetName}" preset...`);
 						setTeamActivity(ctx, [
 							`Team: creating "${parsed.presetName}" preset...`,
 							`Task: ${truncateForStatus(parsed.taskDescription)}`,
@@ -582,20 +484,11 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 								observer.onEvent,
 							);
 							observer.flush();
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: formatPresetResult(result).join("\n"),
-								display: true,
-							});
+							show(formatPresetResult(result));
 							updateTeamUi(ctx, teamRuntime);
 						} catch (error: unknown) {
 							const message = error instanceof Error ? error.message : String(error);
-							ctx.ui.notify(`Failed to execute preset: ${message}`, "error");
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Failed to execute preset: ${message}`,
-								display: true,
-							});
+							reportFailure(`Failed to execute preset: ${message}`);
 							updateTeamUi(ctx, teamRuntime);
 						} finally {
 							ctx.ui.setWorkingMessage();
@@ -603,27 +496,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 						break;
 					}
 
-					case "progress": {
-						const teammates = parsed.target
-							? [teamRuntime.getTeammate(parsed.target)].filter((t): t is PersistedTeammate => Boolean(t))
-							: teamRuntime.getAllTeammates();
-						if (parsed.target && teammates.length === 0) {
-							ctx.ui.notify(`Teammate "${parsed.target}" not found`, "error");
-							return;
-						}
-						const lines = teammates.flatMap((teammate) => [
-							`Teammate: ${teammate.identity.name}`,
-							...formatHarnessProgress(teammate.harness),
-							"",
-						]);
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: lines.join("\n").trimEnd(),
-							display: true,
-						});
-						break;
-					}
-
+					case "progress":
 					case "psyche": {
 						const teammates = parsed.target
 							? [teamRuntime.getTeammate(parsed.target)].filter((t): t is PersistedTeammate => Boolean(t))
@@ -632,24 +505,22 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							ctx.ui.notify(`Teammate "${parsed.target}" not found`, "error");
 							return;
 						}
-						const lines = teammates.map(
-							(teammate) => `${teammate.identity.name}: ${formatPsycheWeights(teammate.psyche)}`,
-						);
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: lines.join("\n"),
-							display: true,
-						});
+						if (parsed.command === "psyche") {
+							show(teammates.map(t => `${t.identity.name}: ${formatPsycheWeights(t.psyche)}`));
+						} else {
+							const lines = teammates.flatMap(teammate => [
+								`Teammate: ${teammate.identity.name}`,
+								...formatHarnessProgress(teammate.harness),
+								"",
+							]);
+							show(lines.join("\n").trimEnd());
+						}
 						break;
 					}
 
 					case "dashboard": {
 						const visible = toggleTeamDashboard(ctx, teamRuntime);
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: `Team dashboard ${visible ? "enabled" : "disabled"}.`,
-							display: true,
-						});
+						show(`Team dashboard ${visible ? "enabled" : "disabled"}.`);
 						break;
 					}
 
@@ -660,11 +531,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 						}
 						if (parsed.taskAction === "list") {
 							const tasks = await teamRuntime.listTasks();
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: formatTaskList(tasks).join("\n"),
-								display: true,
-							});
+							show(formatTaskList(tasks));
 							break;
 						}
 						if (parsed.taskAction === "add") {
@@ -673,11 +540,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 								return;
 							}
 							const task = await teamRuntime.addTask(parsed.taskTitle);
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Added task ${task.id}: ${task.title}`,
-								display: true,
-							});
+							show(`Added task ${task.id}: ${task.title}`);
 							break;
 						}
 						if (parsed.taskAction === "claim") {
@@ -690,33 +553,20 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 								ctx.ui.notify(`Task or teammate not found: ${parsed.taskId}`, "error");
 								return;
 							}
-							api.sendMessage({
-								customType: TEAM_MESSAGE_TYPE,
-								content: `Claimed ${task.id} for ${task.ownerName}: ${task.title}`,
-								display: true,
-							});
+							show(`Claimed ${task.id} for ${task.ownerName}: ${task.title}`);
 							break;
 						}
 						if (!parsed.taskId) {
 							ctx.ui.notify(`Usage: /team:task ${parsed.taskAction} <id>`, "error");
 							return;
 						}
-						const status =
-							parsed.taskAction === "done"
-								? "done"
-								: parsed.taskAction === "block"
-									? "blocked"
-									: "cancelled";
-						const task = await teamRuntime.updateTaskStatus(parsed.taskId, status);
+						const status = { done: "done", block: "blocked", cancel: "cancelled" } as const;
+						const task = await teamRuntime.updateTaskStatus(parsed.taskId, status[parsed.taskAction]);
 						if (!task) {
 							ctx.ui.notify(`Task not found: ${parsed.taskId}`, "error");
 							return;
 						}
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: `Updated ${task.id} to ${task.status}: ${task.title}`,
-							display: true,
-						});
+						show(`Updated ${task.id} to ${task.status}: ${task.title}`);
 						break;
 					}
 
@@ -730,11 +580,7 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							ctx.ui.notify(`Could not route mail from ${parsed.from} to ${parsed.to}`, "error");
 							return;
 						}
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: `Routed mail ${parsed.from} -> ${parsed.to}.`,
-							display: true,
-						});
+						show(`Routed mail ${parsed.from} -> ${parsed.to}.`);
 						break;
 					}
 
@@ -748,52 +594,11 @@ export default async function teamExtension(api: ExtensionAPI): Promise<void> {
 							ctx.ui.notify(`Teammate "${parsed.target}" not found`, "error");
 							return;
 						}
-						api.sendMessage({
-							customType: TEAM_MESSAGE_TYPE,
-							content: `Granted ${parsed.target} write access to ${allowedPath}`,
-							display: true,
-						});
+						show(`Granted ${parsed.target} write access to ${allowedPath}`);
 						break;
 					}
 				}
 			},
 		});
-	}
-}
-
-function getCommandDescription(commandName: string): string {
-	switch (commandName) {
-		case "team:legacy":
-			return "Inspect unbound teammates or recreate a member without history or grants";
-		case "team:spawn":
-			return "Create a persistent teammate (/team:spawn <role> [--name <name>])";
-		case "team:send":
-			return "Send work or a note to a teammate (/team:send <name> <message>)";
-		case "team:status":
-			return "Show team or teammate status";
-		case "team:stop":
-			return "Stop teammate's current turn";
-		case "team:terminate":
-			return "Remove a teammate";
-		case "team:approve":
-			return "Approve a teammate request";
-		case "team:mode":
-			return "Change how a teammate works (/team:mode <name> <plan|execute|review>)";
-		case "team:preset":
-			return "Create teammates from a preset";
-		case "team:dashboard":
-			return "Toggle the team dashboard";
-		case "team:progress":
-			return "Show teammate progress";
-		case "team:psyche":
-			return "Show teammate decision settings";
-		case "team:task":
-			return "Manage shared team tasks";
-		case "team:mail":
-			return "Send a note from one teammate to another";
-		case "team:allow-path":
-			return "Grant a teammate write access to a path prefix";
-		default:
-			return "Create or manage teammates";
 	}
 }

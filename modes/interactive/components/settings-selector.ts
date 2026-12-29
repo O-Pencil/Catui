@@ -1,8 +1,8 @@
 /**
  * [WHO]: SettingsConfig, SettingsCallbacks, SettingsSelectorComponent
- * [FROM]: Depends on ../theme/theme.js, ./dynamic-border.js, ./selected-row.js
- * [TO]: Consumed by modes/interactive/components/index.ts
- * [HERE]: modes/interactive/components/settings-selector.ts -
+ * [FROM]: Depends on @catui/tui, the interactive theme, buddy sprites, borders and selected rows
+ * [TO]: Consumed by SettingsOverlayController and the interactive component barrel
+ * [HERE]: modes/interactive/components/settings-selector.ts - ordered rows, changes and submenus
  */
 
 import type { ThinkingLevel } from "@catui/agent-core";
@@ -170,88 +170,116 @@ export class SettingsSelectorComponent extends Container {
 	constructor(config: SettingsConfig, callbacks: SettingsCallbacks) {
 		super();
 
-		const supportsImages = getCapabilities().images;
+		const items: SettingItem[] = [];
+		const changes = new Map<string, (value: string) => void>();
 
-		const items: SettingItem[] = [
-			{
-				id: "autocompact",
-				label: "Auto-compact",
-				description: "Automatically compact context when it gets too large",
-				currentValue: config.autoCompact ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
-				id: "steering-mode",
-				label: "Steering mode",
-				description:
-					"Enter while streaming queues steering messages. 'one-at-a-time': deliver one, wait for response. 'all': deliver all at once.",
-				currentValue: config.steeringMode,
-				values: ["one-at-a-time", "all"],
-			},
-			{
-				id: "follow-up-mode",
-				label: "Follow-up mode",
-				description:
-					"Alt+Enter queues follow-up messages until agent stops. 'one-at-a-time': deliver one, wait for response. 'all': deliver all at once.",
-				currentValue: config.followUpMode,
-				values: ["one-at-a-time", "all"],
-			},
-			{
-				id: "transport",
-				label: "Transport",
-				description: "Preferred transport for providers that support multiple transports",
-				currentValue: config.transport,
-				values: ["sse", "websocket", "auto"],
-			},
-			{
-				id: "agent-loop",
-				label: "Agent loop",
-				description: "Loop adaptation. Model default preserves per-model configuration; standard and weak-model-compatible now run the same unified loop (the latter is a legacy alias).",
-				currentValue: config.agentLoopFramework,
-				values: ["model-default", "standard", "weak-model-compatible"],
-			},
-			{
-				id: "hide-thinking",
-				label: "Hide thinking",
-				description: "Hide thinking blocks in assistant responses",
-				currentValue: config.hideThinkingBlock ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
-				id: "collapse-changelog",
-				label: "Collapse changelog",
-				description: "Show condensed changelog after updates",
-				currentValue: config.collapseChangelog ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
-				id: "quiet-startup",
-				label: "Quiet startup",
-				description: "Disable verbose printing at startup",
-				currentValue: config.quietStartup ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
-				id: "show-working-trace",
-				label: "Show working trace",
-				description: "Show coding and tool execution steps in chat",
-				currentValue: config.showWorkingTrace ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
-				id: "show-memory-trace",
-				label: "Show memory trace",
-				description: "Show NanoMem search, recall, and alignment traces in chat",
-				currentValue: config.showMemoryTrace ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
-				id: "double-escape-action",
-				label: "Double-escape action",
-				description: "Action when pressing Escape twice with empty editor",
-				currentValue: config.doubleEscapeAction,
-				values: ["tree", "fork", "none"],
-			},
+		function choice<T extends string>(
+			id: string, label: string, description: string,
+			currentValue: T, values: T[], change: (value: T) => void,
+		) {
+			items.push({ id, label, description, currentValue, values });
+			// SettingsList cycles through the supplied values.
+			changes.set(id, (value) => change(value as T));
+		}
+
+		function toggle(
+			id: string, label: string, description: string,
+			enabled: boolean, change: (enabled: boolean) => void,
+		) {
+			choice(id, label, description, enabled ? "true" : "false", ["true", "false"],
+				(value) => change(value === "true"));
+		}
+
+		toggle("autocompact", "Auto-compact", "Automatically compact context when it gets too large",
+			config.autoCompact, (enabled) => callbacks.onAutoCompactChange(enabled));
+		if (getCapabilities().images) {
+			toggle("show-images", "Show images", "Render images inline in terminal",
+				config.showImages, (enabled) => callbacks.onShowImagesChange(enabled));
+		}
+		toggle("auto-resize-images", "Auto-resize images",
+			"Resize large images to 2000x2000 max for better model compatibility",
+			config.autoResizeImages, (enabled) => callbacks.onAutoResizeImagesChange(enabled));
+		toggle("block-images", "Block images", "Prevent images from being sent to LLM providers",
+			config.blockImages, (blocked) => callbacks.onBlockImagesChange(blocked));
+		toggle("skill-commands", "Skill commands", "Register skills as /skill:name commands",
+			config.enableSkillCommands, (enabled) => callbacks.onEnableSkillCommandsChange(enabled));
+
+		toggle("show-hardware-cursor", "Show hardware cursor",
+			"Show the terminal cursor while still positioning it for IME support",
+			config.showHardwareCursor, (enabled) => callbacks.onShowHardwareCursorChange(enabled));
+		choice("editor-padding", "Editor padding", "Horizontal padding for input editor (0-3)",
+			String(config.editorPaddingX), ["0", "1", "2", "3"],
+			(value) => callbacks.onEditorPaddingXChange(parseInt(value, 10)));
+		choice("autocomplete-max-visible", "Autocomplete max items", "Max visible items in autocomplete dropdown (3-20)",
+			String(config.autocompleteMaxVisible), ["3", "5", "7", "10", "15", "20"],
+			(value) => callbacks.onAutocompleteMaxVisibleChange(parseInt(value, 10)));
+		toggle("clear-on-shrink", "Clear on shrink", "Clear empty rows when content shrinks (may cause flicker)",
+			config.clearOnShrink, (enabled) => callbacks.onClearOnShrinkChange(enabled));
+		toggle("show-token-stats", "Show token stats", "Show token usage in footer (input, output, cost)",
+			config.showTokenStats, (enabled) => callbacks.onShowTokenStatsChange(enabled));
+
+		toggle("buddy-enabled", "Buddy pet", "Show an animated terminal pet above the footer",
+			config.buddyEnabled, (enabled) => callbacks.onBuddyEnabledChange(enabled));
+		// Preserve both existing notifications, on selection and when SettingsList commits the value.
+		const changeSpecies = (value: string) => callbacks.onBuddySpeciesChange(parseInt(value, 10));
+		changes.set("buddy-species", changeSpecies);
+		items.push({
+			id: "buddy-species",
+			label: "Cat style",
+			description: "Pick from several small ASCII cats with occasional idle blinks",
+			currentValue: String(config.buddySpecies),
+			submenu: (currentValue, done) =>
+				new SelectSubmenu(
+					"Cat style",
+					"Pick a small terminal cat",
+					ALL_SPRITES.map((sprite, index) => ({ value: String(index), label: sprite.name })),
+					currentValue,
+					(value) => {
+						changeSpecies(value);
+						done(value);
+					},
+					() => done(),
+				),
+		});
+		toggle("presence-enabled", "Presence greeting",
+			"Show AI-generated greeting and idle messages based on memory context",
+			config.presenceEnabled, (enabled) => callbacks.onPresenceEnabledChange(enabled));
+		toggle("next-step-enabled", "Suggest next steps",
+			"Append a Codex-style rule so the agent proposes natural follow-ups after completing a task",
+			config.nextStepEnabled, (enabled) => callbacks.onNextStepEnabledChange(enabled));
+		if (config.evolutionRemotePush !== undefined) {
+			toggle("evolution-remote-push", "Evolution remote push",
+				"Allow source evolution to push verified repairs and open PRs without manual review",
+				config.evolutionRemotePush, (enabled) => callbacks.onEvolutionRemotePushChange(enabled));
+		}
+
+		choice("steering-mode", "Steering mode",
+			"Enter while streaming queues steering messages. 'one-at-a-time': deliver one, wait for response. 'all': deliver all at once.",
+			config.steeringMode, ["one-at-a-time", "all"], (mode) => callbacks.onSteeringModeChange(mode));
+		choice("follow-up-mode", "Follow-up mode",
+			"Alt+Enter queues follow-up messages until agent stops. 'one-at-a-time': deliver one, wait for response. 'all': deliver all at once.",
+			config.followUpMode, ["one-at-a-time", "all"], (mode) => callbacks.onFollowUpModeChange(mode));
+		choice("transport", "Transport", "Preferred transport for providers that support multiple transports",
+			config.transport, ["sse", "websocket", "auto"], (transport) => callbacks.onTransportChange(transport));
+		choice("agent-loop", "Agent loop",
+			"Loop adaptation. Model default preserves per-model configuration; standard and weak-model-compatible now run the same unified loop (the latter is a legacy alias).",
+			config.agentLoopFramework, ["model-default", "standard", "weak-model-compatible"],
+			(framework) => callbacks.onAgentLoopFrameworkChange(framework));
+
+		toggle("hide-thinking", "Hide thinking", "Hide thinking blocks in assistant responses",
+			config.hideThinkingBlock, (hidden) => callbacks.onHideThinkingBlockChange(hidden));
+		toggle("collapse-changelog", "Collapse changelog", "Show condensed changelog after updates",
+			config.collapseChangelog, (collapsed) => callbacks.onCollapseChangelogChange(collapsed));
+		toggle("quiet-startup", "Quiet startup", "Disable verbose printing at startup",
+			config.quietStartup, (enabled) => callbacks.onQuietStartupChange(enabled));
+		toggle("show-working-trace", "Show working trace", "Show coding and tool execution steps in chat",
+			config.showWorkingTrace, (enabled) => callbacks.onShowWorkingTraceChange(enabled));
+		toggle("show-memory-trace", "Show memory trace", "Show NanoMem search, recall, and alignment traces in chat",
+			config.showMemoryTrace, (enabled) => callbacks.onShowMemoryTraceChange(enabled));
+		choice("double-escape-action", "Double-escape action", "Action when pressing Escape twice with empty editor",
+			config.doubleEscapeAction, ["tree", "fork", "none"], (action) => callbacks.onDoubleEscapeActionChange(action));
+
+		items.push(
 			{
 				id: "thinking",
 				label: "Thinking level",
@@ -303,157 +331,7 @@ export class SettingsSelectorComponent extends Container {
 						},
 					),
 			},
-		];
-
-		// Only show image toggle if terminal supports it
-		if (supportsImages) {
-			// Insert after autocompact
-			items.splice(1, 0, {
-				id: "show-images",
-				label: "Show images",
-				description: "Render images inline in terminal",
-				currentValue: config.showImages ? "true" : "false",
-				values: ["true", "false"],
-			});
-		}
-
-		// Image auto-resize toggle (always available, affects both attached and read images)
-		items.splice(supportsImages ? 2 : 1, 0, {
-			id: "auto-resize-images",
-			label: "Auto-resize images",
-			description: "Resize large images to 2000x2000 max for better model compatibility",
-			currentValue: config.autoResizeImages ? "true" : "false",
-			values: ["true", "false"],
-		});
-
-		// Block images toggle (always available, insert after auto-resize-images)
-		const autoResizeIndex = items.findIndex((item) => item.id === "auto-resize-images");
-		items.splice(autoResizeIndex + 1, 0, {
-			id: "block-images",
-			label: "Block images",
-			description: "Prevent images from being sent to LLM providers",
-			currentValue: config.blockImages ? "true" : "false",
-			values: ["true", "false"],
-		});
-
-		// Skill commands toggle (insert after block-images)
-		const blockImagesIndex = items.findIndex((item) => item.id === "block-images");
-		items.splice(blockImagesIndex + 1, 0, {
-			id: "skill-commands",
-			label: "Skill commands",
-			description: "Register skills as /skill:name commands",
-			currentValue: config.enableSkillCommands ? "true" : "false",
-			values: ["true", "false"],
-		});
-
-		// Hardware cursor toggle (insert after skill-commands)
-		const skillCommandsIndex = items.findIndex((item) => item.id === "skill-commands");
-		items.splice(skillCommandsIndex + 1, 0, {
-			id: "show-hardware-cursor",
-			label: "Show hardware cursor",
-			description: "Show the terminal cursor while still positioning it for IME support",
-			currentValue: config.showHardwareCursor ? "true" : "false",
-			values: ["true", "false"],
-		});
-
-		// Editor padding toggle (insert after show-hardware-cursor)
-		const hardwareCursorIndex = items.findIndex((item) => item.id === "show-hardware-cursor");
-		items.splice(hardwareCursorIndex + 1, 0, {
-			id: "editor-padding",
-			label: "Editor padding",
-			description: "Horizontal padding for input editor (0-3)",
-			currentValue: String(config.editorPaddingX),
-			values: ["0", "1", "2", "3"],
-		});
-
-		// Autocomplete max visible toggle (insert after editor-padding)
-		const editorPaddingIndex = items.findIndex((item) => item.id === "editor-padding");
-		items.splice(editorPaddingIndex + 1, 0, {
-			id: "autocomplete-max-visible",
-			label: "Autocomplete max items",
-			description: "Max visible items in autocomplete dropdown (3-20)",
-			currentValue: String(config.autocompleteMaxVisible),
-			values: ["3", "5", "7", "10", "15", "20"],
-		});
-
-		// Clear on shrink toggle (insert after autocomplete-max-visible)
-		const autocompleteIndex = items.findIndex((item) => item.id === "autocomplete-max-visible");
-		items.splice(autocompleteIndex + 1, 0, {
-			id: "clear-on-shrink",
-			label: "Clear on shrink",
-			description: "Clear empty rows when content shrinks (may cause flicker)",
-			currentValue: config.clearOnShrink ? "true" : "false",
-			values: ["true", "false"],
-		});
-		items.splice(autocompleteIndex + 2, 0, {
-			id: "show-token-stats",
-			label: "Show token stats",
-			description: "Show token usage in footer (input, output, cost)",
-			currentValue: config.showTokenStats ? "true" : "false",
-			values: ["true", "false"],
-		});
-
-		const tokenStatsIndex = items.findIndex((item) => item.id === "show-token-stats");
-		items.splice(tokenStatsIndex + 1, 0, {
-			id: "buddy-enabled",
-			label: "Buddy pet",
-			description: "Show an animated terminal pet above the footer",
-			currentValue: config.buddyEnabled ? "true" : "false",
-			values: ["true", "false"],
-		});
-		items.splice(tokenStatsIndex + 2, 0, {
-			id: "buddy-species",
-			label: "Cat style",
-			description: "Pick from several small ASCII cats with occasional idle blinks",
-			currentValue: String(config.buddySpecies),
-			submenu: (currentValue, done) =>
-				new SelectSubmenu(
-					"Cat style",
-					"Pick a small terminal cat",
-					ALL_SPRITES.map((sprite, index) => ({
-						value: String(index),
-						label: sprite.name,
-					})),
-					currentValue,
-					(value) => {
-						callbacks.onBuddySpeciesChange(parseInt(value, 10));
-						done(value);
-					},
-					() => done(),
-				),
-		});
-
-		// Presence toggle (insert after show-token-stats)
-		const buddySpeciesIndex = items.findIndex((item) => item.id === "buddy-species");
-		items.splice(buddySpeciesIndex + 1, 0, {
-			id: "presence-enabled",
-			label: "Presence greeting",
-			description: "Show AI-generated greeting and idle messages based on memory context",
-			currentValue: config.presenceEnabled ? "true" : "false",
-			values: ["true", "false"],
-		});
-
-		// Next-step toggle (insert after presence-enabled)
-		const presenceIndex = items.findIndex((item) => item.id === "presence-enabled");
-		items.splice(presenceIndex + 1, 0, {
-			id: "next-step-enabled",
-			label: "Suggest next steps",
-			description: "Append a Codex-style rule so the agent proposes natural follow-ups after completing a task",
-			currentValue: config.nextStepEnabled ? "true" : "false",
-			values: ["true", "false"],
-		});
-
-		// Evolution remote-push toggle (only when source evolution is configured)
-		if (config.evolutionRemotePush !== undefined) {
-			const nextStepIndex = items.findIndex((item) => item.id === "next-step-enabled");
-			items.splice(nextStepIndex + 1, 0, {
-				id: "evolution-remote-push",
-				label: "Evolution remote push",
-				description: "Allow source evolution to push verified repairs and open PRs without manual review",
-				currentValue: config.evolutionRemotePush ? "true" : "false",
-				values: ["true", "false"],
-			});
-		}
+		);
 
 		// Add borders
 		this.addChild(new DynamicBorder());
@@ -462,85 +340,7 @@ export class SettingsSelectorComponent extends Container {
 			items,
 			10,
 			getSettingsListTheme(),
-			(id, newValue) => {
-				switch (id) {
-					case "autocompact":
-						callbacks.onAutoCompactChange(newValue === "true");
-						break;
-					case "show-images":
-						callbacks.onShowImagesChange(newValue === "true");
-						break;
-					case "auto-resize-images":
-						callbacks.onAutoResizeImagesChange(newValue === "true");
-						break;
-					case "block-images":
-						callbacks.onBlockImagesChange(newValue === "true");
-						break;
-					case "skill-commands":
-						callbacks.onEnableSkillCommandsChange(newValue === "true");
-						break;
-					case "steering-mode":
-						callbacks.onSteeringModeChange(newValue as "all" | "one-at-a-time");
-						break;
-					case "follow-up-mode":
-						callbacks.onFollowUpModeChange(newValue as "all" | "one-at-a-time");
-						break;
-					case "transport":
-						callbacks.onTransportChange(newValue as Transport);
-						break;
-					case "agent-loop":
-						callbacks.onAgentLoopFrameworkChange(newValue as AgentLoopFrameworkSettingValue);
-						break;
-					case "hide-thinking":
-						callbacks.onHideThinkingBlockChange(newValue === "true");
-						break;
-					case "collapse-changelog":
-						callbacks.onCollapseChangelogChange(newValue === "true");
-						break;
-					case "quiet-startup":
-						callbacks.onQuietStartupChange(newValue === "true");
-						break;
-					case "show-working-trace":
-						callbacks.onShowWorkingTraceChange(newValue === "true");
-						break;
-					case "show-memory-trace":
-						callbacks.onShowMemoryTraceChange(newValue === "true");
-						break;
-					case "double-escape-action":
-						callbacks.onDoubleEscapeActionChange(newValue as "fork" | "tree");
-						break;
-					case "show-hardware-cursor":
-						callbacks.onShowHardwareCursorChange(newValue === "true");
-						break;
-					case "editor-padding":
-						callbacks.onEditorPaddingXChange(parseInt(newValue, 10));
-						break;
-					case "autocomplete-max-visible":
-						callbacks.onAutocompleteMaxVisibleChange(parseInt(newValue, 10));
-						break;
-					case "clear-on-shrink":
-						callbacks.onClearOnShrinkChange(newValue === "true");
-						break;
-					case "show-token-stats":
-						callbacks.onShowTokenStatsChange(newValue === "true");
-						break;
-					case "buddy-enabled":
-						callbacks.onBuddyEnabledChange(newValue === "true");
-						break;
-					case "buddy-species":
-						callbacks.onBuddySpeciesChange(parseInt(newValue, 10));
-						break;
-					case "presence-enabled":
-						callbacks.onPresenceEnabledChange(newValue === "true");
-						break;
-					case "next-step-enabled":
-						callbacks.onNextStepEnabledChange(newValue === "true");
-						break;
-					case "evolution-remote-push":
-						callbacks.onEvolutionRemotePushChange(newValue === "true");
-						break;
-				}
-			},
+			(id, value) => changes.get(id)?.(value),
 			callbacks.onCancel,
 			{ enableSearch: true },
 		);

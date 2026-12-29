@@ -6,7 +6,7 @@
  */
 import { getDocsPath, getExamplesPath, getReadmePath } from "../../config.js";
 import { formatSkillsForPrompt, type Skill } from "../skills.js";
-import { getToolGuidance, toolGuidance } from "../tools/index.js";
+import { toolGuidance } from "../tools/index.js";
 
 /** Tool descriptions (for system prompt) - dynamically obtained from tools/index.js */
 const toolDescriptions: Record<string, string> = toolGuidance;
@@ -175,56 +175,6 @@ export function buildSystemPrompt(
         `When the user's request matches an MCP server's domain, prefer the corresponding \`mcp_\` tool over bash/read/curl approximations. ` +
         `Each MCP tool's own description lists the scenarios it covers. Active MCP tools: ${mcpToolNames.slice(0, 5).join(", ")}${mcpToolNames.length > 5 ? `, +${mcpToolNames.length - 5} more` : ""}.`
       : "";
-
-  // Build rules based on actually available tools
-  const guidelinesList: string[] = [];
-
-  const hasBash = tools.includes("bash");
-  const hasEdit = tools.includes("edit");
-  const hasWrite = tools.includes("write");
-  const hasGrep = tools.includes("grep");
-  const hasFind = tools.includes("find");
-  const hasLs = tools.includes("ls");
-  const hasRead = tools.includes("read");
-
-  // File exploration rules
-  if (hasBash && !hasGrep && !hasFind && !hasLs) {
-    guidelinesList.push("Use bash for ls, rg, find and other file operations");
-  } else if (hasBash && (hasGrep || hasFind || hasLs)) {
-    guidelinesList.push(
-      "Prefer grep/find/ls tools for file exploration (faster, respects .gitignore)",
-    );
-  }
-
-  // Read before edit rules
-  if (hasRead && hasEdit) {
-    guidelinesList.push(
-      "Before editing, use read to view file content. Must use this tool, not cat or sed.",
-    );
-  }
-
-  // Edit rules
-  if (hasEdit) {
-    guidelinesList.push("Use edit for precise modifications (old text must match exactly)");
-  }
-
-  // Write rules
-  if (hasWrite) {
-    guidelinesList.push("Use write only when creating new files or complete rewrite");
-  }
-
-  // Output rules (only when actually writing or executing)
-  if (hasEdit || hasWrite) {
-    guidelinesList.push(
-      "When summarizing actions, output plain text directly, don't use cat or bash to show what you did",
-    );
-  }
-
-  // Always include
-  guidelinesList.push("Be concise when performing technical tasks (code, file ops, analysis). For casual conversation, respond naturally and warmly.");
-  guidelinesList.push("Clearly label file paths when operating on files");
-
-  const guidelines = guidelinesList.map((g) => `- ${g}`).join("\n");
 
   let prompt = "";
   prompt += `You are an interactive coding agent. Help the user complete tasks and understand the results. Use the selected persona for identity and collaboration style.
@@ -478,7 +428,7 @@ Only read the following docs when user asks about catui-agent, SDK, extensions, 
   }
 
   // Append skills section (only when read tool is available)
-  if (hasRead && skills.length > 0) {
+  if (tools.includes("read") && skills.length > 0) {
     prompt += formatSkillsForPrompt(skills);
   }
 

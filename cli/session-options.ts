@@ -1,5 +1,5 @@
 /**
- * [WHO]: buildSessionOptions(), including explicit tool permission and schema loading policies
+ * [WHO]: buildSessionOptions(), including scoped model selection, tool overrides and schema loading policies
  * [FROM]: Depends on @catui/ai/models, chalk, cli/args, core/model-registry, core/model-resolver, core/tools, core/runtime/sdk, core/platform/config, core/agent-dir/agent-dir-context
  * [TO]: Consumed by main.ts (primary session + ACP per-workspace sessions)
  * [HERE]: cli/session-options.ts - maps parsed CLI flags + scoped models into CreateAgentSessionOptions
@@ -70,18 +70,10 @@ export function buildSessionOptions(
 		const savedModel = savedProvider && savedModelId ? modelRegistry.find(savedProvider, savedModelId) : undefined;
 		const savedInScope = savedModel ? scopedModels.find((sm) => modelsAreEqual(sm.model, savedModel)) : undefined;
 
-		if (savedInScope) {
-			options.model = savedInScope.model;
-			// Use thinking level from scoped model config if explicitly set
-			if (!parsed.thinking && savedInScope.thinkingLevel) {
-				options.thinkingLevel = savedInScope.thinkingLevel;
-			}
-		} else {
-			options.model = scopedModels[0].model;
-			// Use thinking level from first scoped model if explicitly set
-			if (!parsed.thinking && scopedModels[0].thinkingLevel) {
-				options.thinkingLevel = scopedModels[0].thinkingLevel;
-			}
+		const selected = savedInScope ?? scopedModels[0];
+		options.model = selected.model;
+		if (!parsed.thinking && selected.thinkingLevel) {
+			options.thinkingLevel = selected.thinkingLevel;
 		}
 	}
 
@@ -106,17 +98,9 @@ export function buildSessionOptions(
 		}));
 	}
 
-	// Tools
-	if (parsed.noTools) {
-		// --no-tools: start with no built-in tools
-		// --tools can still add specific ones back
-		if (parsed.tools && parsed.tools.length > 0) {
-			options.tools = parsed.tools.map((name) => allTools[name]);
-		} else {
-			options.tools = [];
-		}
-	} else if (parsed.tools) {
-		options.tools = parsed.tools.map((name) => allTools[name]);
+	// An explicit list adds tools back even with --no-tools. Omit the field for SDK defaults.
+	if (parsed.tools || parsed.noTools) {
+		options.tools = (parsed.tools ?? []).map((name) => allTools[name]);
 	}
 
 	// Legacy option stays inert while NanoSoul is suspended; persona owns identity.

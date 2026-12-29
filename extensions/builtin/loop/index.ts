@@ -1,6 +1,6 @@
 /**
  * [WHO]: loop extension default export and local schedule controls
- * [FROM]: Depends on @catui/tui, core/extensions-host/types, ./cron/cron-scheduler, ./cron-tools, ./loop-skill
+ * [FROM]: Node file and path APIs, @catui/tui, extension types, ./cron scheduler and tasks, ./cron-tools, ./loop-skill
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/loop/index.ts - extension entry; /loop command, CronCreate/Delete/List tools, scheduler wiring
  *
@@ -18,12 +18,11 @@
  */
 
 import { copyFile, mkdir, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Box, Text } from "@catui/tui";
 import type { ExtensionAPI } from "../../../core/extensions-host/types.js";
 import type { Component } from "@catui/tui";
 import { createCronScheduler } from "./cron/cron-scheduler.js";
-import type { CronScheduler } from "./cron/cron-scheduler.js";
 import { createCronCreateTool, createCronDeleteTool, createCronListTool } from "./cron-tools/index.js";
 import { buildLoopPrompt, getLoopUsageMessage } from "./loop-skill.js";
 import { listAllCronTasks, removeCronTasks } from "./cron/cron-tasks.js";
@@ -37,7 +36,6 @@ const LOOP_COMMAND_COMPLETIONS = [
 ];
 
 // Per-session state
-const schedulerByBus = new WeakMap<object, CronScheduler>();
 const apiByBus = new WeakMap<object, ExtensionAPI>();
 
 function notify(api: ExtensionAPI, message: string, type: "info" | "warning" | "error" = "info"): void {
@@ -85,7 +83,6 @@ async function migrateLegacyCronTasks(projectCwd: string, agentDir: string): Pro
 		} catch {
 			// ignore
 		}
-		void dirname;
 	} catch {
 		// Migration must never break the agent startup.
 	}
@@ -147,7 +144,6 @@ export default async function loopExtension(api: ExtensionAPI) {
 		isLoading: () => !api.isIdle(),
 		dir: api.agentDir,
 	});
-	schedulerByBus.set(bus, scheduler);
 	api.supervision?.registerTaskSource?.("loop", async ctx => (await listAllCronTasks(ctx.agentDir)).map(job => ({
 		id: job.id, title: job.prompt, status: "scheduled", detail: job.cron,
 		actions: {
@@ -169,7 +165,6 @@ export default async function loopExtension(api: ExtensionAPI) {
 
 	api.on("session_shutdown", () => {
 		scheduler.stop();
-		schedulerByBus.delete(bus);
 		apiByBus.delete(bus);
 	});
 

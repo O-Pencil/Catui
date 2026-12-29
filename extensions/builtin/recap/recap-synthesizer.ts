@@ -1,12 +1,12 @@
 /**
  * [WHO]: synthesizeSmartRecap(), buildRecapContext(), hasMeaningfulActivity(), SynthesizeResult
- * [FROM]: Depends on ./recap-budget, ./recap-extractor (walkSessionActivity), ./recap-types, core/extensions-host/types for ExtensionCommandContext + CompletionResult
+ * [FROM]: Depends on ./recap-budget, ./recap-extractor (extractText and walkSessionActivity), ./recap-types and core/extensions-host/types
  * [TO]: Consumed by extensions/builtin/recap/index.ts
  * [HERE]: extensions/builtin/recap/recap-synthesizer.ts - Smart Recap synthesis: builds prompt from session, runs completeSimpleWithUsage, enforces per-call budget
  */
 import type { CompletionResult, ExtensionCommandContext } from "../../../core/extensions-host/types.js";
 import { checkPerCallBudget } from "./recap-budget.js";
-import { walkSessionActivity } from "./recap-extractor.js";
+import { extractText, walkSessionActivity } from "./recap-extractor.js";
 import type { RecapSettings, RecapTriggerReason } from "./recap-types.js";
 
 const RECAP_SYSTEM_PROMPT = `You are producing a brief situational recap for the user mid-task.
@@ -26,17 +26,6 @@ Constraints:
 const ASSISTANT_TURN_CHAR_BUDGET = 500;
 const RECENT_TURN_COUNT = 20;
 const RECENT_TOOL_COUNT = 8;
-
-function extractText(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.filter((part): part is { type: "text"; text: string } =>
-			typeof part === "object" && part !== null && (part as { type?: unknown }).type === "text",
-		)
-		.map((part) => part.text)
-		.join("\n");
-}
 
 interface RecapContext {
 	prompt: string;

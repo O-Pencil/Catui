@@ -2,7 +2,7 @@
  * Agent loop that works with AgentMessage throughout.
  * Transforms to Message[] only at the LLM call boundary.
  * [WHO]: agentLoop, agentLoopContinue
- * [FROM]: @catui/ai
+ * [FROM]: AI streams, local tool scheduling and execution, continuation, progress, trace and result helpers
  * [TO]: Consumed by core/lib/agent-core/src/agent.ts, core/lib/agent-core/src/index.ts, core/lib/agent-core/src/structured-adaptive-agent-loop.ts
  * [HERE]: core/lib/agent-core/src/agent-loop.ts - owned by core/lib/agent-core/AGENT.md
  */
@@ -11,13 +11,11 @@
 import {
 	type AssistantMessage,
 	type Context,
-	type TextContent,
 	type ToolResultMessage,
 	type Usage,
 } from "@catui/ai/types";
 import { EventStream } from "@catui/ai/events";
 import { isContextOverflow } from "@catui/ai/overflow";
-import { validateToolArguments } from "@catui/ai/schema";
 import { streamSimple } from "@catui/ai/stream";
 import type {
 	AgentContext,
@@ -27,10 +25,9 @@ import type {
 	AgentMessage,
 	AgentTool,
 	AgentToolPermissionDenial,
-	AgentToolResult,
 	StreamFn,
 } from "./types.js";
-import { ToolNotFoundError, ToolExecutionError, ToolPermissionDeniedError, ValidationError } from "./errors.js";
+import { ValidationError } from "./errors.js";
 import {
 	computeRecoveryMaxTokens,
 	createOutputTokenRecoveryMessage,
@@ -47,12 +44,14 @@ import {
 	startToolUseSummary,
 } from "./agent-loop-tool-summaries.js";
 import { buildAgentRunPolicy, resolveAgentRunLoopFramework } from "./agent-run-result.js";
-import { ToolPolicyPipeline } from "./tool-policy.js";
+import { beginToolUse, executeToolUse, extractPermissionDenials, skipToolCall } from "./agent-loop-tool-execution.js";
 import { LoopProgressTracker, type LivelockDetection } from "./loop-progress.js";
 import {
 	buildToolMap,
+	extractApprovalRequired,
 	partitionStructuredAdaptiveToolCalls,
 	type StructuredAdaptiveToolCall,
+	type StructuredAdaptiveToolRunResult,
 	runToolBatch,
 } from "./structured-adaptive-tool-orchestration.js";
 import {
@@ -547,7 +546,7 @@ async function runLoop(
 				toolResults.push(
 					...enforceToolResultBatchSize(toolExecution.toolResults, config.maxToolResultBatchSizeChars),
 				);
-				permissionDenials.push(...collectPermissionDenials(toolExecution.toolResults));
+				permissionDenials.push(...extractPermissionDenials(toolExecution.toolResults));
 				steeringAfterTools = toolExecution.steeringMessages ?? null;
 				if (steeringAfterTools?.length) progressTracker?.reset();
 				for (const result of toolResults) {
@@ -1060,25 +1059,11 @@ function inferStopReason(messages: AgentMessage[]): string {
 	return "stop";
 }
 
-function collectPermissionDenials(toolResults: ToolResultMessage[]): AgentToolPermissionDenial[] {
-	const denials: AgentToolPermissionDenial[] = [];
-	for (const result of toolResults) {
-		const details = result.details;
-		if (!details || typeof details !== "object") continue;
-		if ((details as { errorType?: unknown }).errorType !== "permission_denied") continue;
-		const reason = (details as { reason?: unknown }).reason;
-		denials.push({
-			toolCallId: result.toolCallId,
-			toolName: result.toolName,
-			reason: typeof reason === "string" && reason.length > 0 ? reason : undefined,
-		});
-	}
-	return denials;
+interface ToolExecutionResult extends Omit<StructuredAdaptiveToolRunResult, "permissionDenials"> {
+	livelock?: LivelockDetection;
 }
 
-/**
- * Execute tool calls from an assistant message.
- */
+/** Apply approval, livelock and steering decisions only at scheduling boundaries. */
 async function executeToolCalls(
 	tools: AgentTool<any>[] | undefined,
 	assistantMessage: AssistantMessage,
@@ -1094,580 +1079,83 @@ async function executeToolCalls(
 	messageCount = 0,
 	progressMarker?: string,
 	maxConcurrency?: number,
-): Promise<{ toolResults: ToolResultMessage[]; contextMessages: AgentMessage[]; steeringMessages?: AgentMessage[]; livelock?: LivelockDetection; approvalRequired?: { checkpointId: string; policyId?: string; toolCallId: string } }> {
+): Promise<ToolExecutionResult> {
 	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");
 	const toolByName = buildToolMap(tools);
 	const results: ToolResultMessage[] = [];
 	const contextMessages: AgentMessage[] = [];
 	let steeringMessages: AgentMessage[] | undefined;
 	let livelock: LivelockDetection | undefined;
-	let approvalRequired: { checkpointId: string; policyId?: string; toolCallId: string } | undefined;
+	let approvalRequired: ToolExecutionResult["approvalRequired"];
 
-	// 无 mayPause policy 时使用并发批次执行（只读安全工具同批并发，有状态工具串行）
-	if (!toolPolicies?.some((policy) => policy.mayPause !== false)) {
-		return executeToolCallsBatched(
-			toolCalls,
-			toolByName,
-			signal,
-			stream,
-			getSteeringMessages,
-			maxConcurrency,
-			canUseTool,
-			toolPolicies,
-			checkpointStore,
-			checkpointTtlMs,
-			sessionId,
-			messageCount,
-			assistantMessage.timestamp,
-			progressTracker,
-			progressMarker,
-		);
-	}
+	// A policy that may pause must never start a sibling before approval.
+	const serial = toolPolicies?.some(policy => policy.mayPause !== false);
+	const batches = serial ? toolCalls.map(call => [call]) : partitionStructuredAdaptiveToolCalls(toolCalls, toolByName);
+	const options = {
+		signal, stream, canUseTool, toolPolicies, checkpointStore, checkpointTtlMs, sessionId,
+		conversationBoundary: { messageCount, assistantTimestamp: assistantMessage.timestamp },
+		log: _tlog,
+	};
+	const run = (call: StructuredAdaptiveToolCall) => executeToolUse(call, toolByName.get(call.name), options);
 
-	for (let index = 0; index < toolCalls.length; index++) {
-		const toolCall = toolCalls[index];
-		const tool = toolByName.get(toolCall.name);
-		const startedAt = Date.now();
-		_tlog(`tool_exec_start [${index}] name=${toolCall.name}`);
-
-		stream.push({
-			type: "tool_execution_start",
-			toolCallId: toolCall.id,
-			toolName: toolCall.name,
-			args: toolCall.arguments,
-		});
-
-		let result: AgentToolResult<any>;
-		let isError = false;
-		let executedInput: unknown = toolCall.arguments;
-		let didExecute = false;
-
-		try {
-			if (!tool) throw new ToolNotFoundError(toolCall.name);
-
-			let validatedArgs = validateToolArguments(tool, toolCall);
-			const validationMessage = await tool.validateInput?.(validatedArgs);
-			if (typeof validationMessage === "string" && validationMessage.trim()) {
-				throw new Error(validationMessage);
-			}
-			const policyDecision = toolPolicies?.length
-				? await new ToolPolicyPipeline(toolPolicies, {
-					checkpointStore,
-					checkpointTtlMs,
-					sessionId,
-					conversationBoundary: { messageCount, assistantTimestamp: assistantMessage.timestamp },
-				}).evaluateBefore({
-					toolCallId: toolCall.id,
-					toolName: tool.name,
-					requestedToolName: toolCall.name,
-					input: validatedArgs,
-					rawInput: toolCall.arguments,
-				})
-				: undefined;
-			if (policyDecision?.decision === "allow" && policyDecision.input !== undefined) validatedArgs = policyDecision.input;
-			executedInput = validatedArgs;
-			const permission = policyDecision && policyDecision.decision !== "allow" ? policyDecision : await canUseTool?.({
-				toolCallId: toolCall.id,
-				toolName: tool.name,
-				requestedToolName: toolCall.name,
-				input: validatedArgs,
-				rawInput: toolCall.arguments,
-				tool,
-			});
-			if (permission?.decision === "deny" || permission?.decision === "pause") {
-				const reason = permission.reason?.trim();
-				const policyId = "policyId" in permission ? permission.policyId : undefined;
-				const checkpointId = "checkpointId" in permission ? permission.checkpointId : undefined;
-				result = {
-					content: [
-						{ type: "text", text: reason ? `Permission denied: ${reason}` : `Permission denied for ${tool.name}` },
-					],
-					details: {
-						errorType: permission.decision === "pause" ? "approval_required" : "permission_denied",
-						reason,
-						policyId,
-						checkpointId,
-						toolName: tool.name,
-						toolCallId: toolCall.id,
-					},
-				};
-				isError = true;
-			} else {
-				didExecute = true;
-				result = await tool.execute(toolCall.id, validatedArgs, signal, (partialResult) => {
-					stream.push({
-						type: "tool_execution_update",
-						toolCallId: toolCall.id,
-						toolName: toolCall.name,
-						args: toolCall.arguments,
-						partialResult,
-					});
-				});
-				result = enforceMaxResultSize(result, tool.maxResultSizeChars);
-			}
-		} catch (e) {
-			const message = e instanceof Error ? e.message : String(e);
-			const denied = e instanceof ToolPermissionDeniedError;
-			result = {
-				content: [{ type: "text", text: message }],
-				details: denied || isPermissionDeniedMessage(message)
-					? {
-							errorType: "permission_denied",
-							reason: message,
-							policyId: denied ? e.policyId : undefined,
-							toolName: tool?.name ?? toolCall.name,
-							toolCallId: toolCall.id,
-						}
-					: {},
-			};
-			isError = true;
-		}
-		if (tool && didExecute && toolPolicies?.length) {
-			const evaluated = await new ToolPolicyPipeline(toolPolicies).evaluateAfter({
-				toolCallId: toolCall.id,
-				toolName: tool.name,
-				requestedToolName: toolCall.name,
-				input: executedInput,
-				rawInput: toolCall.arguments,
-				result,
-				isError,
-			});
-			result = evaluated.result;
-			isError = evaluated.isError;
-		}
-
-		const toolDurationMs = Date.now() - startedAt;
-		stream.push({
-			type: "tool_execution_end",
-			toolCallId: toolCall.id,
-			toolName: toolCall.name,
-			result,
-			isError,
-			durationMs: toolDurationMs,
-		});
-		_tlog(`tool_exec_end [${index}] name=${toolCall.name} duration=${toolDurationMs}ms`);
-
-		const toolResultMessage: ToolResultMessage = {
-			role: "toolResult",
-			toolCallId: toolCall.id,
-			toolName: toolCall.name,
-			content: result.content,
-			details: result.details,
-			isError,
-			timestamp: Date.now(),
-		};
-		const errorType = result.details && typeof result.details === "object" ? (result.details as { errorType?: unknown }).errorType : undefined;
-		livelock = progressTracker?.observe({
-			toolName: toolCall.name,
-			input: toolCall.arguments,
-			output: { content: result.content, details: result.details },
-			outcome: !isError ? "success" : errorType === "permission_denied" || errorType === "approval_required" ? "denied" : "error",
-			progressMarker,
-		});
-
-		results.push(toolResultMessage);
-		contextMessages.push(...(result.contextMessages ?? []));
-		if (errorType === "approval_required") {
-			const details = result.details as { checkpointId?: unknown; policyId?: unknown };
-			if (typeof details.checkpointId === "string") {
-				approvalRequired = {
-					checkpointId: details.checkpointId,
-					policyId: typeof details.policyId === "string" ? details.policyId : undefined,
-					toolCallId: toolCall.id,
-				};
-				results.pop();
-				break;
-			}
-		}
-		if (livelock) {
-			for (const skipped of toolCalls.slice(index + 1)) {
-				results.push(skipToolCall(skipped, stream, "Skipped because a repeated no-progress cycle was detected.", { errorType: "livelock_detected" }));
-			}
-			break;
-		}
-
-		// Check for steering messages - skip remaining tools if user interrupted
-		if (getSteeringMessages) {
-			const steering = await getSteeringMessages();
-			if (steering.length > 0) {
-				steeringMessages = steering;
-				const remainingCalls = toolCalls.slice(index + 1);
-				for (const skipped of remainingCalls) {
-					results.push(skipToolCall(skipped, stream));
-				}
-				break;
-			}
-		}
-	}
-
-	return { toolResults: results, contextMessages, steeringMessages, livelock, approvalRequired };
-}
-
-interface SingleToolUseResult {
-	toolResult: ToolResultMessage;
-	contextMessages: AgentMessage[];
-	approvalRequired?: { checkpointId: string; policyId?: string; toolCallId: string };
-}
-
-/**
- * Concurrent batched tool execution for the standard loop.
- * Partitions tool calls into concurrency-safe batches, runs each batch with a
- * bounded worker pool, then applies livelock/approval/steering checks between
- * batches so the standard loop's control semantics survive batching.
- */
-async function executeToolCallsBatched(
-	toolCalls: StructuredAdaptiveToolCall[],
-	toolByName: Map<string, AgentTool<any>>,
-	signal: AbortSignal | undefined,
-	stream: EventStream<AgentEvent, AgentMessage[]>,
-	getSteeringMessages?: AgentLoopConfig["getSteeringMessages"],
-	maxConcurrency?: number,
-	canUseTool?: AgentLoopConfig["canUseTool"],
-	toolPolicies?: AgentLoopConfig["toolPolicies"],
-	checkpointStore?: AgentLoopConfig["checkpointStore"],
-	checkpointTtlMs?: number,
-	sessionId?: string,
-	messageCount = 0,
-	conversationTimestamp?: number,
-	progressTracker?: LoopProgressTracker,
-	progressMarker?: string,
-): Promise<{ toolResults: ToolResultMessage[]; contextMessages: AgentMessage[]; steeringMessages?: AgentMessage[]; livelock?: LivelockDetection; approvalRequired?: { checkpointId: string; policyId?: string; toolCallId: string } }> {
-	const results: ToolResultMessage[] = [];
-	const contextMessages: AgentMessage[] = [];
-	let steeringMessages: AgentMessage[] | undefined;
-	let livelock: LivelockDetection | undefined;
-	let approvalRequired: { checkpointId: string; policyId?: string; toolCallId: string } | undefined;
-
-	const batches = partitionStructuredAdaptiveToolCalls(toolCalls, toolByName);
 	let consumed = 0;
-
 	for (const batch of batches) {
-		const batchUses = await runToolBatch(
-			batch,
-			(toolCall) =>
-				executeSingleToolUse(
-					toolCall,
-					toolByName.get(toolCall.name),
-					signal,
-					stream,
-					canUseTool,
-					toolPolicies,
-					checkpointStore,
-					checkpointTtlMs,
-					sessionId,
-					messageCount,
-					conversationTimestamp,
-				),
-			maxConcurrency,
-		);
-
-		for (let index = 0; index < batch.length; index++) {
-			const toolCall = batch[index];
-			const use = batchUses[index];
-			if (!toolCall || !use) continue;
-			if (use.approvalRequired) {
-				approvalRequired = use.approvalRequired;
-				contextMessages.push(...use.contextMessages);
-				break;
+		let uses: Awaited<ReturnType<typeof executeToolUse>>[];
+		if (serial) {
+			// Do not await a worker here. An extra microtask lets stream readers
+			// enqueue input before the inter-call steering check.
+			const call = batch[0]!;
+			const use = beginToolUse(call, toolByName.get(call.name), options, consumed);
+			try {
+				const before = use.before(await use.validate());
+				const policy = before && await before;
+				const permission = policy && policy.decision !== "allow" ? policy : await use.authorize(policy);
+				if (use.allowed(permission)) use.succeed(await use.execute());
+			} catch (error) {
+				use.fail(error);
 			}
+			const after = use.after();
+			uses = [use.finish(after && await after)];
+		} else {
+			uses = await runToolBatch(batch, run, maxConcurrency);
+		}
+		for (const [index, use] of uses.entries()) {
+			const call = batch[index]!;
+			const { toolResult } = use;
 			contextMessages.push(...use.contextMessages);
-			results.push(use.toolResult);
+			approvalRequired = extractApprovalRequired(toolResult);
+			// Serial progress includes a paused call. Concurrent progress stops before it.
+			if (approvalRequired && !serial) break;
 			if (progressTracker) {
-				const errorType =
-					use.toolResult.details && typeof use.toolResult.details === "object"
-						? (use.toolResult.details as { errorType?: unknown }).errorType
-						: undefined;
+				const { content, details, isError } = toolResult;
+				const errorType = details && typeof details === "object" ? (details as { errorType?: unknown }).errorType : undefined;
 				livelock = progressTracker.observe({
-					toolName: toolCall.name,
-					input: toolCall.arguments,
-					output: { content: use.toolResult.content, details: use.toolResult.details },
-					outcome: !use.toolResult.isError
-						? "success"
-						: errorType === "permission_denied" || errorType === "approval_required"
-							? "denied"
-							: "error",
+					toolName: call.name,
+					input: call.arguments,
+					output: { content, details },
+					outcome: !isError ? "success" : errorType === "permission_denied" || errorType === "approval_required" ? "denied" : "error",
 					progressMarker,
 				});
-				if (livelock) break;
 			}
+			if (approvalRequired) break;
+			results.push(toolResult);
+			if (livelock) break;
 		}
-
 		consumed += batch.length;
-
-		if (livelock) {
-			for (const skipped of toolCalls.slice(consumed)) {
-				results.push(skipToolCall(skipped, stream, "Skipped because a repeated no-progress cycle was detected.", { errorType: "livelock_detected" }));
-			}
-			break;
-		}
-		if (approvalRequired) {
-			for (const skipped of toolCalls.slice(consumed)) {
-				results.push(skipToolCall(skipped, stream));
-			}
-			break;
-		}
-
-		if (getSteeringMessages) {
+		if (serial && approvalRequired) break;
+		if (!livelock && !approvalRequired && getSteeringMessages) {
 			const steering = await getSteeringMessages();
-			if (steering.length > 0) {
-				steeringMessages = steering;
-				const remainingCalls = toolCalls.slice(consumed);
-				for (const skipped of remainingCalls) {
-					results.push(skipToolCall(skipped, stream));
-				}
-				break;
+			if (steering.length > 0) steeringMessages = steering;
+		}
+		if (livelock || approvalRequired || steeringMessages) {
+			for (const skipped of toolCalls.slice(consumed)) {
+				results.push(livelock
+					? skipToolCall(skipped, stream, "Skipped because a repeated no-progress cycle was detected.", { errorType: "livelock_detected" })
+					: skipToolCall(skipped, stream));
 			}
+			break;
 		}
 	}
 
 	return { toolResults: results, contextMessages, steeringMessages, livelock, approvalRequired };
-}
-
-async function executeSingleToolUse(
-	toolCall: StructuredAdaptiveToolCall,
-	tool: AgentTool<any> | undefined,
-	signal: AbortSignal | undefined,
-	stream: EventStream<AgentEvent, AgentMessage[]>,
-	canUseTool?: AgentLoopConfig["canUseTool"],
-	toolPolicies?: AgentLoopConfig["toolPolicies"],
-	checkpointStore?: AgentLoopConfig["checkpointStore"],
-	checkpointTtlMs?: number,
-	sessionId?: string,
-	messageCount = 0,
-	conversationTimestamp?: number,
-): Promise<SingleToolUseResult> {
-	const startedAt = Date.now();
-	_tlog(`tool_exec_start name=${toolCall.name}`);
-
-	stream.push({
-		type: "tool_execution_start",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		args: toolCall.arguments,
-	});
-
-	let result: AgentToolResult<any>;
-	let isError = false;
-	let executedInput: unknown = toolCall.arguments;
-	let didExecute = false;
-
-	try {
-		if (!tool) throw new ToolNotFoundError(toolCall.name);
-
-		let validatedArgs = validateToolArguments(tool, toolCall);
-		const validationMessage = await tool.validateInput?.(validatedArgs);
-		if (typeof validationMessage === "string" && validationMessage.trim()) {
-			throw new Error(validationMessage);
-		}
-		const policyDecision = toolPolicies?.length
-			? await new ToolPolicyPipeline(toolPolicies, {
-				checkpointStore,
-				checkpointTtlMs,
-				sessionId,
-				conversationBoundary: { messageCount, assistantTimestamp: conversationTimestamp },
-			}).evaluateBefore({
-				toolCallId: toolCall.id,
-				toolName: tool.name,
-				requestedToolName: toolCall.name,
-				input: validatedArgs,
-				rawInput: toolCall.arguments,
-			})
-			: undefined;
-		if (policyDecision?.decision === "allow" && policyDecision.input !== undefined) validatedArgs = policyDecision.input;
-		executedInput = validatedArgs;
-		const permission = policyDecision && policyDecision.decision !== "allow" ? policyDecision : await canUseTool?.({
-			toolCallId: toolCall.id,
-			toolName: tool.name,
-			requestedToolName: toolCall.name,
-			input: validatedArgs,
-			rawInput: toolCall.arguments,
-			tool,
-		});
-		if (permission?.decision === "deny" || permission?.decision === "pause") {
-			const reason = permission.reason?.trim();
-			const policyId = "policyId" in permission ? permission.policyId : undefined;
-			const checkpointId = "checkpointId" in permission ? permission.checkpointId : undefined;
-			result = {
-				content: [
-					{ type: "text", text: reason ? `Permission denied: ${reason}` : `Permission denied for ${tool.name}` },
-				],
-				details: {
-					errorType: permission.decision === "pause" ? "approval_required" : "permission_denied",
-					reason,
-					policyId,
-					checkpointId,
-					toolName: tool.name,
-					toolCallId: toolCall.id,
-				},
-			};
-			isError = true;
-		} else {
-			didExecute = true;
-			result = await tool.execute(toolCall.id, validatedArgs, signal, (partialResult) => {
-				stream.push({
-					type: "tool_execution_update",
-					toolCallId: toolCall.id,
-					toolName: toolCall.name,
-					args: toolCall.arguments,
-					partialResult,
-				});
-			});
-			result = enforceMaxResultSize(result, tool.maxResultSizeChars);
-		}
-	} catch (e) {
-		const message = e instanceof Error ? e.message : String(e);
-		const denied = e instanceof ToolPermissionDeniedError;
-		result = {
-			content: [{ type: "text", text: message }],
-			details: denied || isPermissionDeniedMessage(message)
-				? {
-						errorType: "permission_denied",
-						reason: message,
-						policyId: denied ? e.policyId : undefined,
-						toolName: tool?.name ?? toolCall.name,
-						toolCallId: toolCall.id,
-					}
-				: {},
-		};
-		isError = true;
-	}
-	if (tool && didExecute && toolPolicies?.length) {
-		const evaluated = await new ToolPolicyPipeline(toolPolicies).evaluateAfter({
-			toolCallId: toolCall.id,
-			toolName: tool.name,
-			requestedToolName: toolCall.name,
-			input: executedInput,
-			rawInput: toolCall.arguments,
-			result,
-			isError,
-		});
-		result = evaluated.result;
-		isError = evaluated.isError;
-	}
-
-	const toolDurationMs = Date.now() - startedAt;
-	stream.push({
-		type: "tool_execution_end",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		result,
-		isError,
-		durationMs: toolDurationMs,
-	});
-	_tlog(`tool_exec_end name=${toolCall.name} duration=${toolDurationMs}ms`);
-
-	const toolResultMessage: ToolResultMessage = {
-		role: "toolResult",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		content: result.content,
-		details: result.details,
-		isError,
-		timestamp: Date.now(),
-	};
-
-	let approvalRequired: { checkpointId: string; policyId?: string; toolCallId: string } | undefined;
-	const errorType = result.details && typeof result.details === "object" ? (result.details as { errorType?: unknown }).errorType : undefined;
-	if (errorType === "approval_required") {
-		const details = result.details as { checkpointId?: unknown; policyId?: unknown };
-		if (typeof details.checkpointId === "string") {
-			approvalRequired = {
-				checkpointId: details.checkpointId,
-				policyId: typeof details.policyId === "string" ? details.policyId : undefined,
-				toolCallId: toolCall.id,
-			};
-		}
-	}
-
-	return {
-		toolResult: toolResultMessage,
-		contextMessages: result.contextMessages ?? [],
-		approvalRequired,
-	};
-}
-
-function isPermissionDeniedMessage(message: string): boolean {
-	return /^Permission (denied|request was cancelled)/i.test(message.trim());
-}
-
-function enforceMaxResultSize<T>(
-	result: AgentToolResult<T>,
-	maxResultSizeChars: number | undefined,
-): AgentToolResult<T> {
-	if (!maxResultSizeChars || maxResultSizeChars <= 0) return result;
-
-	let remaining = Math.floor(maxResultSizeChars);
-	let truncated = false;
-	const content = result.content.map((part) => {
-		if (part.type !== "text") return part;
-		if (remaining <= 0) {
-			truncated = true;
-			return { ...part, text: "" } satisfies TextContent;
-		}
-		if (part.text.length <= remaining) {
-			remaining -= part.text.length;
-			return part;
-		}
-		truncated = true;
-		const text = part.text.slice(0, remaining);
-		remaining = 0;
-		return { ...part, text } satisfies TextContent;
-	});
-
-	if (!truncated) return result;
-
-	const note = `\n\n[Tool result truncated to ${Math.floor(maxResultSizeChars)} characters.]`;
-	let lastTextIndex = -1;
-	for (let i = content.length - 1; i >= 0; i -= 1) {
-		if (content[i]?.type === "text") {
-			lastTextIndex = i;
-			break;
-		}
-	}
-	if (lastTextIndex >= 0) {
-		const part = content[lastTextIndex] as TextContent;
-		content[lastTextIndex] = { ...part, text: `${part.text}${note}` };
-	} else {
-		content.push({ type: "text", text: note.trimStart() });
-	}
-
-	return { ...result, content };
-}
-
-function skipToolCall(
-	toolCall: Extract<AssistantMessage["content"][number], { type: "toolCall" }>,
-	stream: EventStream<AgentEvent, AgentMessage[]>,
-	reason = "Skipped due to queued user message.",
-	details: Record<string, unknown> = {},
-): ToolResultMessage {
-	const result: AgentToolResult<any> = {
-		content: [{ type: "text", text: reason }],
-		details,
-	};
-
-	stream.push({
-		type: "tool_execution_start",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		args: toolCall.arguments,
-	});
-	stream.push({
-		type: "tool_execution_end",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		result,
-		isError: true,
-	});
-
-	const toolResultMessage: ToolResultMessage = {
-		role: "toolResult",
-		toolCallId: toolCall.id,
-		toolName: toolCall.name,
-		content: result.content,
-		details,
-		isError: true,
-		timestamp: Date.now(),
-	};
-
-	return toolResultMessage;
 }

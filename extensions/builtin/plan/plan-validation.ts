@@ -1,17 +1,9 @@
 /**
- * [WHO]: validatePlan(), checkPlanStructure()
+ * [WHO]: validatePlan() and formatValidationMessage()
  * [FROM]: No external dependencies
- * [TO]: Consumed by exit-plan-mode-tool.ts
+ * [TO]: Consumed by index.ts and exit-plan-mode-tool.ts
  * [HERE]: extensions/builtin/plan/plan-validation.ts - plan content validation
  */
-
-// Minimum required sections in a plan
-const REQUIRED_PATTERNS = [
-	/^#{1,3}\s*(Context|Background|Why)/im,      // Context section
-	/^#{1,3}\s*(Approach|Implementation|Plan)/im, // Approach section
-	/^#{1,3}\s*(Files?|Changes?|Steps?)/im,       // Files to modify
-	/^#{1,3}\s*(Test|Verification|Validate)/im,   // Verification section
-];
 
 /**
  * Validate that a plan has the minimum required structure.

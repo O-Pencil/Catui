@@ -1,0 +1,3 @@
+# S05. Session adapters
+
+RPC and ACP both offer commands and session state but expose different envelopes, defaults, cancellation and notifications. Keep decisions in each mode and preserve the existing shared RPC core for WebSocket and stdio clients. Share only proven identical dialog, response, dispatch or projection steps. Retain validation, unsupported command text, registration order, recovery receipts and prompt acknowledgement timing. Use fake sessions and streams to compare messages and side effects. Keep mode-specific policies separate when a common dispatcher would cross ownership boundaries.

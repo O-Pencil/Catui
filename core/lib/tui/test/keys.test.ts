@@ -1,10 +1,13 @@
 /**
- * Tests for keyboard input handling
+ * [WHO]: Verifies legacy, xterm and Kitty key parsing, matching and precedence
+ * [FROM]: Public key helpers and node:test
+ * [TO]: Private TUI test suite
+ * [HERE]: core/lib/tui/test/keys.test.ts - keyboard protocol regression coverage
  */
 
-import assert from "node:assert";
+import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { matchesKey, parseKey, setKittyProtocolActive } from "../src/keys.js";
+import { isKeyRelease, isKeyRepeat, isKittyProtocolActive, matchesKey, parseKey, setKittyProtocolActive } from "../src/keys.js";
 
 describe("matchesKey", () => {
 	describe("Kitty protocol with alternate keys (non-Latin layouts)", () => {
@@ -339,5 +342,54 @@ describe("parseKey", () => {
 		it("should parse double bracket pageUp", () => {
 			assert.strictEqual(parseKey("\x1b[[5~"), "pageUp");
 		});
+	});
+});
+
+describe("protocol precedence", () => {
+	it("accepts match-only home/end aliases and xterm modifyOtherKeys Enter", () => {
+		for (const [data, key] of [
+			["\x1b[1~", "home"], ["\x1b[4~", "end"],
+			["\x1b[27;2;13~", "shift+enter"], ["\x1b[27;3;13~", "alt+return"],
+		] as const) {
+			assert.ok(matchesKey(data, key));
+			assert.equal(parseKey(data), undefined);
+		}
+		assert.equal(matchesKey("\x1b[27;5;13~", "ctrl+enter"), false);
+	});
+
+	it("keeps ambiguous control bytes and arrow aliases mode-dependent", (t) => {
+		const previous = isKittyProtocolActive();
+		t.after(() => setKittyProtocolActive(previous));
+		for (const active of [false, true]) {
+			setKittyProtocolActive(active);
+			assert.equal(parseKey("\x1bb"), "alt+left");
+			assert.equal(matchesKey("\x1bb", "alt+left"), true);
+			assert.equal(matchesKey("\x1bb", "alt+b"), !active);
+			assert.equal(matchesKey("\x1b[99;7u", "alt+ctrl+c"), active);
+			assert.equal(parseKey("\x1b\r"), active ? "shift+enter" : "alt+enter");
+			assert.equal(parseKey("\x00"), "ctrl+space");
+			assert.equal(matchesKey("\x00", "ctrl+space"), !active);
+		}
+	});
+
+	it("ignores lock bits and preserves the reported and alternate bindings", () => {
+		const keypad = "\x1b[57414;200:2u";
+		assert.ok(matchesKey(keypad, "alt+shift+ctrl+return"));
+		assert.equal(parseKey(keypad), "shift+ctrl+alt+enter");
+		assert.ok(matchesKey("\x1b[13::99;5u", "ctrl+enter"));
+		assert.ok(matchesKey("\x1b[13::99;5u", "ctrl+c"));
+		assert.equal(parseKey("\x1b[13::99;5u"), "ctrl+c");
+	});
+
+	it("recognizes repeat and release suffixes except inside bracketed paste", () => {
+		for (const suffix of "u~ABCDHF") {
+			const repeat = "\x1b[1;2:2" + suffix;
+			const release = "\x1b[1;2:3" + suffix;
+			assert.ok(isKeyRepeat(repeat));
+			assert.ok(isKeyRelease(release));
+			const paste = "\x1b[200~" + repeat + release + "\x1b[201~";
+			assert.equal(isKeyRepeat(paste), false);
+			assert.equal(isKeyRelease(paste), false);
+		}
 	});
 });

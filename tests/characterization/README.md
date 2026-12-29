@@ -1,8 +1,10 @@
 # Characterization Harness — Behavior Baseline (the behavioral half of "feature-preserved" proof)
 
-> Recorded on the **pre-refactor** trunk (`main`); replayed and compared on the refactor branch. Combined with the public-symbol table (the structural half, see `scripts/collect-baseline.ts`), it forms the two-sided evidence that "feature behavior is preserved."
+> Run `npx vitest run --config tests/characterization/vitest.config.ts` with `RECORD` unset to replay the committed cases offline. See the [reduction review](../../.dev-docs/architecture-review/code-reduction-review/README.md).
 
 ## Purpose
+
+The current offline cases cover two paths. `hello` replays a recorded HTTP 401. `read-file` uses two synthetic SSE responses, a read request and a final answer. The harness also asserts the actual read result against the seed file. At 372ea99 both cases replayed only a 401 and the second golden required a stale Soul filesystem warning. The successful read case was established against the unchanged production code before P1.
 
 The refactor (Candidate D / two big phases) makes a core promise: "feature behavior is preserved." The symbol table can prove **the outward shape didn't change**, but refactoring inside a function may **quietly change behavior** even when symbols don't move. This harness uses **characterization (behavior-pinning) tests** to nail down "current behavior":
 
@@ -21,7 +23,7 @@ Agent output depends on an LLM (non-deterministic, costs money, needs network). 
 | **record** (`RECORD=1`, run once on `main`) | Wraps the real `fetch`, stores the **raw SSE bytes** of every model call in order into `cases/<name>/cassette.json`, and writes the golden at the same time |
 | **replay** (default, CI / refactor branches) | `fetch` is replaced: the Nth model-host call replays the Nth cassette entry verbatim; any other host returns 404 (telemetry auto-noops in the sandbox with no credentials) |
 
-Byte-level recording → replay is deterministic, **no need to hand-write SSE**, and provider-protocol details don't matter (we're recording real responses).
+Replay accepts recorded or synthetic response bytes in the provider's wire format. Recording overwrites the fixtures and can contact real services. Review recordings for credentials and private data before committing them.
 
 ## Layout
 
@@ -32,7 +34,7 @@ tests/characterization/
 │   ├── normalize.ts        # wash easy-variables before diff (timestamps / durations / absolute paths / ANSI / uuid)
 │   └── run-case.ts         # build session (fake model) + runPrintMode + capture stdout
 ├── cases/<name>/
-│   ├── case.json           # { provider, model, input, workspace?, baseUrl?, api? }
+│   ├── case.json           # { provider, model, input, workspace?, expectedRead?, baseUrl?, api? }
 │   ├── cassette.json       # recording artifact (RECORD generates)
 │   └── workspace/          # sandbox seed files (make read/edit/bash output stable)
 ├── __golden__/<name>.txt   # normalized golden stdout
@@ -74,7 +76,3 @@ Replay prerequisites:
 | **GA-2 / GA-3** (phase-1 behavior preserved) | After P1 mechanical move, replay must be all green (mechanical moves don't change behavior) |
 | **GB-2** (phase-2 per-domain) | That domain's replay is all green, unless the review explicitly declares an intentional change (`--update` + reason) |
 | **V5-1** (P5 zero regression) | Print goldens cover core; UI-specific flows supplemented with local snapshots |
-
-## **Warning:** Status
-
-This harness **cannot be run/verified in the restricted sandbox** (tsx/vitest cold-start takes several minutes, performance is insufficient). The code is written against the real interfaces I've read (`createAgentSession` / `runPrintMode` / fetch-override); **you need to run `RECORD=1` once on your dev machine to lock it down**. The top of `run-case.ts` lists the 2 assumptions you need to confirm (apiKey env injection, `createAgentSession` option names).

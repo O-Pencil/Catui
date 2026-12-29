@@ -1,6 +1,6 @@
 /**
  * [WHO]: getEnvApiKey, stream, streamSimple, complete, completeSimple, RetryOptions
- * [FROM]: Depends on ./api-registry.js, providers/register-builtins.js, and utils/http-proxy.js
+ * [FROM]: Depends on ./api-registry.js, providers/register-builtins.js, stream-message.js and utils/http-proxy.js
  * [TO]: Consumed by core/lib/ai/src/index.ts
  * [HERE]: core/lib/ai/src/stream.ts - provider streaming entrypoint with lazy provider resolution, retry, abort, and factory-error event handling
  */
@@ -8,6 +8,7 @@
 import "./providers/register-builtins.js";
 import "./utils/http-proxy.js";
 
+import { createOutput, MISSING_RESULT, streamError } from "./stream-message.js";
 import { ensureApiProvider } from "./api-registry.js";
 import type {
 	Api,
@@ -18,8 +19,6 @@ import type {
 	Model,
 	ProviderStreamOptions,
 	SimpleStreamOptions,
-	StreamOptions,
-	Usage,
 } from "./types.js";
 import { AssistantMessageEventStream } from "./utils/event-stream.js";
 import { isContextOverflow } from "./utils/overflow.js";
@@ -57,17 +56,6 @@ const DEFAULT_RETRY_OPTIONS: Required<RetryOptions> = {
 	persistentRetry: false,
 	heartbeatMs: 30000,
 };
-
-function emptyUsage(): Usage {
-	return {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	};
-}
 
 /** Status codes and patterns that indicate a retriable error */
 const RETRIABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504, 529]);
@@ -153,68 +141,18 @@ function getRetryDelayMs(
 	attempt: number,
 	retryOptions: Required<RetryOptions>,
 ): number | undefined {
-	if (!isRetriableStreamError(message)) {
-		return undefined;
+	if (!isRetriableStreamError(message)) return undefined;
+	const overload = isOverloadError(message);
+	const persistent = overload && retryOptions.persistentRetry;
+	if (!persistent && attempt >= retryOptions.maxRetries) return undefined;
+	if (overload) {
+		const delay = extractRetryAfterMs(message.errorMessage ?? "", message.errorHeaders);
+		if (delay !== undefined) return delay;
 	}
-
-	// In persistent retry mode, overload errors (429/529) retry indefinitely
-	const isOverload = isOverloadError(message);
-	if (isOverload && retryOptions.persistentRetry) {
-		// Use larger backoff cap for persistent mode (5 min)
-		const persistentOptions = { ...retryOptions, maxDelayMs: Math.max(retryOptions.maxDelayMs, 300_000) };
-		return extractRetryAfterMs(message.errorMessage ?? "", message.errorHeaders) ?? calculateDelay(attempt, persistentOptions);
-	}
-
-	// Standard mode: respect maxRetries
-	if (attempt >= retryOptions.maxRetries) {
-		return undefined;
-	}
-	if (isOverload) {
-		return extractRetryAfterMs(message.errorMessage ?? "", message.errorHeaders) ?? calculateDelay(attempt, retryOptions);
-	}
-	return calculateDelay(attempt, retryOptions);
-}
-
-function getErrorMessage(error: unknown): string {
-	if (error instanceof Error) return error.message;
-	if (typeof error === "string") return error;
-	return JSON.stringify(error) ?? String(error);
-}
-
-function createStreamErrorMessage<TApi extends Api>(
-	model: Pick<Model<TApi>, "api" | "provider" | "id">,
-	error: unknown,
-	errorHeaders?: Record<string, string>,
-): AssistantMessage {
-	return {
-		role: "assistant",
-		content: [],
-		api: model.api,
-		provider: model.provider,
-		model: model.id,
-		stopReason: "error",
-		errorMessage: getErrorMessage(error),
-		errorHeaders,
-		usage: emptyUsage(),
-		timestamp: Date.now(),
-	};
-}
-
-function createMissingStreamResultMessage<TApi extends Api>(
-	model: Pick<Model<TApi>, "api" | "provider" | "id">,
-): AssistantMessage {
-	return createStreamErrorMessage(model, new Error("Provider stream ended without a final assistant message"));
-}
-
-function createAbortMessage<TApi extends Api>(model: Pick<Model<TApi>, "api" | "provider" | "id">): AssistantMessage {
-	return createStreamErrorMessage(model, new Error("Request was aborted"));
-}
-
-function emitAbortError<TApi extends Api>(
-	stream: AssistantMessageEventStream,
-	model: Pick<Model<TApi>, "api" | "provider" | "id">,
-): void {
-	stream.push({ type: "error", reason: "error", error: createAbortMessage(model) });
+	// Persistent overload retries retain a five-minute minimum backoff cap.
+	return calculateDelay(attempt, persistent
+		? { ...retryOptions, maxDelayMs: Math.max(retryOptions.maxDelayMs, 300_000) }
+		: retryOptions);
 }
 
 function waitForRetryDelay(
@@ -296,19 +234,7 @@ export function stream<TApi extends Api>(
 	context: Context,
 	options?: ProviderStreamOptions,
 ): AssistantMessageEventStream {
-	const retryOptions: Required<RetryOptions> = {
-		...DEFAULT_RETRY_OPTIONS,
-		...options?.retry,
-	};
-	return wrapWithRetry(
-		model,
-		async () => {
-			const provider = await resolveApiProvider(model.api);
-			return provider.stream(model, context, options as StreamOptions);
-		},
-		retryOptions,
-		options?.signal,
-	);
+	return streamWithRetry(model, context, options, "stream");
 }
 
 export async function complete<TApi extends Api>(
@@ -316,8 +242,7 @@ export async function complete<TApi extends Api>(
 	context: Context,
 	options?: ProviderStreamOptions,
 ): Promise<AssistantMessage> {
-	const s = stream(model, context, options);
-	return s.result();
+	return stream(model, context, options).result();
 }
 
 export function streamSimple<TApi extends Api>(
@@ -325,19 +250,7 @@ export function streamSimple<TApi extends Api>(
 	context: Context,
 	options?: SimpleStreamOptions,
 ): AssistantMessageEventStream {
-	const retryOptions: Required<RetryOptions> = {
-		...DEFAULT_RETRY_OPTIONS,
-		...options?.retry,
-	};
-	return wrapWithRetry(
-		model,
-		async () => {
-			const provider = await resolveApiProvider(model.api);
-			return provider.streamSimple(model, context, options);
-		},
-		retryOptions,
-		options?.signal,
-	);
+	return streamWithRetry(model, context, options, "streamSimple");
 }
 
 export async function completeSimple<TApi extends Api>(
@@ -345,154 +258,86 @@ export async function completeSimple<TApi extends Api>(
 	context: Context,
 	options?: SimpleStreamOptions,
 ): Promise<AssistantMessage> {
-	const s = streamSimple(model, context, options);
-	return s.result();
+	return streamSimple(model, context, options).result();
 }
 
-// =============================================================================
-// Retry Wrapper
-// =============================================================================
+function terminalEvent(message: AssistantMessage): AssistantMessageEvent {
+	const reason = message.stopReason;
+	return reason === "error" || reason === "aborted"
+		? { type: "error", reason, error: message }
+		: { type: "done", reason, message };
+}
 
-/**
- * Wraps a stream factory with automatic retry on retriable errors.
- * On retriable failure, creates a new stream and replays it transparently.
- * Supports persistent retry mode for overload (429/529) errors.
- */
-function wrapWithRetry<TApi extends Api>(
-	model: Pick<Model<TApi>, "api" | "provider" | "id">,
-	createStream: () => AssistantMessageEventStreamContract | Promise<AssistantMessageEventStreamContract>,
-	retryOptions: Required<RetryOptions>,
-	signal?: AbortSignal,
+function streamWithRetry<TApi extends Api>(
+	model: Model<TApi>,
+	context: Context,
+	options: ProviderStreamOptions | SimpleStreamOptions | undefined,
+	method: "stream" | "streamSimple",
 ): AssistantMessageEventStream {
-	const outerStream = new AssistantMessageEventStream();
+	const retry = { ...DEFAULT_RETRY_OPTIONS, ...options?.retry };
+	const signal = options?.signal;
+	const outer = new AssistantMessageEventStream();
+	// Resolve on every attempt so registration changes take effect even during backoff.
+	const createStream = async () => {
+		const provider = await resolveApiProvider(model.api);
+		return provider[method](model, context, options);
+	};
+	const failure = (error: unknown) => streamError(model, error, { errorHeaders: undefined });
+	const abort = () => outer.push({ type: "error", reason: "error", error: failure("Request was aborted") });
+	const heartbeat = retry.persistentRetry ? () => {
+		const partial = createOutput(model);
+		partial.stopReason = "error";
+		outer.push({ type: "text_delta", contentIndex: 0, delta: "", partial });
+	} : undefined;
 
-	(async () => {
-		let attempt = 0;
+	void (async () => {
+		for (let attempt = 0; attempt <= retry.maxRetries || retry.persistentRetry; attempt++) {
+			if (signal?.aborted) return abort();
 
-		// Heartbeat callback for persistent retry mode
-		const onHeartbeat = retryOptions.persistentRetry
-			? () => {
-					// Emit a no-op text delta to keep the stream alive and signal activity
-					outerStream.push({
-						type: "text_delta",
-						contentIndex: 0,
-						delta: "",
-						partial: { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, usage: emptyUsage(), stopReason: "error", timestamp: Date.now() },
-					});
-				}
-			: undefined;
-
-		// In persistent retry mode, loop indefinitely (getRetryDelayMs returns undefined only for non-overload exhaustion)
-		while (attempt <= retryOptions.maxRetries || retryOptions.persistentRetry) {
-			if (signal?.aborted) {
-				emitAbortError(outerStream, model);
-				return;
-			}
-
-			let innerStream: AssistantMessageEventStreamContract;
+			let source!: AssistantMessageEventStreamContract;
+			let message: AssistantMessage | undefined;
+			let providerError: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
+			// Only exceptions from creation and next() are retry candidates.
 			try {
-				innerStream = await createStream();
+				source = await createStream();
 			} catch (error) {
-				const errorMessage = createStreamErrorMessage(model, error);
-				const delayMs = getRetryDelayMs(errorMessage, attempt, retryOptions);
-				if (delayMs !== undefined) {
-					attempt++;
-					if ((await waitForRetryDelay(delayMs, signal, retryOptions.heartbeatMs, onHeartbeat)) === "aborted") {
-						emitAbortError(outerStream, model);
-						return;
-					}
-					continue;
-				}
-				outerStream.push({ type: "error", reason: "error", error: errorMessage });
-				return;
+				message = failure(error);
 			}
-
-			// Forward all events from inner to outer, but intercept the final result
-			let lastMessage: AssistantMessage | null = null;
-			const innerIterator = innerStream[Symbol.asyncIterator]();
-
-			while (true) {
-				let nextEvent: IteratorResult<AssistantMessageEvent> | "aborted";
-				try {
-					nextEvent = await waitForStreamEvent(innerIterator, signal);
-				} catch (error) {
-					lastMessage = createStreamErrorMessage(model, error);
-					const delayMs = getRetryDelayMs(lastMessage, attempt, retryOptions);
-					if (delayMs !== undefined) {
-						attempt++;
-						if ((await waitForRetryDelay(delayMs, signal, retryOptions.heartbeatMs, onHeartbeat)) === "aborted") {
-							emitAbortError(outerStream, model);
-							return;
-						}
+			if (!message) {
+				const iterator = source[Symbol.asyncIterator]();
+				while (true) {
+					let next: IteratorResult<AssistantMessageEvent> | "aborted";
+					try {
+						next = await waitForStreamEvent(iterator, signal);
+					} catch (error) {
+						message = failure(error);
 						break;
 					}
-					outerStream.push({ type: "error", reason: "error", error: lastMessage });
-					return;
-				}
-				if (nextEvent === "aborted") {
-					void innerIterator.return?.();
-					emitAbortError(outerStream, model);
-					return;
-				}
-				if (nextEvent.done) {
-					break;
-				}
-				const event = nextEvent.value;
-				if (event.type === "done") {
-					lastMessage = event.message;
-					outerStream.push(event);
-					break;
-				} else if (event.type === "error") {
-					lastMessage = event.error;
-
-					// Check if retriable
-					const delayMs = getRetryDelayMs(lastMessage, attempt, retryOptions);
-					if (delayMs !== undefined) {
-						attempt++;
-						if ((await waitForRetryDelay(delayMs, signal, retryOptions.heartbeatMs, onHeartbeat)) === "aborted") {
-							emitAbortError(outerStream, model);
-							return;
-						}
-						break; // Break inner loop, retry outer loop
+					if (next === "aborted") {
+						void iterator.return?.();
+						return abort();
 					}
-
-					// Non-retriable or max retries exhausted — forward error
-					outerStream.push(event);
-					return;
-				} else {
-					// Forward all intermediate events on first attempt only
-					// On retries, we don't replay partial events to avoid duplicates
-					if (attempt === 0) {
-						outerStream.push(event);
+					if (next.done) {
+						message = source.resultIfResolved();
+						break;
 					}
+					const event = next.value;
+					if (event.type === "done") return outer.push(event);
+					if (event.type === "error") {
+						providerError = event;
+						message = event.error;
+						break;
+					}
+					// Retrying a partially delivered response must not replay its deltas.
+					if (attempt === 0) outer.push(event);
 				}
 			}
 
-			if (!lastMessage) {
-				lastMessage = innerStream.resultIfResolved() ?? createMissingStreamResultMessage(model);
-				const delayMs = getRetryDelayMs(lastMessage, attempt, retryOptions);
-				if (delayMs !== undefined) {
-					attempt++;
-					if ((await waitForRetryDelay(delayMs, signal, retryOptions.heartbeatMs, onHeartbeat)) === "aborted") {
-						emitAbortError(outerStream, model);
-						return;
-					}
-					continue;
-				}
-				if (lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted") {
-					outerStream.push({ type: "error", reason: lastMessage.stopReason, error: lastMessage });
-					return;
-				}
-				outerStream.push({ type: "done", reason: lastMessage.stopReason, message: lastMessage });
-				return;
-			}
-
-			// If we got a done event, we're finished
-			if (lastMessage && lastMessage.stopReason !== "error") {
-				return;
-			}
+			message ??= failure(MISSING_RESULT);
+			const delay = getRetryDelayMs(message, attempt, retry);
+			if (delay === undefined) return outer.push(providerError ?? terminalEvent(message));
+			if (await waitForRetryDelay(delay, signal, retry.heartbeatMs, heartbeat) === "aborted") return abort();
 		}
 	})();
-
-	return outerStream;
+	return outer;
 }
