@@ -42,6 +42,7 @@ declare module "catui-protocol" {
 		| "session_shutdown"
 		| "before_agent_start"
 		| "context"
+		| "tool_call"
 		| "tool_result"
 		| "agent_start"
 		| "agent_end"

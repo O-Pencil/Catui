@@ -51,6 +51,8 @@ Key files:
 `src/event-recall.ts`, `src/event-signals.ts`, `src/engine-reinforce.ts`, `src/memory-correction.ts`:
 Task and tool evidence, verified outcomes and scoped replacement. See [memory map](mem-core/AGENT.md).
 
+[`src/adaptive/`](mem-core/src/adaptive/AGENT.md) owns local matching, verified repair advice, outcome learning and opt-in comparisons.
+
 `src/engine*.ts`, `src/store*.ts`, `src/types*.ts`: Memory engine, storage, and
 type surfaces.
 

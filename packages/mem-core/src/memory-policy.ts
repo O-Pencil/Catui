@@ -1,6 +1,6 @@
 /**
  * [WHO]: Memory command, project storage and extension registration limits
- * [FROM]: catui-protocol, profile configuration, NanoMemEngine and Node path primitives
+ * [FROM]: catui-protocol, profile configuration, adaptive learning, NanoMemEngine and Node path primitives
  * [TO]: NanoMem extension factory
  * [HERE]: packages/mem-core/src/memory-policy.ts - local controls and per-factory state
  */
@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "catui-protocol";
 import { getConfig } from "./config.js";
 import { NanoMemEngine } from "./engine.js";
+import { forgetLearning, loadLearning, learningReport } from "./adaptive/learning.js";
 
 function projectRoot(cwd: string): string {
 	const canonical = realpathSync(cwd);
@@ -36,6 +37,8 @@ export function memoryPolicy(host: ExtensionAPI) {
 	const scope = scoped ? "project" : "agent";
 	const state = {
 		paused: false, resumed: false, readOnly, generation: 0,
+		share: !scoped && process.env.NANOMEM_TRANSFER === "1",
+		experiment: !readOnly && process.env.NANOMEM_EXPERIMENT === "1",
 		explanation: [] as string[],
 	};
 	if (mode === "off") {
@@ -56,12 +59,13 @@ export function memoryPolicy(host: ExtensionAPI) {
 		work.then(done, done);
 		return work;
 	}
-	const usage = "/memory [status|explain|pause|resume|forget <id>]";
+	const usage = "/memory [status|explain|learning [id]|pause|resume|forget <id>]";
 	host.registerCommand("memory", {
 		description: "Inspect memory, pause recall and learning, or forget a saved entry",
 		getArgumentCompletions(prefix, ctx) {
 			if ((ctx?.tokenIndex ?? 0) > 0) return null;
 			const actions = ["status", "explain", state.paused ? "resume" : "pause"];
+			if (!state.paused) actions.push("learning");
 			if (!readOnly && !state.paused) actions.push("forget");
 			// Enter should submit a complete argument without a second keystroke.
 			if (actions.includes(prefix)) return null;
@@ -72,7 +76,12 @@ export function memoryPolicy(host: ExtensionAPI) {
 			const [action, id, extra] = (args ?? "").trim().split(/\s+/);
 			const status = () => `Memory ${mode} (${scope})${state.paused ? " paused" : ""}`;
 			if (!action || action === "status") {
-				ctx.ui.notify([status(), "Storage " + memoryDir, usage].join("\n"), "info");
+				ctx.ui.notify([status(), "Storage " + memoryDir, "Class transfer " + (state.share ? "on" : "off")
+					+ " · randomized trials " + (state.experiment ? "on" : "off"), usage].join("\n"), "info");
+				return;
+			}
+			if (action === "learning" && !state.paused && !extra) {
+				ctx.ui.notify(learningReport(await track(loadLearning(memoryDir, root)), id), "info");
 				return;
 			}
 			if (action === "explain") {
@@ -102,7 +111,7 @@ export function memoryPolicy(host: ExtensionAPI) {
 			}
 			if (!await ctx.ui.confirm("Forget saved memory?", `Remove ${id} and exact mirrors from ${scope} memory? Chat history and backups remain.`)) return;
 			if (pending.size || state.paused || ctx.isIdle?.() === false) return;
-			const removed = await track(engine.forgetEntry(id));
+			const removed = (await track(Promise.all([engine.forgetEntry(id), forgetLearning(memoryDir, root, id)]))).some(Boolean);
 			state.generation++;
 			state.explanation = [];
 			ctx.ui.notify(removed ? `Forgot ${id}.` : "Memory ID not found.", removed ? "info" : "warning");
@@ -112,7 +121,7 @@ export function memoryPolicy(host: ExtensionAPI) {
 	// Default-deny new commands, tools and hooks in read-only mode.
 	const api: Pick<ExtensionAPI, "registerCommand" | "registerTool" | "on"> = {
 		on(event, handler) {
-			if (readOnly && !["before_agent_start", "tool_result", "context"].includes(event)) return;
+			if (readOnly && !["before_agent_start", "tool_call", "tool_result", "context"].includes(event)) return;
 			host.on(event, async (eventData, ctx) => {
 				if (state.paused) return;
 				return track(Promise.resolve(handler(eventData, ctx)));

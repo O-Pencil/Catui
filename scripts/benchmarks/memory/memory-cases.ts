@@ -1,7 +1,7 @@
 /**
  * [WHO]: Historical source snapshots, prior project decisions and independent behavior checks
  * [FROM]: Local git history, TypeScript and Node's permission-limited subprocess
- * [TO]: memory-ab.ts
+ * [TO]: memory-ab.ts, repairs.ts and paired-repair.ts
  * [HERE]: scripts/benchmarks/memory/memory-cases.ts - immutable test inputs for live memory comparisons
  */
 import { execFileSync, spawnSync } from "node:child_process";

@@ -38,6 +38,22 @@ verified successes than failures, with a passing latest result, for promotion.
 Direct engine callers can still supply their own context tags. Calling
 `getMemoryInjection` alone no longer counts as a successful use.
 
+### Adaptive advice
+
+English and Chinese task descriptions can match local diagnostic classes
+and software concepts. NanoMem stores a repair after a supported foreground
+check fails, an attributable edit succeeds and the same check passes.
+The next similar request can receive a possible cause and an ordered list
+of steps. A matching read or edit advances the suggested step. Reversing
+a known fix may produce a nonblocking warning. No stored command runs.
+
+Use `/memory learning` to inspect the workspace's verified cases and signal
+weights, or `/memory learning <id>` to inspect one record. Use
+`/memory forget <id>` to remove its local case and comparison. Weights
+aggregate multiple tasks and remain independent of individual records.
+The local files live under `adaptive/` in the configured memory directory.
+Automatic matching, learning and comparisons add no model calls.
+
 ## Quick Start
 
 ```typescript
@@ -157,6 +173,8 @@ api.registerExtension(() => nanomemExtension);
 - `NANOMEM_MEMORY_DIR` - Override memory directory (default: `~/.nanomem/memory`)
 - `NANOMEM_TOKEN_BUDGET` - Token budget for injections (default: 6000)
 - `NANOMEM_LOCALE` - Locale for prompts (`en` or `zh`, default: `en`)
+- `NANOMEM_TRANSFER=1` allows sharing a reviewed diagnostic class with another opted-in workspace in the same profile after two verified successes. Project scope disables transfer.
+- `NANOMEM_EXPERIMENT=1` randomly shows or withholds one eligible suggestion for a comparison in writable mode. Preferences, explicit continuity questions and pre-action warnings are excluded.
 
 ## License
 

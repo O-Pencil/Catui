@@ -66,6 +66,7 @@ async function trial(task: Task, dir: string, factory: ExtensionFactory, registr
 	assert.ok(before.length === expected.length && !before.every(Boolean), "Verifier missed original regression");
 	Object.assign(process.env, {
 		CATUI_MEMORY_MODE: "read-only", CATUI_MEMORY_SCOPE: "agent",
+		NANOMEM_TRANSFER: "0", NANOMEM_EXPERIMENT: "0",
 		NANOMEM_MEMORY_DIR: memoryDir, NANOMEM_LOCALE: "en", NANOMEM_TOKEN_BUDGET: "2000",
 	});
 	delete process.env.NANOSOUL_MEMORY_STYLE;
@@ -128,7 +129,7 @@ async function trial(task: Task, dir: string, factory: ExtensionFactory, registr
 		if ((status === "error" || status === "aborted") && (errorCode || !tools.length)) throw new Error("Provider unavailable");
 		if (!values.live) assert.deepEqual(actions, ["read"]);
 		if (values["tool-only"]) {
-			assert.deepEqual(requests.map(request => request.target), [false, values.variant === "B"]);
+			assert.deepEqual(requests.map(request => request.target), [false, values.variant === "B" || !!process.env.CATUI_MEMORY_BASELINE_PATCH]);
 			assert.ok(!JSON.stringify(messages).includes(task.summary), "Tool hint leaked into session history");
 		}
 		return pass;

@@ -1,6 +1,6 @@
 /**
  * [WHO]: NanoMem lifecycle, task and action recall, outcome attribution, memory diagnostics and tools
- * [FROM]: Event recall and feedback, memory policy, node:fs, node:path, @sinclair/typebox, catui-protocol
+ * [FROM]: Adaptive advisor, event recall and feedback, memory policy, Node, @sinclair/typebox, catui-protocol
  * [TO]: Loaded by the Catui extension host through catui-mem/extension
  * [HERE]: packages/mem-core/src/extension.ts - thin adapter bridging Catui events to host-agnostic NanoMemEngine
  */
@@ -13,6 +13,7 @@ import type { ExtensionAPI, ExtensionContext } from "catui-protocol";
 import type { NanoMemEngine } from "./engine.js";
 import { memoryPolicy } from "./memory-policy.js";
 import { EventRecall } from "./event-recall.js";
+import { AdaptiveAdvisor } from "./adaptive/advisor.js";
 import { semanticToRuntimeEntry } from "./engine-v2-mapping.js";
 import { sameOwner } from "./memory-correction.js";
 import { evictExpiredEntries } from "./privacy.js";
@@ -434,6 +435,7 @@ export default function nanomemExtension(host: ExtensionAPI) {
 	const feedback = createRecallFeedback(engine.cfg, project, root);
 	const sessionLog = new TriggerLog(root);
 	let turn: { generation: number; recall: EventRecall; log: TriggerLog; clean: boolean } | undefined;
+	let promptId = 0;
 	const current = () => turn?.generation === state.generation ? turn : undefined;
 	const visible = (entry: MemoryEntry) => (!entry.project || entry.project === project)
 		&& sameOwner(entry.scope, engine.cfg.defaultScope) && !entry.archivedAt && evictExpiredEntries([entry]).length > 0;
@@ -630,22 +632,44 @@ export default function nanomemExtension(host: ExtensionAPI) {
 	api.on("before_agent_start", async (event) => {
 		if (sessionGoal === undefined && event.prompt?.trim()) sessionGoal = redactCredentials(event.prompt.trim()).slice(0, 300);
 		const generation = state.generation;
-		const recall = new EventRecall(root, event.prompt ?? "", engine.cfg.tokenBudget);
-		turn = { generation, recall, log: new TriggerLog(root), clean: false };
+		const id = ++promptId;
+		turn = undefined;
 		feedback.begin(generation);
 		state.explanation = [];
+		const prompt = event.prompt ?? "";
+		const start = Date.now();
+		const advisor = await withTimeout(track(AdaptiveAdvisor.open(memoryDir, root, prompt,
+			{ ...state, experiment: state.experiment && !isMemoryRecallPrompt(prompt) })), 100);
+		if (generation !== state.generation || promptId !== id) return;
+		const recall = new EventRecall(root, prompt, engine.cfg.tokenBudget, advisor);
+		turn = { generation, recall, log: new TriggerLog(root), clean: false };
 		const reasons: string[] = [];
 		let ranked: string[] = [];
 		const selected = await withTimeout(track(engine.getMemoryInjection(project, recall.tags, engine.cfg.defaultScope, {
 			readOnly: state.readOnly, eventRecall: recall, onSelection: lines => { ranked = lines; },
-		})), 600);
+		})), Math.max(1, 600 - (Date.now() - start)));
 		if (current()?.recall !== recall) return;
 		const immediate = selected === undefined ? undefined : buildMemoryRecallInjection(recall, event.prompt ?? "", reasons);
 		if (selected && !state.readOnly) feedback.expose(recall.exposed());
 		if (selected === undefined) turn = undefined;
-		state.explanation = [...(selected ? ranked : []), ...(immediate ? reasons : [])];
-		const additions = [selected, immediate].filter(Boolean).join("\n\n");
+		const hint = selected !== undefined && advisor ?
+			await withTimeout(advisor.next(), Math.max(1, 600 - (Date.now() - start))) : undefined;
+		const advice = selected === undefined ? undefined : recall.preflight(reasons, hint);
+		if (generation !== state.generation || promptId !== id) return;
+		state.explanation = [...(selected ? ranked : []), ...reasons];
+		const additions = [selected, immediate, advice].filter(Boolean).join("\n\n");
 		return additions ? { appendSystemPrompt: additions } : undefined;
+	});
+
+	api.on("tool_call", async (event, ctx) => {
+		const request = current();
+		if (!request?.recall.advisor) return;
+		const args = event.input ?? {};
+		const path = workspaceFile(root, args.path ?? args.file_path ?? args.file, ctx.cwd ?? root);
+		const warning = await request.recall.advisor.warning(event.toolName, { ...args, path, file: undefined, file_path: undefined });
+		if (!warning || request !== current()) return;
+		state.explanation.push("Pre-action warning " + warning.id + " · " + warning.text);
+		ctx.ui.notify(warning.text, "warning");
 	});
 
 	// This hook is awaited by the tool policy. The execution event bridge is asynchronous.
@@ -656,12 +680,14 @@ export default function nanomemExtension(host: ExtensionAPI) {
 		const text = (event.content ?? []).filter((p: { type: string }) => p.type === "text")
 			.map((p: { text: string }) => p.text).join("\n").slice(-8192);
 		const { keys, path } = toolKeys(root, ctx.cwd ?? root, event.toolName, args, text, !!event.isError);
+		const normalized = { ...args, path, file: undefined, file_path: undefined };
+		request.recall.advisor?.observe(event.toolName, normalized, !!event.isError, text, event.details?.exitCode);
 		if (!state.readOnly) {
 			request.log.record(event.toolName, keys, path);
 			sessionLog.record(event.toolName, keys, path);
-			feedback.observe(event.toolName, path ? { ...args, path } : args, !!event.isError, text, event.details?.exitCode);
+			feedback.observe(event.toolName, normalized, !!event.isError, text, event.details?.exitCode);
 		}
-		return request.recall.queue(event.toolCallId, keys);
+		return request.recall.queue(event.toolCallId, keys, event.isError ? text : undefined);
 	});
 
 	api.on("context", event => current()?.recall.context(event.messages, entries => {
@@ -693,18 +719,25 @@ export default function nanomemExtension(host: ExtensionAPI) {
 	api.on("agent_end", async (event, ctx) => {
 		bindLlm(ctx);
 		const request = current();
-		const outcome = feedback.finish(state.generation, !!request?.clean);
+		turn = undefined;
+		const labels = await feedback.finish(state.generation, !!request?.clean).catch(() => []);
+		if (request && request.generation === state.generation) {
+			await request.recall.advisor?.finish(request.clean, labels.map(({id, passed}) =>
+				({signal: request.recall.signal(id), passed}))).catch(() => {
+				state.explanation.push("Unable to save local learning evidence.");
+			});
+		}
+		if (state.paused || (request && request.generation !== state.generation)) return;
 
 		// Never re-learn the transcript from the interval where memory was paused.
 		const messages = event.messages as Array<{ role: string; content?: unknown }>;
 		const lastUser = state.resumed ? messages.map(m => m.role).lastIndexOf("user") : 0;
-		if (lastUser < 0) return outcome;
+		if (!messages.length || lastUser < 0) return;
 		const transcript = buildTranscript(messages.slice(lastUser), getSystemTimeSnapshot());
-		if (!transcript.trim()) return outcome;
+		if (!transcript.trim()) return;
 
 		// Avoid blocking the main turn lifecycle (which delays next user message rendering).
 		void track((async () => {
-			await outcome;
 			const triggers = await request?.log.snapshot();
 			await engine.extractAndStore(transcript, project, triggers);
 			// Always try to extract work if there's meaningful conversation

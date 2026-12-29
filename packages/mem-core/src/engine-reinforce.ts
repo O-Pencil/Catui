@@ -1,11 +1,12 @@
 /**
- * [WHO]: createRecallFeedback and verificationName track exposure, matched edits and verified outcomes per request
- * [FROM]: Local event keys, scoped legacy and V2 memory stores, verified promotion policy
+ * [WHO]: createRecallFeedback tracks exposure and reports persisted verified uses for policy learning
+ * [FROM]: Local event keys, scoped stores, adaptive foreground checks and verified promotion policy
  * [TO]: extension.ts observes existing tool and agent lifecycle events
  * [HERE]: packages/mem-core/src/engine-reinforce.ts - evidence for learning, isolated from retrieval
  */
-import { createHash } from "node:crypto";
-import { basename, join } from "node:path";
+import { join } from "node:path";
+import { matchesTarget, verifiedCheck } from "./adaptive/check.js";
+export { verificationName } from "./adaptive/check.js";
 import type { NanomemConfig } from "./config.js";
 import { keysOf } from "./event-recall.js";
 import { fileStamp, textKeys, workspaceFile } from "./event-signals.js";
@@ -72,41 +73,6 @@ function matchEdit(candidates: Iterable<Candidate>, path: string, args: Record<s
 	return sameSource ? procedure : undefined;
 }
 
-// Only standalone foreground checks have attributable exit status. Neither the command
-// nor any part of its output is copied into durable memory.
-const checkCommand = /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|build|typecheck)(?::[\w.-]+)?|node --test|(?:npx )?(?:vitest run|jest|tsc --noEmit)|(?:python3? -m )?pytest|(?:cargo|go|make|dotnet) (?:test|build))(?: |$)/;
-const nonCheck = /(?:^| )(?:--?(?:help|version|dry-run|listTests|list-tests|listFilesOnly|collect-only|co|setup-plan|if-present|passWithNoTests|showConfig|watch|h|V)|list|help)(?:[= ]|$)/i;
-const makePreview = /^make .* (?:-[nqt]|--(?:just-print|recon|question|touch))(?: |$)/;
-const noTests = /\b(?:no tests?(?: files?)? (?:found|to run|collected)|no test files|tests?\s*[:=]?\s*0\b|0 (?:tests?|items?)\b|1\.\.0\b)/i;
-const noPass = /\b(?:0 (?:passing|passed)|pass\s*[:=]?\s*0)\b/i;
-const incomplete = /\b(?:timed out|timeout exceeded|permission denied|command not found|missing script|(?:command|process) (?:aborted|cancell?ed|killed))\b/i;
-const placeholderScript = /^\s*>\s*(?:true|echo|exit 0)(?:\s|$)/m;
-
-export function verificationName(value: unknown): string | undefined {
-	if (typeof value !== "string" || value.length > 512) return;
-	const command = value.trim();
-	if (!/^[\w@ .:/=-]+$/.test(command) || nonCheck.test(command) || makePreview.test(command)) return;
-	return checkCommand.exec(command)?.[0].split(":")[0]?.trim();
-}
-
-function validation(
-	action: Use, args: Record<string, unknown>, isError: boolean, resultText: string, exitCode?: number,
-) {
-	if (args.run_in_background || args.task_id || typeof args.command !== "string") return;
-	const command = args.command.trim();
-	if (!verificationName(command)) return;
-	const tests = command.match(/[\w./-]+\.(?:test|spec)\.[a-z]+/gi);
-	if (tests && !tests.some(test =>
-		basename(test).replace(/\.(?:test|spec)\./, ".") === basename(action.path).replace(/\.(?:test|spec)\./, "."))) return;
-	const text = resultText.slice(-8192).replace(/\x1b\[[0-9;]*m/g, "");
-	if (noTests.test(text) || incomplete.test(text) || placeholderScript.test(text)) return;
-	// Catui throws on foreground failure and includes the exit code in its final line.
-	const code = exitCode ?? (isError ? Number(text.match(/Command exited with code (\d+)\s*$/)?.[1]) : NaN);
-	if (!Number.isInteger(code) || code < 0 || code >= 124 || (code === 0 && (isError || noPass.test(text)))) return;
-	const key = createHash("sha256").update(command).digest("hex");
-	action.checks.set(key, code === 0);
-}
-
 function tableFor(dir: string, entry: FeedbackEntry): string {
 	if ("kind" in entry) {
 		const paths = getV2Paths(dir);
@@ -144,6 +110,7 @@ function applyOutcome(entry: FeedbackEntry, passed: boolean, cfg: NanomemConfig,
 
 /** Update current rows only. A deletion, correction or new revision cancels pending credit. */
 async function saveOutcomes(cfg: NanomemConfig, project: string, root: string, actions: Use[]) {
+	const outcomes: { id: string; passed: boolean }[] = [];
 	const byPath = new Map<string, Use[]>();
 	for (const action of actions) {
 		if (!action.checks.size) continue;
@@ -171,10 +138,12 @@ async function saveOutcomes(cfg: NanomemConfig, project: string, root: string, a
 				}
 			}
 			applyOutcome(current, passed, cfg, now);
+			outcomes.push({ id: current.id, passed });
 			changed = true;
 		}
 		if (changed) await writeJson(path, rows);
 	}
+	return outcomes;
 }
 
 /** One instance per extension, with no global cache or background work. */
@@ -216,13 +185,14 @@ export function createRecallFeedback(cfg: NanomemConfig, project: string, root =
 				current = { entry, path, checks: new Map() };
 				actions.set(entry, current);
 			} else if (toolName === "bash" && current) {
-				validation(current, args, isError, resultText, exitCode);
+				const check = verifiedCheck(args, isError, resultText, exitCode);
+				if (check && matchesTarget(check, current.path)) current.checks.set(check.id, check.passed);
 			}
 		},
 		async finish(policyGeneration: number, success: boolean) {
 			const completed = success && generation === policyGeneration ? [...actions.values()] : [];
 			reset();
-			if (completed.length) await saveOutcomes(cfg, project, root, completed);
+			return completed.length ? saveOutcomes(cfg, project, root, completed) : [];
 		},
 	};
 }

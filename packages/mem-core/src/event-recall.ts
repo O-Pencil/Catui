@@ -1,6 +1,6 @@
 /**
- * [WHO]: Request-local exact-match index and bounded, transient tool-context hints
- * [FROM]: Eligible memory records, event signals, rule identity and local ranking
+ * [WHO]: Request-local exact and semantic ranking, interventions and bounded transient hints
+ * [FROM]: Eligible memory records, event signals, rule identity, adaptive ranking and advisor
  * [TO]: NanoMem engine selection and extension lifecycle
  * [HERE]: packages/mem-core/src/event-recall.ts
  */
@@ -10,8 +10,12 @@ import { tagOverlap } from "./scoring.js";
 import type { ActiveInjectionData, CueInjectionData } from "./engine-injection-text.js";
 import type { MemoryEntry } from "./types.js";
 import { normalizeRuleName } from "./memory-correction.js";
+import { AdaptiveRanking } from "./adaptive/ranking.js";
+import type { Signal } from "./adaptive/learning.js";
+import type { AdaptiveAdvisor, Advice } from "./adaptive/advisor.js";
 
-type Hit = { entry: FeedbackEntry; reason: string; score: number };
+type Hit = { entry: FeedbackEntry; reason: Signal; score: number; alternative?: string };
+type Hint = { id: string; entry?: FeedbackEntry; text: string; reason: Signal; alternative?: string };
 type Message = { role: string; toolCallId?: string; content?: unknown };
 
 function describe(entry: FeedbackEntry) {
@@ -45,14 +49,19 @@ export class EventRecall {
 	private index = new Map<string, FeedbackEntry[]>();
 	private stale = new Set<string>();
 	private shown = new Set<string>();
-	private hints = new Map<string, { entry: FeedbackEntry; text: string; reason: string }>();
+	private hints = new Map<string, Hint>();
+	private ranking: AdaptiveRanking;
+	private signals = new Map<string, Signal>();
+	private byId = new Map<string, FeedbackEntry>();
 	private priority?: Hit;
 	private remaining: number;
+	private hintCount = 0;
 	private active: FeedbackEntry[] = [];
 	private eligible: FeedbackEntry[] = [];
 	selection?: { active: ActiveInjectionData; cue: CueInjectionData };
 
-	constructor(private root: string, private prompt: string, tokenBudget: number) {
+	constructor(private root: string, private prompt: string, tokenBudget: number, readonly advisor?: AdaptiveAdvisor) {
+		this.ranking = new AdaptiveRanking(prompt, advisor?.state);
 		this.tags = taskTags(prompt);
 		this.remaining = this.reserve = Math.min(1200, Math.max(0, Math.floor(tokenBudget * 4 * 0.05)));
 	}
@@ -60,6 +69,8 @@ export class EventRecall {
 	async prepare(entries: FeedbackEntry[]) {
 		this.eligible = entries;
 		for (const entry of entries) {
+			this.byId.set(entry.id, entry);
+			this.ranking.indexEntry(entry.id, [...new Set(describe(entry).filter(Boolean))].join(" "));
 			for (const key of keysOf(entry, this.root)) {
 				const list = this.index.get(key);
 				if (list) list.push(entry);
@@ -80,7 +91,7 @@ export class EventRecall {
 		}
 		for (const id of ids) this.stale.add(id);
 		for (const [call, hint] of this.hints) {
-			if (this.stale.has(hint.entry.id)) this.hints.delete(call);
+			if (this.stale.has(hint.id)) this.hints.delete(call);
 		}
 	}
 
@@ -107,12 +118,20 @@ export class EventRecall {
 	}
 
 	boost(id: string) {
-		return this.priority?.entry.id === id ? 2 : this.stale.has(id) ? -1 : 0;
+		if (this.stale.has(id)) return -1;
+		if (this.priority?.entry.id === id) return 2 + 0.4 * (this.ranking.weight(this.priority.reason) - 1);
+		return this.ranking.boost(id);
+	}
+
+	signal(id: string): Signal {
+		if (this.priority?.entry.id === id) return this.priority.reason;
+		return this.signals.get(id) ?? (this.ranking.score(id) >= 0.2 ? "semantic" : "rank");
 	}
 
 	reason(id: string) {
 		if (this.stale.has(id)) return "source changed, revalidate";
 		if (this.priority?.entry.id === id) return "task " + this.priority.reason;
+		if (this.ranking.score(id) >= 0.55) return "task semantic match";
 	}
 
 	/** Only the displayed records need source probes. An unrelated file can never disqualify a hit. */
@@ -130,6 +149,20 @@ export class EventRecall {
 			group.semanticMemories = this.display(group.semanticMemories);
 			group.procedural = this.display(group.procedural);
 		}
+		const target = this.advisor?.experiment.choose([
+			...active.semanticMemories.filter(e => e.semanticType !== "preference"),
+			...active.episodeMemories, ...active.episodeFacets, ...active.procedural,
+			...active.lessons, ...active.knowledge, ...active.events, ...active.facets,
+		].map(e => e.id).filter(id => !this.stale.has(id)));
+		if (target && this.advisor && !this.advisor.include(target)) {
+			for (const group of [active, cue]) {
+				for (const entries of Object.values(group)) {
+					const index = entries.findIndex((e: {id: string}) => e.id === target);
+					if (index >= 0) entries.splice(index, 1);
+				}
+			}
+			this.shown.add(target);
+		}
 		this.active = Object.values(active).flat().filter(entry => !this.stale.has(entry.id));
 		this.selection = { active, cue };
 		for (const entry of this.active) this.shown.add(entry.id);
@@ -137,36 +170,49 @@ export class EventRecall {
 
 	exposed() { return this.active; }
 
-	private match(keys: string[]): Hit | undefined {
+	private match(keys: string[], diagnostic?: string): Hit | undefined {
 		const scores = new Map<string, Hit>();
 		for (const key of keys) {
 			const candidates = this.index.get(key);
 			if (!candidates) continue;
-			const kind = key.split(":", 1)[0];
+			const kind = key.split(":", 1)[0] as Signal;
 			// A ubiquitous identifier alone is not evidence for any one record.
 			if (kind === "symbol" && candidates.length > 12) continue;
-			const weight = kind === "error" ? 8 : kind === "file" ? 4 : 2;
+			const weight = (kind === "error" ? 8 : kind === "file" ? 4 : 2) * this.ranking.weight(kind);
 			for (const entry of candidates) {
 				if (this.stale.has(entry.id)) continue;
 				const prev = scores.get(entry.id);
 				const score = prev?.score ?? (tagOverlap(entry.tags, this.tags)
+					+ this.ranking.boost(entry.id) * 4
+					+ (kind === "file" && "kind" in entry && entry.kind === "episode" && entry.filesModified.length > 1 ? 0.25 : 0)
 					+ (entry.salience ?? entry.importance) / 40
 					+ ("kind" in entry ? entry.confidence / 4 : 0));
 				scores.set(entry.id, { entry, score: score + weight, reason: prev?.reason ?? kind });
 			}
 		}
-		let best: Hit | undefined;
-		for (const hit of scores.values()) {
-			if (!best || hit.score > best.score) best = hit;
+		if (diagnostic) for (const { id, score } of this.ranking.diagnostic(diagnostic)) {
+			const entry = this.byId.get(id);
+			if (!entry || this.stale.has(id)) continue;
+			const prev = scores.get(id);
+			scores.set(id, { entry, score: (prev?.score ?? 0) + score * 2 * this.ranking.weight("semantic"),
+				reason: prev?.reason ?? "semantic" });
 		}
+		let best: Hit | undefined, second: Hit | undefined;
+		for (const hit of scores.values()) {
+			if (!best || hit.score > best.score) {
+				second = best;
+				best = hit;
+			} else if (!second || hit.score > second.score) second = hit;
+		}
+		if (best) best.alternative = second?.entry.id;
 		return best;
 	}
 
 	/** Bound filesystem work even if many old observations share a key. */
-	private async freshHit(keys: string[]) {
+	private async freshHit(keys: string[], diagnostic?: string) {
 		const fresh = freshnessCheck(this.root);
 		for (let i = 0; i < 3; i++) {
-			const hit = this.match(keys);
+			const hit = this.match(keys, diagnostic);
 			if (!hit) return;
 			const { entry } = hit;
 			if (!("kind" in entry) || !entry.triggers?.files?.length || await fresh(entry.triggers.files)) return hit;
@@ -174,10 +220,53 @@ export class EventRecall {
 		}
 	}
 
-	async queue(callId: string, keys: string[]) {
-		const full = () => this.hints.has(callId) || this.hints.size >= 3 || this.remaining < 160;
+	private staged(advice?: Advice): Hint | undefined {
+		if (!advice || this.remaining < 160 || !this.advisor) return;
+		const text = advice.text.slice(0, Math.min(480, this.remaining));
+		this.remaining -= text.length;
+		this.advisor.stage(advice);
+		return { ...advice, text };
+	}
+
+	private include(hint: Hint, reasons: string[]) {
+		const entry = hint.entry;
+		if (entry && ("semanticType" in entry ? entry.semanticType === "preference" : "type" in entry && entry.type === "preference")) return true;
+		if (this.advisor && !this.advisor.include(hint.id)) {
+			const line = "Trial withheld " + hint.id;
+			if (!reasons.includes(line)) reasons.push(line);
+			return false;
+		}
+		if (!entry) this.advisor?.deliver(hint.id);
+		return true;
+	}
+
+	preflight(reasons: string[], advice?: Advice) {
+		if (this.priority) reasons.push("Without " + this.priority.entry.id + " · next ranked match " + (this.priority.alternative ?? "none"));
+		const trial = this.advisor?.experiment.result();
+		if (trial) reasons.push("Trial " + trial.arm + " " + trial.id);
+		const hint = this.staged(advice);
+		if (!hint || !this.include(hint, reasons)) return;
+		this.hintCount++;
+		reasons.push("advice " + hint.id + " · via " + hint.reason);
+		return hint.text;
+	}
+
+	async queue(callId: string, keys: string[], diagnostic?: string) {
+		const full = () => this.hints.has(callId) || this.hintCount >= 3 || this.remaining < 160;
+		const next = full() ? undefined : await this.advisor?.next();
+		for (const [call, hint] of this.hints) {
+			if (hint.reason !== "repair") continue;
+			const saved = this.advisor?.state.solved.find(row => row.record.id === hint.id);
+			if (hint.id === next?.id || (saved && !this.advisor?.trace.suggest(saved.record))) this.hints.delete(call);
+		}
 		if (full()) return;
-		const hit = await this.freshHit(keys);
+		const advice = this.staged(next);
+		if (advice) {
+			this.hintCount++;
+			this.hints.set(callId, advice);
+			return;
+		}
+		const hit = await this.freshHit(keys, diagnostic);
 		if (!hit || full() || this.stale.has(hit.entry.id) || this.shown.has(hit.entry.id)) return;
 		const { entry, reason } = hit;
 		const summary = [...new Set(describe(entry).filter(Boolean))].join(" | ").replace(/\s+/g, " ");
@@ -185,7 +274,8 @@ export class EventRecall {
 			+ JSON.stringify(summary)).slice(0, Math.min(480, this.remaining));
 		this.remaining -= text.length;
 		this.shown.add(entry.id);
-		this.hints.set(callId, { entry, text, reason });
+		this.hintCount++;
+		this.hints.set(callId, { id: entry.id, entry, text, reason, alternative: hit.alternative });
 	}
 
 	/** Context events contain cloned messages. Preserve the original journal and tool status. */
@@ -195,11 +285,15 @@ export class EventRecall {
 		const result = messages.map(message => {
 			if (message.role !== "toolResult" || !message.toolCallId || !Array.isArray(message.content)) return message;
 			const hint = this.hints.get(message.toolCallId);
-			if (!hint) return message;
-			const label = "event " + hint.entry.id + " · tool " + hint.reason;
+			if (!hint || !this.include(hint, reasons)) return message;
+			this.signals.set(hint.id, hint.reason);
+			const label = "event " + hint.id + " · tool " + hint.reason + " · via " + hint.reason;
 			if (!reasons.includes(label)) {
 				reasons.push(label);
-				expose([hint.entry]);
+				if (hint.entry) {
+					reasons.push("Without " + hint.id + " · next ranked match " + (hint.alternative ?? "none"));
+					expose([hint.entry]);
+				}
 			}
 			if (message.content.some(part => part?.text === hint.text)) return message;
 			changed = true;

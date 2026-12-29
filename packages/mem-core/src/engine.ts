@@ -542,6 +542,11 @@ export class NanoMemEngine {
 
 		// Publish recall snapshot to turn-context bus for eval collection
 		await events?.selected(selection.active, selection.cue);
+		const trial = events?.advisor?.experiment.result();
+		if (trial?.arm === "withheld") {
+			selection.allEntries = selection.allEntries.filter(entry => entry.id !== trial.id);
+			selection.graphContext = selection.graphContext.filter(node => node.entry.id !== trial.id);
+		}
 		this.publishRecallSnapshot(selection, project, contextTags, options?.onSelection, events);
 		const p = PROMPTS[this.cfg.locale] ?? PROMPTS.en;
 		return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p);
@@ -671,7 +676,7 @@ export class NanoMemEngine {
 			const lines = injectionOrder.map(({ memoryKind, memoryId }) => {
 				const score = records.find(record => record.memoryId === memoryId && record.memoryKind === memoryKind);
 				const reason = events?.reason(memoryId) ?? (score ? `score ${score.scoreFinal.toFixed(2)}` : "task ranking");
-				return `${memoryKind} ${memoryId} · ${reason}`;
+				return `${memoryKind} ${memoryId} · ${reason}` + (events ? " · via " + events.signal(memoryId) : "");
 			});
 			for (const item of selection.cue.work) lines.push(`work ${item.id} · recent work`);
 			onSelection(lines);
