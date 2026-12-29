@@ -1,5 +1,5 @@
 /**
- * [WHO]: Smoke tests for lightly-covered built-in and optional extensions
+ * [WHO]: Extension smoke tests including HTML export output and failure semantics
  * [FROM]: Depends on node:test and extension entry points
  * [TO]: Consumed by extension quality verification
  * [HERE]: test/extension-smoke.test.ts - registration-level coverage for low-blast-radius extensions
@@ -18,7 +18,9 @@ import debugExtension from "../extensions/builtin/debug/index.js";
 import { sanitizeForLLM } from "../extensions/builtin/debug/collectors.js";
 import idleThinkExtension from "../extensions/builtin/idle-think/index.js";
 import recapExtension from "../extensions/builtin/recap/index.js";
-import exportHtmlExtension, { extExportSessionToHtml } from "../extensions/optional/export-html/index.js";
+import exportHtmlExtension, {
+	exportFromFile, exportSessionToHtml, extExportFromFile, extExportSessionToHtml,
+} from "../extensions/optional/export-html/index.js";
 
 type CapturedHandler = (event?: unknown, ctx?: unknown) => unknown;
 
@@ -488,6 +490,34 @@ test("export-html writes a standalone HTML file with encoded session data", asyn
 			entries: Array<{ message?: { content?: string } }>;
 		};
 		assert.equal(decoded.entries[0]?.message?.content, "Export this session as HTML.");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("export-html compatibility entry points preserve bytes, paths and failures", async () => {
+	const tmp = mkdtempSync(join(tmpdir(), "catui-export-parity-"));
+	try {
+		const session = SessionManager.create(tmp, join(tmp, "sessions"));
+		session.appendMessage({ role: "user", content: "Unicode 猫 </script>", timestamp: 1 });
+		const input = session.getSessionFile()!;
+		const output = join(tmp, "fixed.html");
+		await exportSessionToHtml(session, undefined, { outputPath: output });
+		const expected = readFileSync(output);
+		for (const [index, write] of [
+			(path: string) => extExportSessionToHtml(session, undefined, path),
+			(path: string) => extExportFromFile(input, { outputPath: path }),
+			(path: string) => exportFromFile(input, path),
+		].entries()) {
+			const path = join(tmp, index + ".html");
+			assert.equal(await write(path), path);
+			assert.ok(readFileSync(path).equals(expected));
+		}
+		await assert.rejects(extExportSessionToHtml(SessionManager.inMemory(tmp)), {
+			message: "Cannot export in-memory session to HTML",
+		});
+		const missing = join(tmp, "missing.jsonl");
+		await assert.rejects(extExportFromFile(missing), { message: "File not found: " + missing });
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}

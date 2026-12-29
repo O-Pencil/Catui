@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Checks plan commands, session recovery, permission boundaries and exit approval
+ * [FROM]: Depends on node:test, plan extension modules and the SDK plan permission policy
+ * [TO]: Guards interactive and SDK plan behavior
+ * [HERE]: test/plan-mode.test.ts - plan mode integration tests
+ */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +18,7 @@ import {
 	getPlanSessionState,
 	getPlansDirectory,
 	resetPlansDirectoryCache,
+	serializePlanSessionState,
 	writePlan,
 } from "../extensions/builtin/plan/plan-file-manager.js";
 import { shouldAllowToolCall } from "../extensions/builtin/plan/plan-permissions.js";
@@ -162,6 +169,27 @@ test("plan file path is stable and settings directory must stay inside project",
 	} finally {
 		cleanup(cwd);
 	}
+});
+
+test("plan recovery preserves the session's slug and never reuses it on a different session", () => {
+	const bus = {};
+	const entry = {
+		type: "custom" as const, id: "p1", parentId: null, timestamp: "2026-01-01T00:00:00.000Z",
+		customType: "plan_state",
+		data: { version: 1, sessionId: "original", mode: "plan", planSlug: "first", planSnapshot: "saved" },
+	};
+	const entries = [entry, { ...entry, id: "p2", data: { ...entry.data, sessionId: "other", planSlug: "second" } }];
+	const restored = getPlanSessionState(bus, "original", entries);
+	assert.equal(restored.planSlugCache, "first");
+	assert.equal(serializePlanSessionState(restored).planSnapshot, "saved");
+	assert.equal(getPlanSessionState({}, "other", entries).planSlugCache, "second");
+	assert.equal(restored.state.mode, "plan");
+
+	const fresh = getPlanSessionState(bus, "fresh", entries);
+	assert.equal(fresh.state.mode, "default");
+	assert.equal(fresh.planSlugCache, undefined);
+	assert.equal(serializePlanSessionState(fresh).planSlug, undefined);
+	assert.equal(fresh.state.planSnapshot, undefined);
 });
 
 test("plan permissions allow reads and exact plan file writes only", () => {

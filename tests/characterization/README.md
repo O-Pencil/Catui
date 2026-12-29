@@ -4,6 +4,8 @@
 
 ## Purpose
 
+The current offline cases cover two paths. `hello` replays a recorded HTTP 401. `read-file` uses two synthetic SSE responses, a read request and a final answer. The harness also asserts the actual read result against the seed file. At 372ea99 both cases replayed only a 401 and the second golden required a stale Soul filesystem warning. The successful read case was established against the unchanged production code before P1.
+
 The refactor (Candidate D / two big phases) makes a core promise: "feature behavior is preserved." The symbol table can prove **the outward shape didn't change**, but refactoring inside a function may **quietly change behavior** even when symbols don't move. This harness uses **characterization (behavior-pinning) tests** to nail down "current behavior":
 
 - **Fixed input → actual Agent output** is recorded byte-for-byte as a golden file.

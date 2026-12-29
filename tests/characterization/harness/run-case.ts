@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides runCase() — builds an AgentSession with a cassette-backed model and captures print-mode stdout
+ * [WHO]: Provides runCase() — captures print output and verifies requested file reads against fixture data
  * [FROM]: Depends on core/runtime/sdk (createAgentSession), modes/print-mode (runPrintMode), @catui/ai (getModel, Model/Api types), fetch-cassette, normalize
  * [TO]: Consumed by tests/characterization/characterization.test.ts
  * [HERE]: tests/characterization/harness/run-case.ts — single-case characterization runner
@@ -12,7 +12,8 @@
  *   provider:"openai" and put that endpoint's key in OPENAI_API_KEY, plus baseUrl/api in case.json.
  */
 
-import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import assert from "node:assert/strict";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getModel } from "@catui/ai/models";
@@ -31,6 +32,7 @@ export interface CharacterizationCase {
   input: string;
   /** optional: relative path to a workspace seed dir under the case folder */
   workspace?: string;
+  expectedRead?: string;
   /**
    * Optional: OpenAI-compatible third-party endpoint (e.g. a proxy/self-hosted
    * chat-completions base). When set, the model is synthesized directly instead
@@ -135,6 +137,7 @@ export async function runCase(caseDir: string, spec: CharacterizationCase, recor
 
   const cassette = installCassette(join(caseDir, "cassette.json"), modelHost, record);
   const capture = captureStdio();
+  let raw: string;
   try {
     const { session } = await createAgentSession({
       model,
@@ -142,20 +145,31 @@ export async function runCase(caseDir: string, spec: CharacterizationCase, recor
       cwd,
       sessionManager: SessionManager.inMemory(),
     });
-    await runPrintMode(session, { mode: "text", initialMessage: spec.input });
+    try {
+      await runPrintMode(session, { mode: "text", initialMessage: spec.input });
+      if (spec.expectedRead) {
+        const results = session.messages.flatMap(message =>
+          message.role === "toolResult" && message.toolName === "read" && !message.isError
+            ? message.content.flatMap(block => block.type === "text" ? [block.text.trimEnd()] : [])
+            : []);
+        assert.deepEqual(results, [readFileSync(join(cwd, spec.expectedRead), "utf8").trimEnd()]);
+      }
+    } finally {
+      session.dispose();
+    }
   } finally {
-    const raw = capture.stop();
+    raw = capture.stop();
     cassette.restore();
-    process.env.CATUI_CODING_AGENT_DIR = prevAgentDir;
+    if (prevAgentDir === undefined) delete process.env.CATUI_CODING_AGENT_DIR;
+    else process.env.CATUI_CODING_AGENT_DIR = prevAgentDir;
     if (prevApiKey === undefined) delete process.env[envKey];
     else process.env[envKey] = prevApiKey;
     rmSync(agentDir, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
-
-    const scrubs: DynamicScrub[] = [
-      { find: agentDir, to: "<AGENTDIR>" },
-      { find: cwd, to: "<CWD>" },
-    ];
-    return normalize(raw, scrubs);
   }
+  const scrubs: DynamicScrub[] = [
+    { find: agentDir, to: "<AGENTDIR>" },
+    { find: cwd, to: "<CWD>" },
+  ];
+  return normalize(raw, scrubs);
 }

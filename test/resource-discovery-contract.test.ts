@@ -1,14 +1,17 @@
 /**
- * [WHO]: Verifies resource-discovery extensions expose existing skill resource paths
- * [FROM]: Depends on node:test, node:assert, node:fs, node:os, node:path, default resource-discovery extensions
+ * [WHO]: Verifies extension resources and local package and skill path discovery
+ * [FROM]: Depends on Node, package and skill loaders, settings and default resource-discovery extensions
  * [TO]: Guards built-in extension metadata resource-discovery contracts for browser, link-world, mcp, and discipline
  * [HERE]: test/resource-discovery-contract.test.ts - focused resources_discover contract coverage
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DefaultPackageManager } from "../core/package-manager.js";
+import { SettingsManager } from "../core/platform/config/settings-manager.js";
+import { loadSkillsFromDir } from "../core/skills.js";
 import type { ExtensionAPI, ResourcesDiscoverEvent, ResourcesDiscoverResult } from "../core/extensions-host/types.js";
 import browserExtension from "../extensions/builtin/browser/index.js";
 import disciplineExtension from "../extensions/builtin/discipline/index.js";
@@ -42,6 +45,31 @@ async function discoverSkillPaths(extension: (api: ExtensionAPI) => Promise<void
 	const result = await discover({ type: "resources_discover", cwd: process.cwd(), reason: "startup" });
 	return result?.skillPaths ?? [];
 }
+
+test("local discovery respects nested ignore rules, negation and resource suffixes", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "catui-discovery-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const agentDir = join(root, "profile");
+	const skills = join(agentDir, "skills");
+	for (const name of ["skip", "keep"]) {
+		const dir = join(skills, "nested", name);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "SKILL.md"), "---\nname: " + name + "\ndescription: demo\n---\n");
+	}
+	writeFileSync(join(skills, "nested", ".gitignore"), "# comment\n*/SKILL.md\n!keep/SKILL.md\n");
+	for (const name of ["themes", "prompts"]) {
+		const dir = join(agentDir, name);
+		mkdirSync(dir);
+		for (const file of ["keep.md", "skip.md", "keep.json", "skip.json"]) writeFileSync(join(dir, file), "");
+		writeFileSync(join(dir, ".ignore"), "/skip.md\n");
+		writeFileSync(join(dir, ".fdignore"), "skip.json\n");
+	}
+	const manager = new DefaultPackageManager({ agentDir, cwd: root, settingsManager: SettingsManager.inMemory() });
+	const found = await manager.resolve();
+	assert.deepEqual(found.prompts.map(item => item.path), [join(agentDir, "prompts", "keep.md")]);
+	assert.deepEqual(found.themes.map(item => item.path), [join(agentDir, "themes", "keep.json")]);
+	assert.deepEqual(loadSkillsFromDir({ dir: skills, source: "test" }).skills.map(skill => skill.name), ["keep"]);
+});
 
 test("resource-discovery extensions return existing skill paths", async () => {
 	const previousAgentDir = process.env.CATUI_CODING_AGENT_DIR;
