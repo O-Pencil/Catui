@@ -11,9 +11,11 @@
 Node.js 20 以降が必要です。
 
 ```bash
-npm install -g catui-agent
+npm install -g https://github.com/O-Pencil/Catui/releases/latest/download/catui-agent.tgz
 catui
 ```
+
+リリースは [GitHub Releases](https://github.com/O-Pencil/Catui/releases) に tarball として公開されています。
 
 プロバイダの設定は `/login`、モデルの選択は `/model`、アイデンティティの選択は `/persona` で行います。プロバイダの認証情報は環境変数からも渡せます（後述の「プロバイダ設定」を参照）。実際に使えるモデルは設定済みプロバイダとアカウントに依存します。Anthropic、OpenAI、Google、Alibaba DashScope / Token Plan、ローカル Ollama などが利用可能です。
 

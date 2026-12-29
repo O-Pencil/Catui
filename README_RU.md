@@ -11,9 +11,11 @@
 Требуется Node.js 20 или новее.
 
 ```bash
-npm install -g catui-agent
+npm install -g https://github.com/O-Pencil/Catui/releases/latest/download/catui-agent.tgz
 catui
 ```
+
+Релизы публикуются в виде tarball на [GitHub Releases](https://github.com/O-Pencil/Catui/releases).
 
 Провайдер настраивается через `/login`, модель — через `/model`, идентичность — через `/persona`. Учётные данные провайдера можно также передавать через переменные окружения (см. раздел «Настройка провайдера» ниже). Доступность моделей зависит от настроенного провайдера и аккаунта. Поддерживаются Anthropic, OpenAI, Google, Alibaba DashScope / Token Plan и локальный Ollama.
 

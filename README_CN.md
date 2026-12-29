@@ -12,9 +12,11 @@
 需要 Node.js 20 或以上版本。
 
 ```bash
-npm install -g catui-agent
+npm install -g https://github.com/O-Pencil/Catui/releases/latest/download/catui-agent.tgz
 catui
 ```
+
+发布包以 tarball 形式挂在 [GitHub Releases](https://github.com/O-Pencil/Catui/releases)。
 
 通过 `/login` 配置模型提供商，`/model` 选择模型，`/persona` 切换身份与工作风格。
 也可以通过环境变量配置凭证；模型可用性取决于配置和账号。
