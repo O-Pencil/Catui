@@ -1,8 +1,25 @@
 # Changelog
 
-## [Unreleased]
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [1.2.37] - 2026-12-30
+
+### Added
+- feat(grub): verify ordinary tasks and guide repairs with public counterexamples (#41)
+- feat(memory): add event-driven recall and verified adaptive repair guidance (#39)
+- feat(release): add stable tarball alias and install READMEs from GitHub Releases (#38)
+- feat(release): publish GitHub Release tarballs and update from them (#37)
+
+### Fixed
+- Replace 74 fork-residue references from `O-Catui/Catui` / `O-Catui/catui` to `O-Pencil/Catui` across docs, source code comments, test fixtures, package metadata, theme JSON `$schema` fields, and user-visible download URLs in `config.ts`.
 
 ### Changed
+- refactor: consolidate configuration, execution and session workflows (#40)
 - Update CONTRIBUTING.md project-structure section to match the current layout (agent-core / ai / tui now live under `core/lib/`, plus the full `core/` / `modes/` / `extensions/` / `packages/` breakdown).
 - Update AGENTS.md P1 Built-in Extensions table: previously listed 13 extensions while the directory actually contains 33; the table now lists all 33 so newcomers can see what's available without scanning the filesystem.
 
@@ -29,9 +46,6 @@
 - Translate the last two Chinese-in-prose files: `modes/interactive/AGENT.md` (20 P2 member-list annotations — `纯搬`→pure move, `重写`→rewrite, `合一`→merge, `mount 接线/分支委托`→mount wiring / branch delegation) and `llm-wiki/README.md` (bilingual Chinese-first headers and table flipped to English-first).
 - Add an explicit language note to `extensions/builtin/browser/agent-workspace/domain-skills/xiaohongshu/scraping.md`: its 27 Chinese strings are verbatim xiaohongshu.com UI labels and DOM selectors (`最新`, `筛选`, `排序依据`, `搜索小红书`, …) that the skill's selectors must match byte for byte. Deliberately left untranslated, with a header note so a later reader (or agent) does not "fix" it and break the skill.
 
-### Fixed
-- Replace 74 fork-residue references from `O-Catui/Catui` / `O-Catui/catui` to `O-Pencil/Catui` across docs, source code comments, test fixtures, package metadata, theme JSON `$schema` fields, and user-visible download URLs in `config.ts`.
-
 ### Maintenance
 - Remove 32 process / stub / dead files from `docs/`:
   - 6 Chinese reverse-engineering notes for Claude Code / Codex (cc-agent-design, cc-tui-design, codex-goal-command-impl, codex-goal-vs-grub, planmode, scan-report)
@@ -40,20 +54,6 @@
   - Empty `.codex` file and the dead `charter-sync-notify.yml` workflow that pointed at a non-existent file
 - Correct `.github/CODEOWNERS` per-package paths (`/packages/agent-core/`, `/packages/ai/`, `/packages/tui/` moved to `core/lib/` long ago, so PR-review auto-routing was silently broken).
 - Fix `feature_request.yml` line 99 URL typo (`github.com-O-Pencil` → `github.com/O-Pencil`).
-
-## [1.2.25] - 2026-09-08
-
-### Added
-
-- Independent source-evolution review, private generalization and compatibility tests, and daily task-quality retrospectives.
-- Matched completed-run adoption measurements and opt-in evolution of detection and repair methods.
-
-All notable changes to this project will be documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
----
 
 ## [1.2.36] - 2026-12-27
 
@@ -1482,6 +1482,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - chore: remove deprecated interview extension
 - chore(dip): remove CLAUDE.md duplicates, keep AGENT.md as canonical P2
 - chore(p7): guard package boundaries
+
+
+## [1.2.25] - 2026-09-08
+
+### Added
+
+- Independent source-evolution review, private generalization and compatibility tests, and daily task-quality retrospectives.
+- Matched completed-run adoption measurements and opt-in evolution of detection and repair methods.
 
 
 ## [1.2.24] - 2026-09-08
