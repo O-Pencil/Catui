@@ -35,7 +35,7 @@ This directory is **not** a roadmap commitment and does not replace `.dev-docs/a
 
 | ID | Proposal | Target modules | Effort | Status | Round |
 |----|----------|----------------|--------|--------|-------|
-| H-01 | Add turn and token/cost metrics to harness-eval | `core/harness-eval/`, `core/lib/agent-core/src/run-trace.ts`, `scripts/harness-eval.ts` | 1–2 d | Proposed — do first | [R1](2027-01-02-round-01.md) |
+| H-01 | Add turn and token/cost metrics to harness-eval, with live list-price cost per call | `core/harness-eval/`, `core/lib/agent-core/src/run-trace.ts`, `scripts/harness-eval.ts`, `core/lib/ai/src/models.ts`, new `core/pricing/`, `cli/prices-command.ts` | 3–5 d | Accepted — do first (2027-01-02) | [R1](2027-01-02-round-01.md) |
 | H-02 | Model-tiered `lean` system-prompt profile | `core/prompt/`, `core/runtime/prompt-assembly.ts`, settings | 2–4 d | Proposed — priority raised (frontier models) | [R1](2027-01-02-round-01.md) |
 | H-03 | Reversible fold/unfold and statused working notes | `extensions/builtin/context-management/`, `core/session/compaction/` | 3–5 d | Proposed | [R1](2027-01-02-round-01.md) |
 
