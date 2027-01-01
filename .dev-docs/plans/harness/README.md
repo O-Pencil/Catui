@@ -36,10 +36,12 @@ This directory is **not** a roadmap commitment and does not replace `.dev-docs/a
 | ID | Proposal | Target modules | Effort | Status | Round |
 |----|----------|----------------|--------|--------|-------|
 | H-01 | Add turn and token/cost metrics to harness-eval | `core/harness-eval/`, `core/lib/agent-core/src/run-trace.ts`, `scripts/harness-eval.ts` | 1–2 d | Proposed — do first | [R1](2027-01-02-round-01.md) |
-| H-02 | Model-tiered `lean` system-prompt profile | `core/prompt/`, `core/runtime/prompt-assembly.ts`, settings | 2–4 d | Proposed — needs model mix | [R1](2027-01-02-round-01.md) |
+| H-02 | Model-tiered `lean` system-prompt profile | `core/prompt/`, `core/runtime/prompt-assembly.ts`, settings | 2–4 d | Proposed — priority raised (frontier models) | [R1](2027-01-02-round-01.md) |
 | H-03 | Reversible fold/unfold and statused working notes | `extensions/builtin/context-management/`, `core/session/compaction/` | 3–5 d | Proposed | [R1](2027-01-02-round-01.md) |
 
 Rejected ideas and non-goals get no ID and are not tracked here; they are listed under **Considered, not proposed** in the round that raised them.
+
+**Premise (2027-01-02, user-confirmed):** Catui consumes frontier models through Alibaba Token Plan, not local small models. H-02's priority rests on this; revisit if the model mix changes.
 
 ## Adding a round
 
