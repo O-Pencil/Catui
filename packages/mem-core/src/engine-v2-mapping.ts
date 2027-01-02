@@ -137,7 +137,7 @@ export function upsertSemanticFromExtractedItem(
 		createdAt: now,
 		updatedAt: now,
 		abstractionLevel: semanticType === "event" ? "instance" : "generalization",
-		structuralAnchor: currentStructuralAnchor(),
+		structuralAnchor: defaultScope?.origin ? undefined : currentStructuralAnchor(),
 		triggers,
 	};
 	semantic.push(entry);
@@ -182,6 +182,7 @@ export function semanticToRuntimeEntry(entry: SemanticMemory): MemoryEntry {
 		accessCount: entry.accessCount,
 		relatedIds: [...new Set([...(entry.supersedesIds ?? []), ...(entry.conflictWithIds ?? [])])],
 		scope: entry.scope,
+		sourceEpisodeIds: entry.sourceEpisodeIds,
 		retention: entry.retention === "ambient" ? "ambient" : entry.retention === "core" ? "core" : "key-event",
 		salience: entry.salience,
 		stability: entry.stability === "volatile" ? "situational" : entry.stability === "stable" ? "stable" : "situational",
@@ -206,6 +207,7 @@ export function proceduralToRuntimeEntry(entry: ProceduralMemory): MemoryEntry {
 		accessCount: entry.accessCount,
 		relatedIds: entry.supersedesIds,
 		scope: entry.scope,
+		sourceEpisodeIds: entry.sourceEpisodeIds,
 		retention: entry.retention === "ambient" ? "ambient" : entry.retention === "core" ? "core" : "key-event",
 		salience: entry.salience,
 		stability: entry.stability === "volatile" ? "situational" : entry.stability === "stable" ? "stable" : "situational",

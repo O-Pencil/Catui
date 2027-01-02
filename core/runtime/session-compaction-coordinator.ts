@@ -1,7 +1,7 @@
 /**
  * [WHO]: SessionCompactionCoordinator checks pending input and loop usage and coordinates model-error recovery
  * [FROM]: Depends on agent-core, ai/overflow, session/compaction (calculateContextTokens, shouldCompact),
- *         session-manager (getLatestCompactionEntry), ./session-recovery (pruneRecoverableErrorTail),
+ *         session-history (latestOnCheckedBranch), ./session-recovery (pruneRecoverableErrorTail),
  *         ./session-context (SessionCompactionCoordinatorContext)
  * [TO]: Consumed by agent-session.ts (delegates check()/recoverModelErrorInLoop()/runAuto())
  * [HERE]: core/runtime/agent-session.ts split (AS04) — owns WHEN to compact (overflow/threshold) and the
@@ -19,7 +19,7 @@ import type {
 import type { AssistantMessage } from "@catui/ai/types";
 import { isContextOverflow } from "@catui/ai/overflow";
 import { calculateContextTokens, estimateTokens, shouldCompact } from "../session/compaction/index.js";
-import { getLatestCompactionEntry } from "../session/session-manager.js";
+import { latestOnCheckedBranch } from "../session/session-history.js";
 import { pruneRecoverableErrorTail } from "./session-recovery.js";
 import type { SessionCompactionCoordinatorContext } from "./session-context.js";
 
@@ -65,7 +65,7 @@ export class SessionCompactionCoordinator {
     // The error shouldn't trigger another compaction since we already compacted.
     // Example: opus fails → switch to codex → compact → switch back to opus → opus error
     // is still in context but shouldn't trigger compaction again.
-    const compactionEntry = getLatestCompactionEntry(
+    const compactionEntry = latestOnCheckedBranch(
       this.ctx.getBranch(),
     );
     const errorIsFromBeforeCompaction =
@@ -150,7 +150,7 @@ export class SessionCompactionCoordinator {
       return { action: "stop" };
     }
 
-    const compactionEntry = getLatestCompactionEntry(
+    const compactionEntry = latestOnCheckedBranch(
       this.ctx.getBranch(),
     );
     const errorIsFromBeforeCompaction =

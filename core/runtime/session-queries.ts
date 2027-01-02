@@ -9,7 +9,8 @@ import { dirname } from "node:path";
 import type { AssistantMessage, Model } from "@catui/ai/types";
 import { DEFAULT_PROVIDER_MAX_OUTPUT_TOKENS } from "../model/custom-providers.js";
 import type { ContextUsage } from "../extensions-host/index.js";
-import { getLatestCompactionEntry, type SessionEntry } from "../session/session-manager.js";
+import { latestOnCheckedBranch } from "../session/session-history.js";
+import type { SessionEntry } from "../session/session-manager.js";
 import { calculateContextTokens, estimateContextTokens } from "../session/compaction/index.js";
 
 /** Session statistics for /session command */
@@ -100,7 +101,7 @@ export function getContextUsage(messages: AgentMessage[], model: Model<any> | un
   // After compaction, the last assistant usage reflects pre-compaction context size.
   // We can only trust usage from an assistant that responded after the latest compaction.
   // If no such assistant exists, context token count is unknown until the next LLM response.
-  const latestCompaction = getLatestCompactionEntry(branchEntries);
+  const latestCompaction = latestOnCheckedBranch(branchEntries);
 
   if (latestCompaction) {
     // Check if there's a valid assistant usage after the compaction boundary

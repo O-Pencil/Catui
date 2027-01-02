@@ -1,17 +1,21 @@
 /**
  * [WHO]: LlmFn, MemoryScope, MemoryRetention, MemoryStability, FacetData, MemoryEntry, MemoryRelation, Episode, WorkEntry, EventData, StateData
- * [FROM]: Local event trigger metadata
+ * [FROM]: catui-protocol provenance and local event trigger metadata
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/types.ts - foundation layer type definitions for all memory data structures
  */
 
 
+import type { Provenance } from "catui-protocol";
 import type { MemoryTriggers } from "./event-signals.js";
 
 /** Pluggable LLM function: system prompt + user message → raw text response */
 export type LlmFn = (systemPrompt: string, userMessage: string) => Promise<string>;
 
-export interface MemoryScope {
+export interface MemoryScope extends Partial<Provenance> {
+	project?: string;
+	workspaceId?: string;
+	branch?: string;
 	userId?: string;
 	agentId?: string;
 }
@@ -43,6 +47,7 @@ export interface MemoryRelation {
 }
 
 export interface MemoryEntry {
+	sourceEpisodeIds?: string[];
 	id: string;
 	type: "fact" | "lesson" | "preference" | "decision" | "entity" | "pattern" | "struggle" | "event";
 	/** @deprecated Use name/summary/detail instead. Kept for backward compatibility reads. */

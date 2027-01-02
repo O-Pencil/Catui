@@ -247,6 +247,7 @@ export function checkWorkDuplicate(
 	const candidateText = `${candidate.goal} ${candidate.summary}`.trim();
 	for (let i = 0; i < entries.length; i++) {
 		const e = entries[i]!;
+		if (e.project !== candidate.project || !sameOwner(e.scope, candidate.scope)) continue;
 		const existingText = `${e.goal} ${e.summary}`.trim();
 		const tagMatch = tagOverlap(e.tags, candidate.tags) >= WORK_DEDUP_TAG_THRESHOLD;
 		const contentMatch = contentSimilarity(existingText, candidateText) >= WORK_DEDUP_CONTENT_THRESHOLD;
@@ -254,6 +255,7 @@ export function checkWorkDuplicate(
 	}
 	for (let i = 0; i < entries.length; i++) {
 		const e = entries[i]!;
+		if (e.project !== candidate.project || !sameOwner(e.scope, candidate.scope)) continue;
 		if (tagOverlap(e.tags, candidate.tags) >= WORK_UPDATE_TAG_THRESHOLD) return { action: "update", index: i };
 	}
 	return { action: "add" };

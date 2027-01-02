@@ -43,6 +43,7 @@ function toMemoryEntry(
 		accessCount: 0,
 		relatedIds: [],
 		scope: episode.scope ?? cfg.defaultScope,
+		sourceEpisodeIds: [episode.id],
 		retention: type === "event" || type === "lesson" || type === "decision" ? "key-event" : "ambient",
 		salience: Math.max(4, importance),
 		stability: type === "event" ? "stable" : "situational",

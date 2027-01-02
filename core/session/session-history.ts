@@ -1,9 +1,11 @@
 /**
- * [WHO]: Entry migrations, branch traversal, context projection and labeled tree assembly
+ * [WHO]: Entry migrations, branch traversal, audience-checked context projection and labeled tree assembly
  * [FROM]: Node UUIDs, session record types and runtime message constructors
  * [TO]: SessionManager and its public context helpers
  * [HERE]: core/session/session-history.ts - in-memory migration and projection of session records
  */
+import type { AudienceAccess } from "catui-protocol";
+import { checkJournalRecord } from "./audience.js";
 import type { AgentMessage } from "@catui/agent-core";
 import { randomUUID } from "node:crypto";
 import { createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage } from "../messages.js";
@@ -96,7 +98,13 @@ export function branchPath(leaf: SessionEntry | undefined, byId: Map<string, Ses
 	return path.reverse();
 }
 
-export function getLatestCompactionEntry(entries: SessionEntry[]): CompactionEntry | null {
+export function getLatestCompactionEntry(entries: SessionEntry[], access?: AudienceAccess): CompactionEntry | null {
+	for (const entry of entries) checkJournalRecord(entry, access);
+	return latestOnCheckedBranch(entries);
+}
+
+/** Internal callers have already projected an authorized branch through the manager. */
+export function latestOnCheckedBranch(entries: SessionEntry[]): CompactionEntry | null {
 	return entries.findLast(entry => entry.type === "compaction") ?? null;
 }
 
@@ -109,7 +117,9 @@ export function buildSessionContext(
 	entries: SessionEntry[],
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
+	access?: AudienceAccess,
 ): SessionContext {
+	for (const entry of entries) checkJournalRecord(entry, access);
 	const index = byId ?? new Map(entries.map(entry => [entry.id, entry]));
 	// Explicit null means "before the first entry". Unknown IDs fall back to the latest entry.
 	const leaf = leafId === null ? undefined : (leafId ? index.get(leafId) : undefined) ?? entries.at(-1);
@@ -125,7 +135,7 @@ export function buildSessionContext(
 	}
 
 	const messages: AgentMessage[] = [];
-	const compaction = getLatestCompactionEntry(path);
+	const compaction = getLatestCompactionEntry(path, access);
 	let start = 0;
 	if (compaction) {
 		messages.push(createCompactionSummaryMessage(compaction.summary, compaction.tokensBefore, compaction.timestamp));

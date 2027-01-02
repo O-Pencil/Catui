@@ -1,11 +1,13 @@
 /**
- * [WHO]: ProgressiveRecallConfig, NanomemConfig, getConfig, BudgetConfig, ScoreWeights
- * [FROM]: Depends on node:os, node:path, ./types.js
+ * [WHO]: Bound memory scope, ProgressiveRecallConfig, NanomemConfig, getConfig, BudgetConfig, ScoreWeights
+ * [FROM]: Depends on catui-protocol, Node path and comparison utilities, ./types.js
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/config.ts - configuration management for memory system
  */
 
 
+import type { AudienceAccess } from "catui-protocol";
+import { isDeepStrictEqual } from "node:util";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { MemoryScope } from "./types.js";
@@ -33,6 +35,8 @@ export interface EmbeddingConfig {
 }
 
 export interface NanomemConfig {
+	/** Live host capability. Never stored with memory rows. */
+	readonly access?: AudienceAccess;
 	memoryDir: string;
 	tokenBudget: number;
 	budget: { lessons: number; knowledge: number; events: number; episodes: number; preferences: number; work: number; facets: number };
@@ -106,6 +110,20 @@ const DEFAULT_EMBEDDINGS: EmbeddingConfig = {
 };
 const DEFAULT_STRUCTURAL_WEIGHT = 0.15;
 
+function bindScope(scope?: MemoryScope, access?: AudienceAccess): MemoryScope | undefined {
+	if (!access) {
+		if (scope && ("origin" in scope || "visibility" in scope)) throw new Error("Audience access required");
+		return scope;
+	}
+	const { origin } = access;
+	if ((scope?.agentId !== undefined && scope.agentId !== origin.agentId)
+		|| (scope && ("origin" in scope || "visibility" in scope)
+			&& (!isDeepStrictEqual(scope.origin, origin) || !isDeepStrictEqual(scope.visibility, origin.audience)))) {
+		throw new Error("Invalid memory audience binding");
+	}
+	return Object.freeze({ ...scope, agentId: origin.agentId, origin, visibility: origin.audience });
+}
+
 export function getConfig(overrides?: Partial<NanomemConfig>): NanomemConfig {
 	const tokenBudget = Number(process.env.NANOMEM_TOKEN_BUDGET) || 6000;
 	const memoryDir = overrides?.memoryDir || process.env.NANOMEM_MEMORY_DIR || join(homedir(), ".nanomem", "memory");
@@ -113,7 +131,7 @@ export function getConfig(overrides?: Partial<NanomemConfig>): NanomemConfig {
 	const embeddingsEnabled = process.env.NANOMEM_EMBEDDINGS_ENABLED;
 	const embeddingsDim = Number(process.env.NANOMEM_EMBEDDINGS_DIM) || DEFAULT_EMBEDDINGS.dim;
 	const embeddingsModel = process.env.NANOMEM_EMBEDDINGS_MODEL || DEFAULT_EMBEDDINGS.model;
-	return {
+	const config: NanomemConfig = {
 		memoryDir,
 		tokenBudget: overrides?.tokenBudget ?? tokenBudget,
 		budget: overrides?.budget ?? { ...DEFAULT_BUDGET },
@@ -122,7 +140,7 @@ export function getConfig(overrides?: Partial<NanomemConfig>): NanomemConfig {
 		consolidationThreshold: overrides?.consolidationThreshold ?? 10,
 		scoreWeights: overrides?.scoreWeights ?? { ...DEFAULT_SCORE_WEIGHTS },
 		evictionWeights: overrides?.evictionWeights ?? { ...DEFAULT_EVICTION_WEIGHTS },
-		defaultScope: overrides?.defaultScope,
+		defaultScope: bindScope(overrides?.defaultScope, overrides?.access),
 		locale,
 		strengthGrowthFactor: overrides?.strengthGrowthFactor ?? 1.5,
 		progressiveRecall: overrides?.progressiveRecall ?? { ...DEFAULT_PROGRESSIVE_RECALL },
@@ -135,6 +153,8 @@ export function getConfig(overrides?: Partial<NanomemConfig>): NanomemConfig {
 				dim: embeddingsDim,
 				autoSync: DEFAULT_EMBEDDINGS.autoSync,
 			},
-		structuralWeight: overrides?.structuralWeight ?? DEFAULT_STRUCTURAL_WEIGHT,
+		structuralWeight: overrides?.access ? 0 : overrides?.structuralWeight ?? DEFAULT_STRUCTURAL_WEIGHT,
 	};
+	if (overrides?.access) Object.defineProperty(config, "access", { value: overrides.access });
+	return config;
 }

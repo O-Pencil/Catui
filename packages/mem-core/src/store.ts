@@ -1,11 +1,12 @@
 /**
- * [WHO]: readJson, writeJson, deriveNameFromContent, deriveSummaryFromContent, ensureDir
- * [FROM]: Depends on node:fs, node:fs/promises, node:path, ./types.js
- * [TO]: Consumed by packages/mem-core/src/index.ts
- * [HERE]: packages/mem-core/src/store.ts - persistence layer for JSON storage, all other modules go through here
+ * [WHO]: JSON persistence, entry migration, project-aware eviction and episodeKey
+ * [FROM]: Node crypto, filesystem, path and legacy memory types
+ * [TO]: MemoryStore, episode mapping and local metadata readers
+ * [HERE]: packages/mem-core/src/store.ts - legacy memory tables and episode files
  */
 
 
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -51,7 +52,7 @@ function deriveSummaryFromContent(content: string): string {
 }
 
 /** Auto-migrate old-format entry (content only) to name/summary/detail */
-function migrateEntry(entry: MemoryEntry): MemoryEntry {
+export function migrateEntry(entry: MemoryEntry): MemoryEntry {
 	if (entry.name && entry.summary) return entry;
 	const content = entry.content || entry.detail || "";
 	return {
@@ -70,7 +71,7 @@ export async function loadEntries(path: string): Promise<MemoryEntry[]> {
 	return entries.filter(isMemoryEntryLike).map(migrateEntry);
 }
 
-function isMemoryEntryLike(value: unknown): value is MemoryEntry {
+export function isMemoryEntryLike(value: unknown): value is MemoryEntry {
 	if (typeof value !== "object" || value === null) return false;
 	const entry = value as Partial<MemoryEntry>;
 	return (
@@ -84,19 +85,35 @@ function isMemoryEntryLike(value: unknown): value is MemoryEntry {
 	);
 }
 
+function retain<T extends MemoryEntry | WorkEntry>(rows: T[], max: number, utility: (entry: T) => number): T[] {
+	if (rows.length <= max) return rows;
+	// The writable view already isolates owners. A protected owner may work in several projects.
+	if (rows[0]?.scope?.origin) {
+		const projects = new Map<string, T[]>();
+		for (const row of rows) {
+			const group = projects.get(row.project);
+			if (group) group.push(row);
+			else projects.set(row.project, [row]);
+		}
+		return Array.from(projects.values()).flatMap(group =>
+			group.length <= max ? group : group.sort((a, b) => utility(b) - utility(a)).slice(0, max));
+	}
+	rows.sort((a, b) => utility(b) - utility(a));
+	rows.length = max;
+	return rows;
+}
+
 export async function saveEntries(
 	path: string,
 	entries: MemoryEntry[],
 	max: number,
 	utilityFn: (e: MemoryEntry) => number,
+	persist: (path: string, rows: MemoryEntry[]) => Promise<void> = writeJson,
 ): Promise<void> {
-	if (entries.length > max) {
-		entries.sort((a, b) => utilityFn(b) - utilityFn(a));
-		entries.length = max;
-	}
+	entries = retain(entries, max, utilityFn);
 	// Keep content as alias of detail for backward compat with older NanoMem versions
 	const persisted = entries.map((e) => ({ ...e, content: e.detail || e.content || e.summary || "" }));
-	await writeJson(path, persisted);
+	await persist(path, persisted);
 }
 
 export async function loadEpisodes(episodesDir: string): Promise<Episode[]> {
@@ -111,9 +128,19 @@ export async function loadEpisodes(episodesDir: string): Promise<Episode[]> {
 	return results;
 }
 
+/** Protected episode paths and derived IDs must not collide across projects or audiences. */
+export function episodeKey(ep: Episode): string {
+	const s = ep.scope;
+	if (!s?.origin) return ep.sessionId;
+	const o = s.origin;
+	return createHash("sha256").update(JSON.stringify([o.agentId, o.surface, o.threadId, o.channelId,
+		o.audience.kind, o.audience.audienceId, s.userId, ep.project, s.workspaceId, s.branch, ep.sessionId])).digest("hex");
+}
+
 export async function saveEpisode(episodesDir: string, ep: Episode): Promise<void> {
 	await ensureDir(episodesDir);
-	await writeJson(join(episodesDir, `${ep.date}-${ep.sessionId.slice(0, 8)}.json`), ep);
+	const name = ep.scope?.origin ? episodeKey(ep) : `${ep.date}-${ep.sessionId.slice(0, 8)}`;
+	await writeJson(join(episodesDir, name + ".json"), ep);
 }
 
 export async function loadWork(path: string): Promise<WorkEntry[]> {
@@ -125,12 +152,9 @@ export async function saveWork(
 	entries: WorkEntry[],
 	max: number,
 	utilityFn: (w: WorkEntry) => number,
+	persist: (path: string, rows: WorkEntry[]) => Promise<void> = writeJson,
 ): Promise<void> {
-	if (entries.length > max) {
-		entries.sort((a, b) => utilityFn(b) - utilityFn(a));
-		entries.length = max;
-	}
-	await writeJson(path, entries);
+	await persist(path, retain(entries, max, utilityFn));
 }
 
 export async function loadMeta(path: string): Promise<Meta> {

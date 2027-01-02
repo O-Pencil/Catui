@@ -680,6 +680,7 @@ P3 headers serve as **context budget gatekeepers**:
 - [Design principles](./docs/design-principles.md) - Current architecture decisions and provenance
 - [Agent CLI](./docs/agent-cli.md) - Tool permissions and loading, context and task supervision, MCP operations
 - [Session controls](./docs/session-controls.md) - Permission inheritance, memory modes, model roles and file approval rules
+- [Enduring Bot prerequisites](./.dev-docs/architecture-review/enduring-bot-review/README.md) - Request-only SDK contributions, journal and memory audiences
 - [Session recovery](./docs/session-recovery.md) - Safe copies, leases and branch-aware search
 - [Parallel sessions](./docs/parallel-sessions.md) - Terminal foreground handoff
 - [Task supervision](./docs/task-supervision.md) and [workflows](./docs/workflows.md) - Local control, models and delegation

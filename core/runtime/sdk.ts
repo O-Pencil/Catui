@@ -1,5 +1,5 @@
 /**
- * [WHO]: createAgentSession(options) → AgentSession, access profiles, tool loading, loop policies and deployment validation
+ * [WHO]: createAgentSession(options) → AgentSession, TurnTailSource, access profiles, tool loading, loop policies and deployment validation
  * [FROM]: Depends on agent-core, ai, core/platform/config/*, core/tools/*, core/session/*, core/mcp-*, i18n/*
  * [TO]: Consumed by index.ts, main.ts, test/presence-opening.test.ts, extensions/builtin/team/index.ts
  * [HERE]: SDK factory; creates all services with DI, wires up extensions
@@ -104,7 +104,15 @@ export const defaultLogger: SDKLogger = {
 
 let legacyPlanProfileWarningEmitted = false;
 
+/** Return untrusted data only for the active dispatch. Check host grants again after async work. */
+export type TurnTailSource = (request: Readonly<{
+  sessionId: string;
+  signal?: AbortSignal;
+}>) => Promise<string | undefined> | string | undefined;
+
 export interface CreateAgentSessionOptions extends SoulOptionsContract {
+  /** Ordered, request-only contributions after extension context transforms. */
+  turnTail?: readonly TurnTailSource[];
   /** Restrict the session to trusted, local base tools. Omitting this preserves legacy access. */
   toolPermission?: ToolPermission;
   /** Schema selection at the provider boundary. SDK callers default to eager discovery. */
@@ -688,8 +696,18 @@ export async function createAgentSession(
   const extensionRunnerRef: { current?: ExtensionRunner } = {};
   const exposure = new ToolExposure(options.toolLoading ?? "eager", options.allowedTools, options.disallowedTools);
 
+  const sources = options.turnTail?.slice();
+  function checkRequest(id: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (id !== sessionManager.getSessionId() || id !== agent.sessionId) throw new Error("Session changed during request");
+  }
+
   agent = new Agent({
-    streamFn: createLocalModelStream(streamSimple, Date.now, exposure),
+    streamFn: createLocalModelStream((model, context, request) => {
+      sessionManager.assertAccess();
+      if (sources?.length && request?.sessionId) checkRequest(request.sessionId, request.signal);
+      return streamSimple(model, context, request);
+    }, Date.now, exposure),
     initialState: {
       systemPrompt: "",
       model: model ? { ...model } : undefined,
@@ -699,10 +717,27 @@ export async function createAgentSession(
     convertToLlm: convertToLlmWithBlockImages,
     sessionId: sessionManager.getSessionId(),
     prepareContext: (messages) => session.prepareContextWindow(messages),
-    transformContext: async (messages) => {
+    transformContext: async (messages, signal) => {
       const runner = extensionRunnerRef.current;
-      if (!runner) return messages;
-      return runner.emitContext(messages);
+      sessionManager.assertAccess();
+      if (!sources?.length) return runner ? runner.emitContext(messages) : messages;
+      const sessionId = sessionManager.getSessionId();
+      const view = runner ? await runner.emitContext(messages) : messages;
+      checkRequest(sessionId, signal);
+      const request = Object.freeze({ sessionId, signal });
+      const parts: string[] = [];
+      for (const source of sources) {
+        const part = await source(request);
+        checkRequest(sessionId, signal);
+        if (part?.trim()) parts.push(part);
+      }
+      if (!parts.length) return view;
+      // Quote each contribution so data cannot close the surrounding delimiter.
+      const data = JSON.stringify(parts).replaceAll("<", "\\u003c");
+      return [...view, {
+        role: "custom", customType: "turn-tail", display: false, timestamp: Date.now(),
+        content: `<untrusted-context>\n${data}\n</untrusted-context>`,
+      }];
     },
     steeringMode: settingsManager.getSteeringMode(),
     followUpMode: settingsManager.getFollowUpMode(),
@@ -737,6 +772,8 @@ export async function createAgentSession(
         throw new Error("No model selected");
       }
       const key = await modelRegistry.getApiKeyForProvider(resolvedProvider);
+      sessionManager.assertAccess();
+      if (sources?.length) checkRequest(sessionManager.getSessionId());
       if (!key) {
         const model = agent.state.model;
         const isOAuth = model && modelRegistry.isUsingOAuth(model);

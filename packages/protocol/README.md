@@ -10,6 +10,10 @@ instead of reaching into the host package `catui-agent`.
 npm install catui-protocol
 ```
 
+## Audience contracts
+
+The R2 branch exports the types `Origin`, `Audience`, `Visibility`, `Provenance` and `AudienceAccess`. The host supplies authenticated labels and live membership checks. Persist only the origin and visibility pair. The reader remains in process. Use a distinct tenant-qualified ID for every audience and verify the parent of each side thread.
+
 ## Quick Start
 
 ```typescript

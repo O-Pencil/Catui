@@ -13,6 +13,7 @@ import { fileStamp, textKeys, workspaceFile } from "./event-signals.js";
 import { isCurrentSemantic, sameOwner } from "./memory-correction.js";
 import { promoteVerifiedMemory } from "./reconsolidate-v2.js";
 import { readJson, writeJson } from "./store.js";
+import { canRecall } from "./privacy.js";
 import { getV2Paths } from "./store-v2.js";
 import type { MemoryEntry } from "./types.js";
 import type { EpisodeFacet, EpisodeMemory, ProceduralMemory, SemanticMemory } from "./types-v2.js";
@@ -31,6 +32,8 @@ interface Use {
 }
 
 function eligible(entry: FeedbackEntry, cfg: NanomemConfig, project: string): boolean {
+	if (cfg.access && (cfg.access.origin.audience.kind === "isolated" || !canRecall(entry.scope, cfg.access)
+		|| (cfg.defaultScope?.project !== undefined && cfg.defaultScope.project !== project))) return false;
 	if (entry.archivedAt || !sameOwner(entry.scope, cfg.defaultScope)) return false;
 	if (!("kind" in entry)) return entry.project === project;
 	if (entry.scope?.project !== project) return false;

@@ -1,6 +1,6 @@
 /**
  * [WHO]: NanoMemEngine class - unified facade for scoped memory CRUD, corrections, injection and consolidation
- * [FROM]: Node filesystem, config, stores, event signals, memory correction, extraction, update, privacy, scoring and engine-* modules
+ * [FROM]: Node filesystem, config, audience-store, stores, event signals, memory correction, extraction, update, privacy, scoring and engine-* modules
  * [TO]: Consumed by packages/mem-core/src/index.ts, extension.ts, cli.ts, test/*
  * [HERE]: packages/mem-core/src/engine.ts - facade layer composing all memory subsystems via thin delegation wrappers
  */
@@ -14,6 +14,7 @@ import { getConfig, type NanomemConfig } from "./config.js";
 import { consolidateEpisodes } from "./consolidation.js";
 import { consolidateV2Memories } from "./consolidate-v2.js";
 import {
+	cosineSimilarity,
 	queryEmbeddingIndex,
 	syncEmbeddingIndex,
 	type EmbeddingSourceItem,
@@ -26,16 +27,8 @@ import { PROMPTS } from "./i18n.js";
 import { linkNewEntry } from "./linking.js";
 import { evictExpiredEntries, evictExpiredWork, filterByScope, filterPII } from "./privacy.js";
 import { daysSince, extractTags, scoreEntry, tagOverlap } from "./scoring.js";
-import {
-	loadEntries,
-	loadEpisodes,
-	loadMeta,
-	loadWork,
-	saveEpisode as persistEpisode,
-	saveEntries,
-	saveWork,
-	writeJson,
-} from "./store.js";
+import { loadMeta, writeJson } from "./store.js";
+import { MemoryStore } from "./audience-store.js";
 import { deduplicateMemoryEntries, deduplicateWorkEntries } from "./dedup.js";
 import { buildFullInsightsReport } from "./full-insights.js";
 import { generateHumanInsights } from "./human-insights.js";
@@ -54,21 +47,7 @@ import type {
 	RootCauseInsight,
 	WorkEntry,
 } from "./types.js";
-import {
-	getV2Paths,
-	loadV2Episodes,
-	loadV2Facets,
-	loadV2Links,
-	loadV2Meta,
-	loadV2Procedural,
-	loadV2Semantic,
-	saveV2Episodes,
-	saveV2Links,
-	saveV2Meta,
-	saveV2Procedural,
-	saveV2Semantic,
-	type NanoMemV2Paths,
-} from "./store-v2.js";
+import { getV2Paths, loadV2Meta, saveV2Meta, type NanoMemV2Paths } from "./store-v2.js";
 import type { EmbeddingFn, EpisodeFacet, EpisodeMemory, MemoryLink, MemoryScopeV2, ProceduralMemory, SemanticMemory } from "./types-v2.js";
 
 type RememberableMemoryItem = Omit<ExtractedItem, "type"> & {
@@ -117,6 +96,8 @@ import { setTurnContext, type MemoryRecallRecord } from "./turn-context.js";
 
 export class NanoMemEngine {
 	readonly cfg: NanomemConfig;
+	private readonly view: MemoryStore;
+	private readonly owned: MemoryStore;
 	private llmFn?: LlmFn;
 	private embeddingFn?: EmbeddingFn;
 	private static readonly AUTO_V2_LINK_PREFIX = AUTO_V2_LINK_PREFIX;
@@ -141,6 +122,9 @@ export class NanoMemEngine {
 
 	constructor(overrides?: Partial<NanomemConfig>, llmFn?: LlmFn) {
 		this.cfg = getConfig(overrides);
+		if (this.cfg.access) Object.freeze(this.cfg);
+		this.view = new MemoryStore(this.cfg);
+		this.owned = new MemoryStore(this.cfg, true);
 		this.llmFn = llmFn;
 		if (this.cfg.embeddings.enabled) {
 			this.embeddingFn = createHashedEmbeddingFn(this.cfg.embeddings.dim);
@@ -175,6 +159,7 @@ export class NanoMemEngine {
 	// ─── Extraction ──────────────────────────────────────────────
 
 	async extractAndStore(conversation: string, project: string, triggers?: MemoryTriggers): Promise<ExtractedItem[]> {
+		this.owned.assertWrite(project);
 		const items = guardCorrections(await extractMemories(conversation, this.cfg, this.llmFn), conversation);
 		if (items.length) await this.storeItems(items, project, false, triggers);
 		return items;
@@ -185,14 +170,15 @@ export class NanoMemEngine {
 	}
 
 	private async storeItems(items: ExtractedItem[], project: string, explicit: boolean, triggers?: MemoryTriggers) {
+		this.owned.assertWrite(project);
 		const correcting = items.some(item => needsCorrectionLookup(item, explicit));
 		const checkHistory = correcting || items.some(item => ["preference", "decision", "fact"].includes(item.type));
 		const [knowledge, lessons, events, prefs, facets, v2Semantic, archivedKnowledge, archivedPrefs, archivedSemantic] = await Promise.all([
-			loadEntries(this.knowledgePath), loadEntries(this.lessonsPath), loadEntries(this.eventsPath),
-			loadEntries(this.preferencesPath), loadEntries(this.facetsPath), loadV2Semantic(this.v2Paths),
-			correcting ? loadEntries(this.archiveKnowledgePath) : [],
-			correcting ? loadEntries(this.archivePreferencesPath) : [],
-			checkHistory ? loadV2Semantic(this.archiveV2Paths) : [],
+			this.owned.loadEntries(this.knowledgePath), this.owned.loadEntries(this.lessonsPath), this.owned.loadEntries(this.eventsPath),
+			this.owned.loadEntries(this.preferencesPath), this.owned.loadEntries(this.facetsPath), this.owned.loadV2Semantic(this.v2Paths),
+			correcting ? this.owned.loadEntries(this.archiveKnowledgePath) : [],
+			correcting ? this.owned.loadEntries(this.archivePreferencesPath) : [],
+			checkHistory ? this.owned.loadV2Semantic(this.archiveV2Paths) : [],
 		]);
 		const archive = { knowledge: archivedKnowledge, preferences: archivedPrefs, semantic: archivedSemantic };
 		const changes = prepareCorrections(items, explicit, project, this.cfg.defaultScope,
@@ -214,25 +200,26 @@ export class NanoMemEngine {
 		const hl = this.cfg.halfLife;
 		const ew = this.cfg.evictionWeights;
 		await Promise.all([
-			saveEntries(this.knowledgePath, knowledge, this.cfg.maxEntries.knowledge, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.lessonsPath, lessons, this.cfg.maxEntries.lessons, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.eventsPath, events, this.cfg.maxEntries.events, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.preferencesPath, prefs, this.cfg.maxEntries.preferences, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.facetsPath, facets, this.cfg.maxEntries.facets, (e) => utilityEntry(e, hl, ew)),
-			saveV2Semantic(this.v2Paths, v2Semantic),
+			this.owned.saveEntries(this.knowledgePath, knowledge, this.cfg.maxEntries.knowledge, (e) => utilityEntry(e, hl, ew)),
+			this.owned.saveEntries(this.lessonsPath, lessons, this.cfg.maxEntries.lessons, (e) => utilityEntry(e, hl, ew)),
+			this.owned.saveEntries(this.eventsPath, events, this.cfg.maxEntries.events, (e) => utilityEntry(e, hl, ew)),
+			this.owned.saveEntries(this.preferencesPath, prefs, this.cfg.maxEntries.preferences, (e) => utilityEntry(e, hl, ew)),
+			this.owned.saveEntries(this.facetsPath, facets, this.cfg.maxEntries.facets, (e) => utilityEntry(e, hl, ew)),
+			this.owned.saveV2Semantic(this.v2Paths, v2Semantic),
 		]);
 		for (const table of changes.changedArchive) {
-			if (table === "semantic") await saveV2Semantic(this.archiveV2Paths, archive.semantic);
-			else await writeJson(table === "preferences" ? this.archivePreferencesPath : this.archiveKnowledgePath, archive[table]);
+			if (table === "semantic") await this.owned.saveV2Semantic(this.archiveV2Paths, archive.semantic);
+			else await this.owned.replace(table === "preferences" ? this.archivePreferencesPath : this.archiveKnowledgePath, archive[table]);
 		}
-		return receipt;
+		return this.cfg.access && receipt ? this.getEntryById(receipt.id) : receipt;
 	}
 
 	async extractAndStoreWork(conversation: string, project: string, sessionGoal?: string): Promise<void> {
+		this.owned.assertWrite(project);
 		const extracted = await extractWork(conversation, this.cfg, this.llmFn);
 		if (!extracted || (!extracted.goal && !extracted.summary)) return;
 
-		const entries = await loadWork(this.workPath);
+		const entries = await this.owned.loadWork(this.workPath);
 		const now = new Date().toISOString();
 		const newWork: WorkEntry = {
 			id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -266,7 +253,7 @@ export class NanoMemEngine {
 		} else {
 			entries.push(newWork);
 		}
-		await saveWork(this.workPath, entries, this.cfg.maxEntries.work, (w) =>
+		await this.owned.saveWork(this.workPath, entries, this.cfg.maxEntries.work, (w) =>
 			utilityWork(w, this.cfg.halfLife, this.cfg.evictionWeights),
 		);
 	}
@@ -274,7 +261,13 @@ export class NanoMemEngine {
 	// ─── Episode Management ──────────────────────────────────────
 
 	async saveEpisode(ep: Episode): Promise<void> {
-		await persistEpisode(this.episodesDir, ep);
+		if (this.cfg.access) {
+			this.owned.assertWrite(ep.project);
+			if (ep.scope && !this.owned.accepts(ep)) throw new Error("Invalid episode owner");
+			ep = { ...ep, scope: this.cfg.defaultScope };
+		}
+		await this.owned.persistEpisode(this.episodesDir, ep);
+		if (this.cfg.access) return this.syncEpisodeToV2(ep);
 		const meta = await loadMeta(this.metaPath);
 		meta.totalSessions++;
 		await writeJson(this.metaPath, meta);
@@ -282,7 +275,7 @@ export class NanoMemEngine {
 	}
 
 	async getV2EpisodeMemories(): Promise<EpisodeMemory[]> {
-		return loadV2Episodes(this.v2Paths);
+		return this.cfg.access ? (await this.view.snapshot(this.v2Paths, false)).episodes : this.view.loadV2Episodes(this.v2Paths);
 	}
 
 	async getV2Snapshot(): Promise<{
@@ -292,14 +285,7 @@ export class NanoMemEngine {
 		procedural: ProceduralMemory[];
 		links: MemoryLink[];
 	}> {
-		const [episodes, facets, semantic, procedural, links] = await Promise.all([
-			loadV2Episodes(this.v2Paths),
-			loadV2Facets(this.v2Paths),
-			loadV2Semantic(this.v2Paths),
-			loadV2Procedural(this.v2Paths),
-			loadV2Links(this.v2Paths),
-		]);
-		return { episodes, facets, semantic, procedural, links };
+		return this.view.snapshot(this.v2Paths);
 	}
 
 	async searchV2Memories(
@@ -307,9 +293,10 @@ export class NanoMemEngine {
 		limit = 10,
 		scope?: MemoryScope,
 	): Promise<Array<{ kind: "episode" | "facet" | "semantic" | "procedural"; id: string; title: string; summary: string; score: number }>> {
+		if (!this.view.allowsQuery(scope)) return [];
 		await this.autoReviveRelevantArchive(query, scope);
 		const snapshot = await this.getV2Snapshot();
-		const project = (scope as { project?: string } | undefined)?.project ?? "";
+		const project = scope?.project ?? "";
 		const episodes = this.filterAndCleanV2Episodes(snapshot.episodes, project, scope);
 		const facets = this.filterAndCleanV2Facets(snapshot.facets, project, scope);
 		const semantic = this.filterAndCleanV2Semantic(snapshot.semantic, project, scope);
@@ -351,7 +338,7 @@ export class NanoMemEngine {
 	}
 
 	async syncV2Embeddings(model = this.cfg.embeddings.model): Promise<number> {
-		if (!this.embeddingFn) return 0;
+		if (this.cfg.access || !this.embeddingFn) return 0;
 		const snapshot = await this.getV2Snapshot();
 		const items = this.buildEmbeddingSourceItems(snapshot.episodes, snapshot.facets, snapshot.semantic, snapshot.procedural);
 		await syncEmbeddingIndex(this.cfg.memoryDir, model, items, this.embeddingFn);
@@ -372,7 +359,11 @@ export class NanoMemEngine {
 		entries: MemoryEntry[];
 		stats: { episodesConsidered: number; added: number; updated: number; skipped: number };
 	}> {
-		const episodes = await loadEpisodes(this.episodesDir);
+		this.owned.assertWrite();
+		const episodes = await this.owned.loadEpisodes(this.episodesDir);
+		if (this.cfg.access && new Set(episodes.map(ep => ep.project)).size > 1) {
+			throw new Error("Bind a project for consolidation");
+		}
 		const unconsolidatedCount = episodes.filter((ep) => !ep.consolidated).length;
 
 		if (options?.signal?.aborted) {
@@ -390,16 +381,19 @@ export class NanoMemEngine {
 			return { entries: [], stats: { episodesConsidered: unconsolidatedCount, added: 0, updated: 0, skipped: 0 } };
 		}
 
-		const knowledge = await loadEntries(this.knowledgePath);
-		const lessons = await loadEntries(this.lessonsPath);
-		const events = await loadEntries(this.eventsPath);
+		const knowledge = await this.owned.loadEntries(this.knowledgePath);
+		const lessons = await this.owned.loadEntries(this.lessonsPath);
+		const events = await this.owned.loadEntries(this.eventsPath);
 		const [v2Episodes, v2Facets, v2Procedural, v2Semantic] = await Promise.all([
-			loadV2Episodes(this.v2Paths),
-			loadV2Facets(this.v2Paths),
-			loadV2Procedural(this.v2Paths),
-			loadV2Semantic(this.v2Paths),
+			this.owned.loadV2Episodes(this.v2Paths),
+			this.owned.loadV2Facets(this.v2Paths),
+			this.owned.loadV2Procedural(this.v2Paths),
+			this.owned.loadV2Semantic(this.v2Paths),
 		]);
-		const v2Consolidated = consolidateV2Memories(v2Episodes, v2Facets, v2Procedural, this.cfg);
+		const inputs = this.cfg.access
+			? this.owned.projectGraph(structuredClone(v2Episodes), v2Facets, structuredClone(v2Semantic), v2Procedural, [])
+			: { episodes: v2Episodes, facets: v2Facets, procedural: v2Procedural };
+		const v2Consolidated = consolidateV2Memories(inputs.episodes, inputs.facets, inputs.procedural, this.cfg);
 		newEntries = [...newEntries, ...v2Consolidated.entries];
 		const allExisting = [...knowledge, ...lessons, ...events];
 
@@ -431,7 +425,7 @@ export class NanoMemEngine {
 				};
 			} else {
 				added++;
-				linkNewEntry(entry, allExisting);
+				linkNewEntry(entry, this.cfg.access ? allExisting.filter(e => e.project === entry.project) : allExisting);
 				target.push(entry);
 				allExisting.push(entry);
 			}
@@ -444,14 +438,14 @@ export class NanoMemEngine {
 		const hl = this.cfg.halfLife;
 		const ew = this.cfg.evictionWeights;
 		await Promise.all([
-			saveEntries(this.knowledgePath, knowledge, this.cfg.maxEntries.knowledge, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.lessonsPath, lessons, this.cfg.maxEntries.lessons, (e) => utilityEntry(e, hl, ew)),
-			saveEntries(this.eventsPath, events, this.cfg.maxEntries.events, (e) => utilityEntry(e, hl, ew)),
+			this.owned.saveEntries(this.knowledgePath, knowledge, this.cfg.maxEntries.knowledge, (e) => utilityEntry(e, hl, ew)),
+			this.owned.saveEntries(this.lessonsPath, lessons, this.cfg.maxEntries.lessons, (e) => utilityEntry(e, hl, ew)),
+			this.owned.saveEntries(this.eventsPath, events, this.cfg.maxEntries.events, (e) => utilityEntry(e, hl, ew)),
 		]);
 
 		const nextSemantic = [...v2Semantic];
 		for (const item of v2Consolidated.semantic) {
-			if (!nextSemantic.some((existing) => tagOverlap(existing.tags, item.tags) >= 0.8 && existing.semanticType === item.semanticType)) {
+			if (!nextSemantic.some((existing) => tagOverlap(existing.tags, item.tags) >= 0.8 && existing.semanticType === item.semanticType && (!this.cfg.access || existing.scope?.project === item.scope?.project))) {
 				nextSemantic.push(item);
 			}
 		}
@@ -462,17 +456,19 @@ export class NanoMemEngine {
 			episode.consolidatedAt = episode.consolidatedAt ?? new Date().toISOString();
 		}
 		await Promise.all([
-			saveV2Episodes(this.v2Paths, v2Episodes),
-			saveV2Semantic(this.v2Paths, nextSemantic),
+			this.owned.saveV2Episodes(this.v2Paths, v2Episodes),
+			this.owned.saveV2Semantic(this.v2Paths, nextSemantic),
 		]);
 
 		for (const ep of episodes) {
-			if (ep.consolidated) await persistEpisode(this.episodesDir, ep);
+			if (ep.consolidated) await this.owned.persistEpisode(this.episodesDir, ep);
 		}
 
-		const meta = await loadMeta(this.metaPath);
-		meta.lastConsolidation = new Date().toISOString();
-		await writeJson(this.metaPath, meta);
+		if (!this.cfg.access) {
+			const meta = await loadMeta(this.metaPath);
+			meta.lastConsolidation = new Date().toISOString();
+			await writeJson(this.metaPath, meta);
+		}
 
 		return {
 			entries: newEntries,
@@ -487,26 +483,25 @@ export class NanoMemEngine {
 		eventRecall?: EventRecall;
 		onSelection?: (lines: string[]) => void;
 	}): Promise<string> {
+		if (!this.view.allowsQuery(scope, project)) return "";
+		if (this.cfg.access) scope = { ...this.cfg.defaultScope, project };
 		if (!options?.readOnly) await this.autoReviveRelevantArchive([project, ...contextTags].join(" ").trim(),
 			options?.eventRecall ? { ...scope, project } : scope);
-		const [allKnowledge, allLessons, allEvents, allPrefs, allFacets, allEpisodes, allWork, allV2Episodes, allV2EpisodeFacets, allV2Semantic, allProcedural] = await Promise.all([
-			loadEntries(this.knowledgePath),
-			loadEntries(this.lessonsPath),
-			loadEntries(this.eventsPath),
-			loadEntries(this.preferencesPath),
-			loadEntries(this.facetsPath),
-			loadEpisodes(this.episodesDir),
-			loadWork(this.workPath),
-			loadV2Episodes(this.v2Paths),
-			loadV2Facets(this.v2Paths),
-			loadV2Semantic(this.v2Paths),
-			loadV2Procedural(this.v2Paths),
+		const [allKnowledge, allLessons, allEvents, allPrefs, allFacets, allEpisodes, allWork, v2] = await Promise.all([
+			this.view.loadEntries(this.knowledgePath),
+			this.view.loadEntries(this.lessonsPath),
+			this.view.loadEntries(this.eventsPath),
+			this.view.loadEntries(this.preferencesPath),
+			this.view.loadEntries(this.facetsPath),
+			this.view.loadEpisodes(this.episodesDir),
+			this.view.loadWork(this.workPath),
+			this.view.snapshot(this.v2Paths, false),
 		]);
-
+		const { episodes: allV2Episodes, facets: allV2EpisodeFacets, semantic: allV2Semantic, procedural: allProcedural } = v2;
 		const events = options?.eventRecall;
-		const owned = (e: { scope?: MemoryScope }) => !events || sameOwner(e.scope, scope);
+		const owned = (e: { scope?: MemoryScope }) => !!this.cfg.access || !events || sameOwner(e.scope, scope);
 		const local = (e: { scope?: MemoryScope; project: string }) =>
-			owned(e) && (!events || !project || !e.project || e.project === project);
+			owned(e) && (this.cfg.access ? e.project === project : !events || !project || !e.project || e.project === project);
 		const current = (e: { scope?: MemoryScope; createdAt: string; ttlDays?: number; validFrom?: string; validTo?: string }) =>
 			owned(e) && (e.ttlDays === undefined || daysSince(e.createdAt) < e.ttlDays) &&
 			(!e.validFrom || Date.parse(e.validFrom) <= Date.now()) && (!e.validTo || Date.parse(e.validTo) > Date.now());
@@ -519,7 +514,9 @@ export class NanoMemEngine {
 		const knowledge = eligible(allKnowledge), lessons = eligible(allLessons), historical = eligible(allEvents);
 		const prefs = eligible(allPrefs), legacyFacets = eligible(allFacets);
 		const candidates = [...episodes, ...facets, ...semantic, ...procedures];
-		await events?.prepare(candidates.length ? candidates : [...knowledge, ...lessons, ...historical, ...prefs, ...legacyFacets]);
+		const eligibleRows = candidates.length ? candidates : [...knowledge, ...lessons, ...historical, ...prefs, ...legacyFacets];
+		this.view.recheck(eligibleRows);
+		await events?.prepare(eligibleRows, this.cfg.access ? this.view.accepts : undefined);
 		const semanticCandidates = options?.readOnly ? [] : await this.querySemanticCandidates(
 			contextTags.join(" ") || project, project, scope, episodes, facets, semantic, procedures,
 		);
@@ -547,6 +544,7 @@ export class NanoMemEngine {
 			selection.allEntries = selection.allEntries.filter(entry => entry.id !== trial.id);
 			selection.graphContext = selection.graphContext.filter(node => node.entry.id !== trial.id);
 		}
+		if (this.cfg.access) this.view.recheck([...eligibleRows, ...knowledge, ...lessons, ...historical, ...prefs, ...legacyFacets, ...allWork, ...allEpisodes]);
 		this.publishRecallSnapshot(selection, project, contextTags, options?.onSelection, events);
 		const p = PROMPTS[this.cfg.locale] ?? PROMPTS.en;
 		return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p);
@@ -681,7 +679,7 @@ export class NanoMemEngine {
 			for (const item of selection.cue.work) lines.push(`work ${item.id} · recent work`);
 			onSelection(lines);
 		}
-		setTurnContext("memoryRecallSnapshot", records);
+		if (!this.cfg.access) setTurnContext("memoryRecallSnapshot", records);
 	}
 
 	// ─── Progressive Recall Tools ───────────────────────────────
@@ -689,7 +687,7 @@ export class NanoMemEngine {
 	/** Retrieve a single entry by ID (for recall_memory tool) */
 	async getEntryById(id: string): Promise<MemoryEntry | null> {
 		for (const { path } of this.getMemoryPathConfigs()) {
-			const entries = await loadEntries(path);
+			const entries = await this.view.loadEntries(path);
 			const entry = entries.find((e) => e.id === id);
 			if (entry) return entry;
 		}
@@ -703,13 +701,13 @@ export class NanoMemEngine {
 		const ew = this.cfg.evictionWeights;
 
 		for (const { path, max } of pathConfigs) {
-			const entries = await loadEntries(path);
+			const entries = await this.owned.loadEntries(path);
 			const entry = entries.find((e) => e.id === id);
 			if (entry) {
 				entry.accessCount = (entry.accessCount ?? 0) + 1;
 				entry.lastAccessed = new Date().toISOString();
 				entry.strength = (entry.strength || 30) * this.cfg.strengthGrowthFactor;
-				await saveEntries(path, entries, max, (e) => utilityEntry(e, hl, ew));
+				await this.owned.saveEntries(path, entries, max, (e) => utilityEntry(e, hl, ew));
 				return true;
 			}
 		}
@@ -737,7 +735,7 @@ export class NanoMemEngine {
 		entry.tags = patch.tags?.length ? patch.tags : extractTags(`${entry.name || ""} ${entry.summary || ""} ${detail}`);
 		entry.lastAccessed = new Date().toISOString();
 		await this.persistEntries(path, entries, max);
-		return entry;
+		return this.cfg.access ? this.getEntryById(id) : entry;
 	}
 
 	async resolveConflictByIds(
@@ -747,7 +745,7 @@ export class NanoMemEngine {
 	): Promise<{ action: string; updatedIds: string[] } | null> {
 		const aLocated = await this.findEntryLocation(aId);
 		const bLocated = await this.findEntryLocation(bId);
-		if (!aLocated || !bLocated) return null;
+		if (!aLocated || !bLocated || (this.cfg.access && aLocated.entry.project !== bLocated.entry.project)) return null;
 
 		const pickPrimary = () => {
 			const score = (entry: MemoryEntry) =>
@@ -817,11 +815,11 @@ export class NanoMemEngine {
 		const queryLower = query.toLowerCase();
 
 		const [knowledge, lessons, events, prefs, facets] = await Promise.all([
-			loadEntries(this.knowledgePath),
-			loadEntries(this.lessonsPath),
-			loadEntries(this.eventsPath),
-			loadEntries(this.preferencesPath),
-			loadEntries(this.facetsPath),
+			this.view.loadEntries(this.knowledgePath),
+			this.view.loadEntries(this.lessonsPath),
+			this.view.loadEntries(this.eventsPath),
+			this.view.loadEntries(this.preferencesPath),
+			this.view.loadEntries(this.facetsPath),
 		]);
 
 		const all = [...knowledge, ...lessons, ...events, ...prefs, ...facets];
@@ -861,13 +859,13 @@ export class NanoMemEngine {
 		totalSessions: number;
 	}> {
 		const [knowledge, lessons, events, prefs, facets, episodes, work, meta, archived] = await Promise.all([
-			loadEntries(this.knowledgePath),
-			loadEntries(this.lessonsPath),
-			loadEntries(this.eventsPath),
-			loadEntries(this.preferencesPath),
-			loadEntries(this.facetsPath),
-			loadEpisodes(this.episodesDir),
-			loadWork(this.workPath),
+			this.view.loadEntries(this.knowledgePath),
+			this.view.loadEntries(this.lessonsPath),
+			this.view.loadEntries(this.eventsPath),
+			this.view.loadEntries(this.preferencesPath),
+			this.view.loadEntries(this.facetsPath),
+			this.view.loadEpisodes(this.episodesDir),
+			this.view.loadWork(this.workPath),
 			loadMeta(this.metaPath),
 			this.exportArchive(),
 		]);
@@ -885,7 +883,7 @@ export class NanoMemEngine {
 			archivedPreferences: archived.preferences.length,
 			archivedFacets: archived.facets.length,
 			archivedWork: archived.work.length,
-			totalSessions: meta.totalSessions,
+			totalSessions: this.cfg.access ? episodes.length : meta.totalSessions,
 		};
 	}
 
@@ -901,16 +899,13 @@ export class NanoMemEngine {
 		lastEmbeddingSyncAt?: string;
 		lastReconsolidationAt?: string;
 	}> {
-		const [episodes, facets, semantic, procedural, links, embeddingIndex, meta, archived] = await Promise.all([
-			loadV2Episodes(this.v2Paths),
-			loadV2Facets(this.v2Paths),
-			loadV2Semantic(this.v2Paths),
-			loadV2Procedural(this.v2Paths),
-			loadV2Links(this.v2Paths),
-			loadEmbeddingIndex(this.cfg.memoryDir),
-			loadV2Meta(this.v2Paths),
+		const [snapshot, embeddingIndex, meta, archived] = await Promise.all([
+			this.getV2Snapshot(),
+			this.cfg.access ? { records: [] } : loadEmbeddingIndex(this.cfg.memoryDir),
+			this.cfg.access ? undefined : loadV2Meta(this.v2Paths),
 			this.exportArchive(),
 		]);
+		const { episodes, facets, semantic, procedural, links } = snapshot;
 		return {
 			episodes: episodes.length,
 			facets: facets.length,
@@ -920,8 +915,8 @@ export class NanoMemEngine {
 			archivedProcedural: archived.procedural.length,
 			links: links.length,
 			embeddings: embeddingIndex.records.length,
-			lastEmbeddingSyncAt: meta.lastEmbeddingSyncAt,
-			lastReconsolidationAt: meta.lastReconsolidationAt,
+			lastEmbeddingSyncAt: meta?.lastEmbeddingSyncAt,
+			lastReconsolidationAt: meta?.lastReconsolidationAt,
 		};
 	}
 
@@ -935,11 +930,11 @@ export class NanoMemEngine {
 		facets: MemoryEntry[];
 	}> {
 		return {
-			knowledge: await loadEntries(this.knowledgePath),
-			lessons: await loadEntries(this.lessonsPath),
-			events: await loadEntries(this.eventsPath),
-			preferences: await loadEntries(this.preferencesPath),
-			facets: await loadEntries(this.facetsPath),
+			knowledge: await this.view.loadEntries(this.knowledgePath),
+			lessons: await this.view.loadEntries(this.lessonsPath),
+			events: await this.view.loadEntries(this.eventsPath),
+			preferences: await this.view.loadEntries(this.preferencesPath),
+			facets: await this.view.loadEntries(this.facetsPath),
 		};
 	}
 
@@ -959,11 +954,11 @@ export class NanoMemEngine {
 	}
 
 	async getAllWork(): Promise<WorkEntry[]> {
-		return loadWork(this.workPath);
+		return this.view.loadWork(this.workPath);
 	}
 
 	async getAllEpisodes(): Promise<Episode[]> {
-		return loadEpisodes(this.episodesDir);
+		return this.view.loadEpisodes(this.episodesDir);
 	}
 
 	async runStartupMaintenance(maintenanceVersion = 3): Promise<{
@@ -991,6 +986,7 @@ export class NanoMemEngine {
 			total: number;
 		};
 	}> {
+		if (this.cfg.access) throw new Error("Unscoped maintenance disabled");
 		const [meta, v2Meta] = await Promise.all([loadMeta(this.metaPath), loadV2Meta(this.v2Paths)]);
 		const alreadyMaintained =
 			(meta.lastMaintenanceVersion ?? 0) >= maintenanceVersion &&
@@ -1005,6 +1001,12 @@ export class NanoMemEngine {
 			};
 		}
 
+		// An unbound caller may have opened a protected directory. Reject before copying any files.
+		await Promise.all([
+			...this.getMemoryPathConfigs().map(({ path }) => this.owned.loadEntries(path)),
+			this.owned.loadWork(this.workPath), this.owned.loadEpisodes(this.episodesDir),
+			this.owned.snapshot(this.v2Paths), this.readArchive(this.owned),
+		]);
 		const now = new Date().toISOString();
 		const backupPath = await this.createMaintenanceBackup(meta, v2Meta, maintenanceVersion, now);
 		const deduplicated = await this.deduplicateAll();
@@ -1097,7 +1099,7 @@ export class NanoMemEngine {
 	}
 
 	private async syncEpisodeToV2(ep: Episode): Promise<void> {
-		const { needsEmbeddingSync } = await syncEpisodeToV2(ep, this.v2Paths);
+		const { needsEmbeddingSync } = await syncEpisodeToV2(ep, this.v2Paths, this.owned);
 		if (needsEmbeddingSync && this.cfg.embeddings.enabled && this.cfg.embeddings.autoSync && this.embeddingFn) {
 			await this.syncV2Embeddings();
 		}
@@ -1113,13 +1115,14 @@ export class NanoMemEngine {
 		work: number;
 		total: number;
 	}> {
+		if (this.cfg.access) throw new Error("Unscoped maintenance disabled");
 		const [knowledge, lessons, events, prefs, facets, work] = await Promise.all([
-			loadEntries(this.knowledgePath),
-			loadEntries(this.lessonsPath),
-			loadEntries(this.eventsPath),
-			loadEntries(this.preferencesPath),
-			loadEntries(this.facetsPath),
-			loadWork(this.workPath),
+			this.owned.loadEntries(this.knowledgePath),
+			this.owned.loadEntries(this.lessonsPath),
+			this.owned.loadEntries(this.eventsPath),
+			this.owned.loadEntries(this.preferencesPath),
+			this.owned.loadEntries(this.facetsPath),
+			this.owned.loadWork(this.workPath),
 		]);
 
 		const k = deduplicateMemoryEntries(knowledge);
@@ -1132,22 +1135,22 @@ export class NanoMemEngine {
 		const hl = this.cfg.halfLife;
 		const ew = this.cfg.evictionWeights;
 		await Promise.all([
-			saveEntries(this.knowledgePath, k.deduped, this.cfg.maxEntries.knowledge, (e) =>
+			this.owned.saveEntries(this.knowledgePath, k.deduped, this.cfg.maxEntries.knowledge, (e) =>
 				utilityEntry(e, hl, ew),
 			),
-			saveEntries(this.lessonsPath, l.deduped, this.cfg.maxEntries.lessons, (e) =>
+			this.owned.saveEntries(this.lessonsPath, l.deduped, this.cfg.maxEntries.lessons, (e) =>
 				utilityEntry(e, hl, ew),
 			),
-			saveEntries(this.eventsPath, ev.deduped, this.cfg.maxEntries.events, (e) =>
+			this.owned.saveEntries(this.eventsPath, ev.deduped, this.cfg.maxEntries.events, (e) =>
 				utilityEntry(e, hl, ew),
 			),
-			saveEntries(this.preferencesPath, p.deduped, this.cfg.maxEntries.preferences, (e) =>
+			this.owned.saveEntries(this.preferencesPath, p.deduped, this.cfg.maxEntries.preferences, (e) =>
 				utilityEntry(e, hl, ew),
 			),
-			saveEntries(this.facetsPath, f.deduped, this.cfg.maxEntries.facets, (e) =>
+			this.owned.saveEntries(this.facetsPath, f.deduped, this.cfg.maxEntries.facets, (e) =>
 				utilityEntry(e, hl, ew),
 			),
-			saveWork(this.workPath, w.deduped, this.cfg.maxEntries.work, (wr) =>
+			this.owned.saveWork(this.workPath, w.deduped, this.cfg.maxEntries.work, (wr) =>
 				utilityWork(wr, this.cfg.halfLife, this.cfg.evictionWeights),
 			),
 		]);
@@ -1166,8 +1169,9 @@ export class NanoMemEngine {
 	}
 
 	async searchEntries(query: string, scope?: MemoryScope): Promise<MemoryEntry[]> {
+		if (!this.view.allowsQuery(scope)) return [];
 		await this.autoReviveRelevantArchive(query, scope);
-		const runtime = await this.buildRuntimeMemoryView();
+		const runtime = await this.buildRuntimeMemoryView(scope);
 		const tags = extractTags(query);
 		const v2Primary = runtime.v2SearchEntries
 			.map((entry) => ({
@@ -1209,6 +1213,11 @@ export class NanoMemEngine {
 		scope?: MemoryScopeV2,
 		options?: { maxItems?: number; legacyThreshold?: number; v2Threshold?: number },
 	): Promise<Array<{ id: string; location: "knowledge" | "lessons" | "events" | "preferences" | "facets" | "semantic" | "procedural" | "work" }>> {
+		if (!this.view.allowsQuery(scope)) return [];
+		if (this.cfg.access) {
+			if (this.cfg.access.origin.audience.kind === "isolated") return [];
+			scope = { ...this.cfg.defaultScope, project: this.cfg.defaultScope?.project ?? scope?.project };
+		}
 		const trimmed = query.trim();
 		const contextTags = extractTags(trimmed);
 		if (!trimmed || contextTags.length === 0) return [];
@@ -1221,7 +1230,7 @@ export class NanoMemEngine {
 		const v2Threshold = options?.v2Threshold ?? 0.8;
 		const revived: Array<{ id: string; location: "knowledge" | "lessons" | "events" | "preferences" | "facets" | "semantic" | "procedural" | "work" }> = [];
 
-		const archive = await this.exportArchive();
+		const archive = await this.readArchive(this.owned);
 		const legacyCandidates = [
 			...archive.knowledge.map((entry) => ({ entry, location: "knowledge" as const })),
 			...archive.lessons.map((entry) => ({ entry, location: "lessons" as const })),
@@ -1329,7 +1338,7 @@ export class NanoMemEngine {
 	}
 
 	async forgetEntry(id: string): Promise<boolean> {
-		return forgetMemory(this.cfg.memoryDir, id);
+		return forgetMemory(this.cfg.memoryDir, id, this.owned);
 	}
 
 	async exportAll(): Promise<{
@@ -1343,16 +1352,17 @@ export class NanoMemEngine {
 		meta: Meta;
 	}> {
 		const [knowledge, lessons, events, preferences, facets, work, episodes, meta] = await Promise.all([
-			loadEntries(this.knowledgePath),
-			loadEntries(this.lessonsPath),
-			loadEntries(this.eventsPath),
-			loadEntries(this.preferencesPath),
-			loadEntries(this.facetsPath),
-			loadWork(this.workPath),
-			loadEpisodes(this.episodesDir),
+			this.view.loadEntries(this.knowledgePath),
+			this.view.loadEntries(this.lessonsPath),
+			this.view.loadEntries(this.eventsPath),
+			this.view.loadEntries(this.preferencesPath),
+			this.view.loadEntries(this.facetsPath),
+			this.view.loadWork(this.workPath),
+			this.view.loadEpisodes(this.episodesDir),
 			loadMeta(this.metaPath),
 		]);
-		return { knowledge, lessons, events, preferences, facets, work, episodes, meta };
+		return { knowledge, lessons, events, preferences, facets, work, episodes,
+			meta: this.cfg.access ? { version: 1, totalSessions: episodes.length } : meta };
 	}
 
 	async exportArchive(): Promise<{
@@ -1365,40 +1375,36 @@ export class NanoMemEngine {
 		semantic: SemanticMemory[];
 		procedural: ProceduralMemory[];
 	}> {
-		const [knowledge, lessons, events, preferences, facets, work, semantic, procedural] = await Promise.all([
-			loadEntries(this.archiveKnowledgePath),
-			loadEntries(this.archiveLessonsPath),
-			loadEntries(this.archiveEventsPath),
-			loadEntries(this.archivePreferencesPath),
-			loadEntries(this.archiveFacetsPath),
-			loadWork(this.archiveWorkPath),
-			loadV2Semantic(this.archiveV2Paths),
-			loadV2Procedural(this.archiveV2Paths),
-		]);
-		return { knowledge, lessons, events, preferences, facets, work, semantic, procedural };
+		return this.readArchive(this.view);
 	}
 
-	async exportAllV2(): Promise<{
-		episodes: EpisodeMemory[];
-		facets: EpisodeFacet[];
-		semantic: import("./types-v2.js").SemanticMemory[];
-		procedural: ProceduralMemory[];
-		links: MemoryLink[];
-	}> {
-		const [episodes, facets, semantic, procedural, links] = await Promise.all([
-			loadV2Episodes(this.v2Paths),
-			loadV2Facets(this.v2Paths),
-			loadV2Semantic(this.v2Paths),
-			loadV2Procedural(this.v2Paths),
-			loadV2Links(this.v2Paths),
+	private async readArchive(store: MemoryStore) {
+		const [knowledge, lessons, events, preferences, facets, work, semantic, procedural] = await Promise.all([
+			store.loadEntries(this.archiveKnowledgePath),
+			store.loadEntries(this.archiveLessonsPath),
+			store.loadEntries(this.archiveEventsPath),
+			store.loadEntries(this.archivePreferencesPath),
+			store.loadEntries(this.archiveFacetsPath),
+			store.loadWork(this.archiveWorkPath),
+			store.loadV2Semantic(this.archiveV2Paths),
+			store.loadV2Procedural(this.archiveV2Paths),
 		]);
-		return { episodes, facets, semantic, procedural, links };
+		const archive = { knowledge, lessons, events, preferences, facets, work, semantic, procedural };
+		if (!this.cfg.access || (!semantic.length && !procedural.length)) return archive;
+		const [episodes, sources] = await Promise.all([store.loadV2Episodes(this.v2Paths), store.loadV2Facets(this.v2Paths)]);
+		const graph = store.projectGraph(episodes, sources, semantic, procedural, []);
+		return { ...archive, semantic: graph.semantic, procedural: graph.procedural };
+	}
+
+	async exportAllV2() {
+		return this.getV2Snapshot();
 	}
 
 	async rebuildV2Links(): Promise<{ total: number; auto: number }> {
-		const snapshot = await this.exportAllV2();
+		if (this.cfg.access) throw new Error("Unscoped maintenance disabled");
+		const snapshot = await this.owned.snapshot(this.v2Paths);
 		const nextLinks = this.materializeV2Links(snapshot.semantic, snapshot.procedural, snapshot.links);
-		await saveV2Links(this.v2Paths, nextLinks);
+		await this.owned.saveV2Links(this.v2Paths, nextLinks);
 		return {
 			total: nextLinks.length,
 			auto: nextLinks.filter((link) => link.id.startsWith(NanoMemEngine.AUTO_V2_LINK_PREFIX)).length,
@@ -1416,19 +1422,20 @@ export class NanoMemEngine {
 		procedural: number;
 		total: number;
 	}> {
+		if (this.cfg.access) throw new Error("Unscoped maintenance disabled");
 		const [knowledge, lessons, events, preferences, facets, work, archived, semantic, procedural, archivedSemantic, archivedProcedural] =
 			await Promise.all([
-				loadEntries(this.knowledgePath),
-				loadEntries(this.lessonsPath),
-				loadEntries(this.eventsPath),
-				loadEntries(this.preferencesPath),
-				loadEntries(this.facetsPath),
-				loadWork(this.workPath),
-				this.exportArchive(),
-				loadV2Semantic(this.v2Paths),
-				loadV2Procedural(this.v2Paths),
-				loadV2Semantic(this.archiveV2Paths),
-				loadV2Procedural(this.archiveV2Paths),
+				this.owned.loadEntries(this.knowledgePath),
+				this.owned.loadEntries(this.lessonsPath),
+				this.owned.loadEntries(this.eventsPath),
+				this.owned.loadEntries(this.preferencesPath),
+				this.owned.loadEntries(this.facetsPath),
+				this.owned.loadWork(this.workPath),
+				this.readArchive(this.owned),
+				this.owned.loadV2Semantic(this.v2Paths),
+				this.owned.loadV2Procedural(this.v2Paths),
+				this.owned.loadV2Semantic(this.archiveV2Paths),
+				this.owned.loadV2Procedural(this.archiveV2Paths),
 			]);
 
 		const knowledgeResult = this.partitionArchivedEntries(knowledge, now);
@@ -1443,40 +1450,40 @@ export class NanoMemEngine {
 		const hl = this.cfg.halfLife;
 		const ew = this.cfg.evictionWeights;
 		await Promise.all([
-			saveEntries(this.knowledgePath, knowledgeResult.active, this.cfg.maxEntries.knowledge, (entry) => utilityEntry(entry, hl, ew)),
-			saveEntries(this.lessonsPath, lessonsResult.active, this.cfg.maxEntries.lessons, (entry) => utilityEntry(entry, hl, ew)),
-			saveEntries(this.eventsPath, eventsResult.active, this.cfg.maxEntries.events, (entry) => utilityEntry(entry, hl, ew)),
-			saveEntries(this.preferencesPath, preferencesResult.active, this.cfg.maxEntries.preferences, (entry) => utilityEntry(entry, hl, ew)),
-			saveEntries(this.facetsPath, facetsResult.active, this.cfg.maxEntries.facets, (entry) => utilityEntry(entry, hl, ew)),
-			saveWork(this.workPath, workResult.active, this.cfg.maxEntries.work, (entry) => utilityWork(entry, this.cfg.halfLife, this.cfg.evictionWeights)),
-			saveEntries(this.archiveKnowledgePath, this.mergeArchivedEntries(archived.knowledge, knowledgeResult.archived), Infinity, (entry) =>
+			this.owned.saveEntries(this.knowledgePath, knowledgeResult.active, this.cfg.maxEntries.knowledge, (entry) => utilityEntry(entry, hl, ew)),
+			this.owned.saveEntries(this.lessonsPath, lessonsResult.active, this.cfg.maxEntries.lessons, (entry) => utilityEntry(entry, hl, ew)),
+			this.owned.saveEntries(this.eventsPath, eventsResult.active, this.cfg.maxEntries.events, (entry) => utilityEntry(entry, hl, ew)),
+			this.owned.saveEntries(this.preferencesPath, preferencesResult.active, this.cfg.maxEntries.preferences, (entry) => utilityEntry(entry, hl, ew)),
+			this.owned.saveEntries(this.facetsPath, facetsResult.active, this.cfg.maxEntries.facets, (entry) => utilityEntry(entry, hl, ew)),
+			this.owned.saveWork(this.workPath, workResult.active, this.cfg.maxEntries.work, (entry) => utilityWork(entry, this.cfg.halfLife, this.cfg.evictionWeights)),
+			this.owned.saveEntries(this.archiveKnowledgePath, this.mergeArchivedEntries(archived.knowledge, knowledgeResult.archived), Infinity, (entry) =>
 				utilityEntry(entry, hl, ew),
 			),
-			saveEntries(this.archiveLessonsPath, this.mergeArchivedEntries(archived.lessons, lessonsResult.archived), Infinity, (entry) =>
+			this.owned.saveEntries(this.archiveLessonsPath, this.mergeArchivedEntries(archived.lessons, lessonsResult.archived), Infinity, (entry) =>
 				utilityEntry(entry, hl, ew),
 			),
-			saveEntries(this.archiveEventsPath, this.mergeArchivedEntries(archived.events, eventsResult.archived), Infinity, (entry) =>
+			this.owned.saveEntries(this.archiveEventsPath, this.mergeArchivedEntries(archived.events, eventsResult.archived), Infinity, (entry) =>
 				utilityEntry(entry, hl, ew),
 			),
-			saveEntries(
+			this.owned.saveEntries(
 				this.archivePreferencesPath,
 				this.mergeArchivedEntries(archived.preferences, preferencesResult.archived),
 				Infinity,
 				(entry) => utilityEntry(entry, hl, ew),
 			),
-			saveEntries(this.archiveFacetsPath, this.mergeArchivedEntries(archived.facets, facetsResult.archived), Infinity, (entry) =>
+			this.owned.saveEntries(this.archiveFacetsPath, this.mergeArchivedEntries(archived.facets, facetsResult.archived), Infinity, (entry) =>
 				utilityEntry(entry, hl, ew),
 			),
-			saveWork(
+			this.owned.saveWork(
 				this.archiveWorkPath,
 				this.mergeArchivedWork(archived.work, workResult.archived),
 				Infinity,
 				(entry) => utilityWork(entry, this.cfg.halfLife, this.cfg.evictionWeights),
 			),
-			saveV2Semantic(this.v2Paths, semanticResult.active),
-			saveV2Procedural(this.v2Paths, proceduralResult.active),
-			saveV2Semantic(this.archiveV2Paths, this.mergeArchivedV2(archivedSemantic, semanticResult.archived)),
-			saveV2Procedural(this.archiveV2Paths, this.mergeArchivedV2(archivedProcedural, proceduralResult.archived)),
+			this.owned.saveV2Semantic(this.v2Paths, semanticResult.active),
+			this.owned.saveV2Procedural(this.v2Paths, proceduralResult.active),
+			this.owned.saveV2Semantic(this.archiveV2Paths, this.mergeArchivedV2(archivedSemantic, semanticResult.archived)),
+			this.owned.saveV2Procedural(this.archiveV2Paths, this.mergeArchivedV2(archivedProcedural, proceduralResult.archived)),
 		]);
 
 		const total =
@@ -1513,7 +1520,7 @@ export class NanoMemEngine {
 			archivePath: string,
 			location: "knowledge" | "lessons" | "events" | "preferences" | "facets",
 		): Promise<{ ok: boolean; location?: typeof location }> => {
-			const [active, archived] = await Promise.all([loadEntries(activePath), loadEntries(archivePath)]);
+			const [active, archived] = await Promise.all([this.owned.loadEntries(activePath), this.owned.loadEntries(archivePath)]);
 			const index = archived.findIndex((entry) => entry.id === id);
 			if (index < 0) return { ok: false };
 			const [entry] = archived.splice(index, 1);
@@ -1524,8 +1531,8 @@ export class NanoMemEngine {
 				revivedAt: new Date().toISOString(),
 			});
 			await Promise.all([
-				saveEntries(activePath, active, Infinity, (candidate) => utilityEntry(candidate, hl, ew)),
-				saveEntries(archivePath, archived, Infinity, (candidate) => utilityEntry(candidate, hl, ew)),
+				this.owned.saveEntries(activePath, active, Infinity, (candidate) => utilityEntry(candidate, hl, ew)),
+				this.owned.saveEntries(archivePath, archived, Infinity, (candidate) => utilityEntry(candidate, hl, ew)),
 			]);
 			return { ok: true, location };
 		};
@@ -1542,7 +1549,7 @@ export class NanoMemEngine {
 		}
 
 		{
-			const [active, archived] = await Promise.all([loadWork(this.workPath), loadWork(this.archiveWorkPath)]);
+			const [active, archived] = await Promise.all([this.owned.loadWork(this.workPath), this.owned.loadWork(this.archiveWorkPath)]);
 			const index = archived.findIndex((entry) => entry.id === id);
 			if (index >= 0) {
 				const [entry] = archived.splice(index, 1);
@@ -1553,8 +1560,8 @@ export class NanoMemEngine {
 					revivedAt: new Date().toISOString(),
 				});
 				await Promise.all([
-					saveWork(this.workPath, active, Infinity, (candidate) => utilityWork(candidate, this.cfg.halfLife, this.cfg.evictionWeights)),
-					saveWork(
+					this.owned.saveWork(this.workPath, active, Infinity, (candidate) => utilityWork(candidate, this.cfg.halfLife, this.cfg.evictionWeights)),
+					this.owned.saveWork(
 						this.archiveWorkPath,
 						archived,
 						Infinity,
@@ -1566,7 +1573,7 @@ export class NanoMemEngine {
 		}
 
 		{
-			const [active, archived] = await Promise.all([loadV2Semantic(this.v2Paths), loadV2Semantic(this.archiveV2Paths)]);
+			const [active, archived] = await Promise.all([this.owned.loadV2Semantic(this.v2Paths), this.owned.loadV2Semantic(this.archiveV2Paths)]);
 			const index = archived.findIndex((entry) => entry.id === id && !isRetired(entry));
 			if (index >= 0) {
 				const [entry] = archived.splice(index, 1);
@@ -1576,14 +1583,14 @@ export class NanoMemEngine {
 					archiveReason: undefined,
 					revivedAt: new Date().toISOString(),
 				});
-				await Promise.all([saveV2Semantic(this.v2Paths, active), saveV2Semantic(this.archiveV2Paths, archived)]);
-				await this.rebuildV2Links();
+				await Promise.all([this.owned.saveV2Semantic(this.v2Paths, active), this.owned.saveV2Semantic(this.archiveV2Paths, archived)]);
+				if (!this.cfg.access) await this.rebuildV2Links();
 				return { ok: true, location: "semantic" };
 			}
 		}
 
 		{
-			const [active, archived] = await Promise.all([loadV2Procedural(this.v2Paths), loadV2Procedural(this.archiveV2Paths)]);
+			const [active, archived] = await Promise.all([this.owned.loadV2Procedural(this.v2Paths), this.owned.loadV2Procedural(this.archiveV2Paths)]);
 			const index = archived.findIndex((entry) => entry.id === id);
 			if (index >= 0) {
 				const [entry] = archived.splice(index, 1);
@@ -1593,8 +1600,8 @@ export class NanoMemEngine {
 					archiveReason: undefined,
 					revivedAt: new Date().toISOString(),
 				});
-				await Promise.all([saveV2Procedural(this.v2Paths, active), saveV2Procedural(this.archiveV2Paths, archived)]);
-				await this.rebuildV2Links();
+				await Promise.all([this.owned.saveV2Procedural(this.v2Paths, active), this.owned.saveV2Procedural(this.archiveV2Paths, archived)]);
+				if (!this.cfg.access) await this.rebuildV2Links();
 				return { ok: true, location: "procedural" };
 			}
 		}
@@ -1725,7 +1732,7 @@ export class NanoMemEngine {
 		id: string,
 	): Promise<{ entry: MemoryEntry; entries: MemoryEntry[]; path: string; max: number } | null> {
 		for (const { path, max } of this.getMemoryPathConfigs()) {
-			const entries = await loadEntries(path);
+			const entries = await this.owned.loadEntries(path);
 			const entry = entries.find((candidate) => candidate.id === id);
 			if (entry) return { entry, entries, path, max };
 		}
@@ -1735,7 +1742,7 @@ export class NanoMemEngine {
 	private async persistEntries(path: string, entries: MemoryEntry[], max: number): Promise<void> {
 		const hl = this.cfg.halfLife;
 		const ew = this.cfg.evictionWeights;
-		await saveEntries(path, entries, max, (entry) => utilityEntry(entry, hl, ew));
+		await this.owned.saveEntries(path, entries, max, (entry) => utilityEntry(entry, hl, ew));
 	}
 
 	private filterAndCleanEntries(entries: MemoryEntry[], scope?: MemoryScope): MemoryEntry[] {
@@ -1804,7 +1811,7 @@ export class NanoMemEngine {
 
 	private proceduralToRuntimeEntry = proceduralToRuntimeEntryFn;
 
-	private async buildRuntimeMemoryView(): Promise<{
+	private async buildRuntimeMemoryView(scope?: MemoryScope): Promise<{
 		knowledge: MemoryEntry[];
 		lessons: MemoryEntry[];
 		events: MemoryEntry[];
@@ -1815,16 +1822,25 @@ export class NanoMemEngine {
 		meta: Meta;
 		v2SearchEntries: MemoryEntry[];
 	}> {
-		const [legacy, work, episodes, meta, semantic, procedural] = await Promise.all([
+		const [legacy, { semantic, procedural }] = await Promise.all([
 			this.exportAll(),
-			this.getAllWork(),
-			this.getAllEpisodes(),
-			loadMeta(this.metaPath),
-			loadV2Semantic(this.v2Paths),
-			loadV2Procedural(this.v2Paths),
+			this.cfg.access ? this.view.snapshot(this.v2Paths, false) :
+				Promise.all([this.view.loadV2Semantic(this.v2Paths), this.view.loadV2Procedural(this.v2Paths)])
+					.then(([semantic, procedural]) => ({ semantic, procedural })),
 		]);
-		const cleanSemantic = semantic.filter(isCurrentSemantic);
-		const cleanProcedural = this.filterAndCleanProcedural(procedural, "");
+		const { work, episodes, meta } = legacy;
+		const project = scope?.project ?? "";
+		const matches = (e: { scope?: MemoryScope; project?: string }) =>
+			(!project || (e.project ?? e.scope?.project) === project)
+			&& (!scope?.userId || scope.userId === e.scope?.userId)
+			&& (!scope?.agentId || scope.agentId === e.scope?.agentId)
+			&& (!scope?.branch || scope.branch === e.scope?.branch)
+			&& (!scope?.workspaceId || scope.workspaceId === e.scope?.workspaceId);
+		if (scope) for (const key of ["knowledge", "events", "facets", "lessons", "preferences"] as const) {
+			legacy[key] = legacy[key].filter(matches);
+		}
+		const cleanSemantic = semantic.filter(matches).filter(isCurrentSemantic);
+		const cleanProcedural = this.filterAndCleanProcedural(procedural.filter(matches), project);
 		const semanticEntries = cleanSemantic.map((entry) => this.semanticToRuntimeEntry(entry));
 		const proceduralEntries = cleanProcedural.map((entry) => this.proceduralToRuntimeEntry(entry));
 		const v2SignalCount = semanticEntries.length + proceduralEntries.length;
@@ -1906,6 +1922,13 @@ export class NanoMemEngine {
 		if (!this.embeddingFn || !queryText.trim()) return [];
 		const items = this.buildEmbeddingSourceItems(episodes, facets, semantic, procedural);
 		if (!items.length) return [];
+		if (this.cfg.access) {
+			const [query, ...vectors] = await this.embeddingFn([queryText, ...items.map(item => item.text)]);
+			if (!query?.length) return [];
+			this.view.recheck([...episodes, ...facets, ...semantic, ...procedural]);
+			return items.map(({ memoryId, memoryKind }, i) => ({ memoryId, memoryKind, score: cosineSimilarity(query, vectors[i] ?? []) }))
+				.filter(hit => hit.score >= 0.18).sort((a, b) => b.score - a.score).slice(0, 12);
+		}
 		await syncEmbeddingIndex(this.cfg.memoryDir, this.cfg.embeddings.model, items, this.embeddingFn);
 		const matches = await queryEmbeddingIndex(this.cfg.memoryDir, this.cfg.embeddings.model, queryText, this.embeddingFn, 12);
 		const visibleIds = new Set([

@@ -1,5 +1,5 @@
 /**
- * [WHO]: NanoMemEngine, getConfig, PROMPTS, PromptSet, renderInsightsHtml, renderFullInsightsHtml, all types
+ * [WHO]: NanoMemEngine, canRecall, getConfig, PROMPTS, PromptSet, renderInsightsHtml, renderFullInsightsHtml, all types
  * [FROM]: Re-exports from ./config.js, ./engine.js, ./i18n.js, ./insights-html.js, ./full-insights-html.js, ./types.js
  * [TO]: Consumed by packages/mem-core/src/extension.ts
  * [HERE]: packages/mem-core/src/index.ts - barrel export, public API surface for nanomem package
@@ -25,7 +25,7 @@ export {
 } from "./embedding-index.js";
 export { consolidateV2Memories } from "./consolidate-v2.js";
 export { getGraphNeighborhoodBySeeds, getRelatedSummaries, linkNewEntry, reinforceRelations } from "./linking.js";
-export { evictExpiredEntries, evictExpiredWork, filterByScope, filterPII, matchesScope } from "./privacy.js";
+export { canRecall, evictExpiredEntries, evictExpiredWork, filterByScope, filterPII, matchesScope } from "./privacy.js";
 export { compileProcedureFromEpisode } from "./procedural-v2.js";
 export { reconsolidateV2Memories } from "./reconsolidate-v2.js";
 export {

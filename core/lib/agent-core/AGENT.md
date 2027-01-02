@@ -8,7 +8,7 @@ Member List
 agent.ts: Agent class, AgentOptions, AgentLoopPolicyOptions, main agent with message loop, coordinates execution, resumes durable approval checkpoints with paired tool results, stores last run result including transition history, runtime-settable loop policy plumbing; prepareContext commits working state at provider boundaries
 agent-loop.ts: agentLoop and agentLoopContinue, agent state machine, provider context preparation and conversion, request/result telemetry, semantic transition traces, failed-turn recovery and tombstones, ordered tool scheduling, approval and steering boundaries, aggregate tool budget
 agent-loop-continuations.ts: computeRecoveryMaxTokens, createOutputTokenRecoveryMessage, createTokenBudgetContinuation, shared output continuation policy for agent loops
-agent-loop-stream-events.ts: waitForAssistantStreamEvent, shared abortable assistant-stream iterator utility for agent loops
+agent-loop-stream-events.ts: waitForAbortableOperation, waitForAssistantStream and waitForAssistantStreamEvent handle cancellation including synchronous abort during operation startup
 agent-loop-tool-execution.ts: beginToolUse, executeToolUse, skipToolCall and extractPermissionDenials, private validation, policy, permission, execution, event and per-call result handling
 agent-loop-tool-results.ts: enforceToolResultBatchSize, createInterruptedToolResults, and createSkippedToolCallLimitResults, shared aggregate tool-result budget and skipped/interrupted tool-call completion policy for agent loops
 agent-loop-tool-summaries.ts: PendingToolUseSummary, flushReadyToolUseSummaries, startToolUseSummary, shared non-blocking tool summary policy for agent loops

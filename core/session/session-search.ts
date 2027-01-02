@@ -1,9 +1,10 @@
 /**
  * [WHO]: searchSessionText, forkSearchHit - bounded, cancellable local transcript search and checked branch jump
- * [FROM]: Node streams, session-file revision snapshots, SessionManager and SessionInfo
+ * [FROM]: Audience guard, Node streams, session-file revision snapshots, SessionManager and SessionInfo
  * [TO]: The resume picker and history regressions
  * [HERE]: core/session/session-search.ts - on-demand search separate from the eager list index
  */
+import { AudienceDenied, checkJournalRecord } from "./audience.js";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { diskRevision, isSessionHeader } from "./session-file.js";
@@ -48,6 +49,7 @@ export async function searchSessionText(sessions: readonly SessionInfo[], query:
 					signal.throwIfAborted();
 					if (!line.trim()) continue;
 					const entry = JSON.parse(line) as FileEntry;
+					checkJournalRecord(entry);
 					if (!header) {
 						if (!isSessionHeader(entry) || entry.id !== session.id || (entry.version ?? 1) < 2) {
 							throw new Error("Missing stable identifiers");
@@ -55,7 +57,7 @@ export async function searchSessionText(sessions: readonly SessionInfo[], query:
 						header = true;
 						continue;
 					}
-					if (entry.type !== "message" || !entry.id) continue;
+					if (hits.length === hitLimit || entry.type !== "message" || !entry.id) continue;
 					const text = messageText(entry);
 					if (!text) continue;
 					const offset = text.toLowerCase().indexOf(needle);
@@ -63,7 +65,6 @@ export async function searchSessionText(sessions: readonly SessionInfo[], query:
 					const snippet = text.slice(Math.max(0, offset - 30), offset + 180);
 					hits.push({ session, edition, role: entry.message.role, entryId: entry.id, parentId: entry.parentId,
 						snippet: Array.from(snippet).join("").replace(/\s+/gu, " ") });
-					if (hits.length === hitLimit) break;
 				}
 			} finally {
 				reader.close();
@@ -71,10 +72,10 @@ export async function searchSessionText(sessions: readonly SessionInfo[], query:
 			}
 			if (!header || diskRevision(session.path) !== edition) throw new Error("Session changed");
 			if (hits.length === hitLimit) break;
-		} catch {
+		} catch (error) {
 			signal.throwIfAborted();
 			hits.length = start;
-			skipped++;
+			if (!(error instanceof AudienceDenied)) skipped++;
 		}
 	}
 	signal.throwIfAborted();

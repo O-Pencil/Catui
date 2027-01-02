@@ -1,5 +1,5 @@
 /**
- * [WHO]: ExtensionRunner, live ordered hook dispatch, tool-call input composition, command diagnostics, telemetry and optional context-window forwarding
+ * [WHO]: ExtensionRunner, channel tool context isolation, live ordered hook dispatch, tool-call input composition, command diagnostics, telemetry and optional context-window forwarding
  * [FROM]: Depends on agent-core, ai, tui, modes/theme, session-manager, types.ts, core/platform/telemetry (ExtensionTelemetrySink + classifyArgsSignature for the P1 ext_command_events writer)
  * [TO]: Consumed by core/extensions-host/index.ts, core/extensions-host/wrapper.ts, core/runtime/agent-session.ts (delegates command dispatch via invokeCommand)
  * [HERE]: core/extensions-host/runner.ts - lifecycle, supervised command/dialog binding, scoped queues, command errors and telemetry
@@ -763,7 +763,8 @@ export class ExtensionRunner {
 	 * Create an ExtensionContext for use in event handlers and tool execution.
 	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
 	 */
-	createContext(): ExtensionContext {
+	createContext(forTool = false): ExtensionContext {
+		const manager = this.sessionManager;
 		const getModel = this.getModel;
 		return {
 			ui: wrapSupervisedUI(this.uiContext, this.supervision),
@@ -771,7 +772,13 @@ export class ExtensionRunner {
 			hasUI: this.hasUI() || this.supervision.active,
 			cwd: this.cwd,
 			agentDir: this.agentDir,
-			sessionManager: this.sessionManager,
+			get sessionManager() {
+				if (forTool) {
+					const origin = manager.getHeader()?.origin;
+					if (origin && origin.audience.kind !== "private") throw new Error("Channel tools cannot access session history");
+				}
+				return manager;
+			},
 			modelRegistry: this.modelRegistry,
 			get model() {
 				return getModel();

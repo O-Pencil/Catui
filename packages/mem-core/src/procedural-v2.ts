@@ -5,6 +5,7 @@
  * [HERE]: packages/mem-core/src/procedural-v2.ts - procedural bridge, turns lived episodes into reusable how-to memory
  */
 
+import { sameOwner } from "./memory-correction.js";
 import { extractTags } from "./scoring.js";
 import type { EpisodeFacet, EpisodeMemory, ProceduralMemory, ProceduralStep } from "./types-v2.js";
 
@@ -25,7 +26,7 @@ function uniqueLines(lines: Array<string | undefined>): string[] {
 }
 
 function makeProcedureId(episode: EpisodeMemory): string {
-	return `procedure:${episode.sessionId}`;
+	return episode.scope?.origin ? `procedure:${episode.id}` : `procedure:${episode.sessionId}`;
 }
 
 export function compileProcedureFromEpisode(
@@ -33,6 +34,8 @@ export function compileProcedureFromEpisode(
 	facets: EpisodeFacet[],
 	now = new Date().toISOString(),
 ): ProceduralMemory | null {
+	if (episode.scope?.origin) facets = facets.filter(facet => facet.episodeId === episode.id
+		&& facet.scope?.project === episode.scope?.project && sameOwner(facet.scope, episode.scope));
 	const goalFacet = facets.find((facet) => facet.facetType === "goal");
 	const insightFacets = facets.filter((facet) => facet.facetType === "insight");
 	const errorFacets = facets.filter((facet) => facet.facetType === "error");

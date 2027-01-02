@@ -10,24 +10,14 @@ import { currentStructuralAnchor } from "./engine-scoring-v2.js";
 import { sameOwner } from "./memory-correction.js";
 import { compileProcedureFromEpisode } from "./procedural-v2.js";
 import { extractTags } from "./scoring.js";
-import {
-	loadV2Episodes,
-	loadV2Facets,
-	loadV2Links,
-	loadV2Meta,
-	loadV2Procedural,
-	saveV2Episodes,
-	saveV2Facets,
-	saveV2Links,
-	saveV2Meta,
-	saveV2Procedural,
-	type NanoMemV2Paths,
-} from "./store-v2.js";
+import { loadV2Meta, saveV2Meta, type NanoMemV2Paths } from "./store-v2.js";
+import type { MemoryStore } from "./audience-store.js";
+import { episodeKey } from "./store.js";
 import type { Episode } from "./types.js";
 import type { EpisodeFacet, EpisodeMemory, FacetKind, MemoryLink, ProceduralMemory } from "./types-v2.js";
 
 export function makeEpisodeMemoryId(ep: Episode): string {
-	return `episode:${ep.sessionId}`;
+	return `episode:${episodeKey(ep)}`;
 }
 
 export function mapEpisodeToV2(
@@ -132,12 +122,13 @@ export function mapEpisodeToV2(
 			aliases: [],
 			causalRole: facet.causalRole,
 			outcomeScore: facet.outcomeScore,
-			structuralAnchor: currentStructuralAnchor(),
+			structuralAnchor: ep.scope?.origin ? undefined : currentStructuralAnchor(),
 		};
 	});
 
 	const links = facets.map((facet) => ({
 		id: `${episodeId}->${facet.id}`,
+		...(ep.scope?.origin ? { scope: { ...ep.scope, project: ep.project } } : {}),
 		fromId: episodeId,
 		toId: facet.id,
 		type: "has-facet" as const,
@@ -179,7 +170,7 @@ export function mapEpisodeToV2(
 		derivedSemanticIds: [],
 		derivedProcedureIds: [],
 		consolidatedAt: ep.consolidated ? now : undefined,
-		structuralAnchor: currentStructuralAnchor(),
+		structuralAnchor: ep.scope?.origin ? undefined : currentStructuralAnchor(),
 	};
 
 	return { episode, facets, links };
@@ -219,12 +210,13 @@ function preserveHistory<T extends Derived>(next: T, previous?: T): T {
 export async function syncEpisodeToV2(
 	ep: Episode,
 	v2Paths: NanoMemV2Paths,
+	store: MemoryStore,
 ): Promise<{ needsEmbeddingSync: boolean }> {
 	const [episodes, facets, links, procedural, meta] = await Promise.all([
-		loadV2Episodes(v2Paths),
-		loadV2Facets(v2Paths),
-		loadV2Links(v2Paths),
-		loadV2Procedural(v2Paths),
+		store.loadV2Episodes(v2Paths),
+		store.loadV2Facets(v2Paths),
+		store.loadV2Links(v2Paths),
+		store.loadV2Procedural(v2Paths),
 		loadV2Meta(v2Paths),
 	]);
 
@@ -260,11 +252,11 @@ export async function syncEpisodeToV2(
 	}
 
 	await Promise.all([
-		saveV2Episodes(v2Paths, nextEpisodes),
-		saveV2Facets(v2Paths, nextFacets),
-		saveV2Links(v2Paths, nextLinks),
-		saveV2Procedural(v2Paths, nextProcedural),
-		saveV2Meta(v2Paths, {
+		store.saveV2Episodes(v2Paths, nextEpisodes),
+		store.saveV2Facets(v2Paths, nextFacets),
+		store.saveV2Links(v2Paths, nextLinks),
+		store.saveV2Procedural(v2Paths, nextProcedural),
+		ep.scope?.origin ? undefined : saveV2Meta(v2Paths, {
 			...meta,
 			version: 2,
 			lastMigrationAt: meta.lastMigrationAt ?? now,

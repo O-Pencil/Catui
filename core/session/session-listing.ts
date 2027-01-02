@@ -1,16 +1,17 @@
 /**
- * [WHO]: Lists session metadata, bounded search text and recent file counts
- * [FROM]: Node file streams, session header validation and session record types
+ * [WHO]: Lists session metadata, audience-checked search text and recent file counts
+ * [FROM]: Audience guard, Node file streams, session header validation and session record types
  * [TO]: SessionManager list, listAll and countTouchedSince
  * [HERE]: core/session/session-listing.ts - tolerant picker scans, independent of journal mutation
  */
 import type { AgentMessage } from "@catui/agent-core";
 import type { Message, TextContent } from "@catui/ai/types";
-import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import type { AudienceAccess } from "catui-protocol";
+import { checkJournalRecord } from "./audience.js";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { open, readdir, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { createInterface } from "node:readline";
-import { isSessionHeader } from "./session-file.js";
+import { isSessionHeader, readJournal } from "./session-file.js";
 import type { FileEntry, SessionHeader, SessionInfo, SessionListProgress } from "./session-manager.js";
 
 const SESSION_LIST_CONCURRENCY = 2;
@@ -19,14 +20,7 @@ const SESSION_FIRST_MESSAGE_MAX_CHARS = 512;
 
 function isValidSessionFile(filePath: string): boolean {
 	try {
-		const fd = openSync(filePath, "r");
-		const buffer = Buffer.alloc(512);
-		const bytesRead = readSync(fd, buffer, 0, 512, 0);
-		closeSync(fd);
-		const firstLine = buffer.toString("utf8", 0, bytesRead).split("\n")[0];
-		if (!firstLine) return false;
-		const header = JSON.parse(firstLine);
-		return isSessionHeader(header);
+		return readJournal(filePath).entries.length > 0;
 	} catch {
 		return false;
 	}
@@ -38,11 +32,10 @@ export function findMostRecentSession(sessionDir: string): string | null {
 		const files = readdirSync(sessionDir)
 			.filter((f) => f.endsWith(".jsonl"))
 			.map((f) => join(sessionDir, f))
-			.filter(isValidSessionFile)
 			.map((path) => ({ path, mtime: statSync(path).mtime }))
 			.sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
 
-		return files[0]?.path || null;
+		return files.find(file => isValidSessionFile(file.path))?.path || null;
 	} catch {
 		return null;
 	}
@@ -110,7 +103,27 @@ function getFirstMessageText(parts: string[]): string {
 	return firstMessage;
 }
 
-async function buildSessionInfo(filePath: string): Promise<SessionInfo | null> {
+async function* checkedRows(filePath: string, access?: AudienceAccess) {
+	const file = await open(filePath);
+	try {
+		for await (const line of file.readLines()) {
+			if (!line.trim()) continue;
+			let entry: FileEntry;
+			try {
+				entry = JSON.parse(line);
+			} catch (error) {
+				if (access) throw error;
+				continue;
+			}
+			checkJournalRecord(entry, access);
+			yield entry;
+		}
+	} finally {
+		await file.close();
+	}
+}
+
+async function buildSessionInfo(filePath: string, access?: AudienceAccess): Promise<SessionInfo | null> {
 	try {
 		const stats = await stat(filePath);
 		let header: SessionHeader | undefined;
@@ -119,20 +132,7 @@ async function buildSessionInfo(filePath: string): Promise<SessionInfo | null> {
 		let name: string | undefined;
 		let lastActivityTime: number | undefined;
 		const searchText = new SearchText();
-		const lineReader = createInterface({
-			input: createReadStream(filePath, { encoding: "utf8" }),
-			crlfDelay: Infinity,
-		});
-
-		for await (const line of lineReader) {
-			if (!line.trim()) continue;
-			let entry: FileEntry;
-			try {
-				entry = JSON.parse(line) as FileEntry;
-			} catch {
-				continue;
-			}
-
+		for await (const entry of checkedRows(filePath, access)) {
 			if (!header) {
 				if (!isSessionHeader(entry)) return null;
 				header = entry;
@@ -196,12 +196,12 @@ async function runWithConcurrency<T, R>(
 	return results;
 }
 
-export async function listSessions(dir: string, scope: "project" | "all", onProgress?: SessionListProgress): Promise<SessionInfo[]> {
+export async function listSessions(dir: string, scope: "project" | "all", onProgress?: SessionListProgress, access?: AudienceAccess): Promise<SessionInfo[]> {
 	try {
 		if (!existsSync(dir)) return [];
 		const dirs = scope === "project" ? [dir] : (await readdir(dir, { withFileTypes: true }))
 			.filter(entry => entry.isDirectory()).map(entry => join(dir, entry.name));
-		// Enumerate in directory order before scanning so progress has the final total.
+		// Report progress only after eligibility is known. Hidden files never contribute to totals.
 		const files: string[] = [];
 		for (const folder of dirs) {
 			try {
@@ -213,19 +213,17 @@ export async function listSessions(dir: string, scope: "project" | "all", onProg
 			}
 		}
 
-		let loaded = 0;
-		const results = await runWithConcurrency(files, SESSION_LIST_CONCURRENCY, async file => {
-			const info = await buildSessionInfo(file);
-			onProgress?.(++loaded, files.length);
-			return info;
-		});
-		return results.filter(info => info !== null).sort((a, b) => b.modified.getTime() - a.modified.getTime());
+		const results = await runWithConcurrency(files, SESSION_LIST_CONCURRENCY, file => buildSessionInfo(file, access));
+		const visible = results.filter(info => info !== null);
+		if (access) checkJournalRecord({ origin: access.origin, visibility: access.origin.audience }, access);
+		for (let i = 1; i <= visible.length; i++) onProgress?.(i, visible.length);
+		return visible.sort((a, b) => b.modified.getTime() - a.modified.getTime());
 	} catch {
 		return [];
 	}
 }
 
-export async function countRecentFiles(dir: string, sinceMs: number, concurrency: number, options?: { excludeBasename?: string }): Promise<number> {
+export async function countRecentFiles(dir: string, sinceMs: number, concurrency: number, options?: { excludeBasename?: string; access?: AudienceAccess }): Promise<number> {
 	try {
 		if (!existsSync(dir)) return 0;
 		const files = (await readdir(dir)).filter(f =>
@@ -233,11 +231,20 @@ export async function countRecentFiles(dir: string, sinceMs: number, concurrency
 		);
 		const mtimes = await runWithConcurrency(files, concurrency, async file => {
 			try {
-				return (await stat(join(dir, file))).mtimeMs;
+				const path = join(dir, file);
+				const time = (await stat(path)).mtimeMs;
+				if (time <= sinceMs) return 0;
+				let header = false;
+				for await (const row of checkedRows(path, options?.access)) {
+					if (options?.access && !header && !isSessionHeader(row)) return 0;
+					header = true;
+				}
+				return header || !options?.access ? time : 0;
 			} catch {
 				return 0;
 			}
 		});
+		if (options?.access) checkJournalRecord({ origin: options.access.origin, visibility: options.access.origin.audience }, options.access);
 		return mtimes.filter(m => m > sinceMs).length;
 	} catch {
 		return 0;

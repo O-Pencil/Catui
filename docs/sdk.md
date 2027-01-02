@@ -10,6 +10,33 @@ status: active
 
 Use `npm install catui-agent` in a Node.js host. You do not need to install a global CLI or run a separate server.
 
+## Request-only host context
+
+On the R1/R2 branch, pass ordered `TurnTailSource` functions as `turnTail` to `createAgentSession`. Each receives a frozen request with the current `sessionId` and optional abort signal. A source can return text, undefined or a promise of either. After extension context hooks, the SDK appends nonblank values as one untrusted JSON array in a user message. This works with extensions disabled. An empty array adds no message. The record stays out of session events, compaction and replay. Model replies and tool actions can still reflect it.
+
+Resolve dispatch ownership and permission from authenticated host state. Return undefined when idle. Check the dispatch again after asynchronous work and throw on stale ownership or revocation. Render each request independently, including tool continuations and retries. Clear host inputs on completion, cancellation, switch and disposal. Moving a tail preserves the preceding request bytes but may reduce reuse of later tool steps.
+
+## Protected sessions
+
+Import `createAudienceAccess` and `SessionManager` from `catui-agent/session`. Use tenant-qualified IDs and a callback that checks current membership and any grants on which the session depends. For example, these host functions prepare a fresh journal and bind it before SDK restore.
+
+```ts
+import type { Origin, Provenance } from "catui-protocol";
+import { createAgentSession, type TurnTailSource } from "catui-agent";
+import { createAudienceAccess, SessionManager } from "catui-agent/session";
+
+function start(cwd: string, journalDir: string, origin: Origin,
+  authorized: (record: Provenance) => boolean, render: TurnTailSource) {
+  const access = createAudienceAccess(origin, authorized);
+  const sessionManager = SessionManager.create(cwd, journalDir, undefined, access);
+  return createAgentSession({ cwd, sessionManager, turnTail: [render] });
+}
+```
+
+Supply the same trailing access argument to `open`, `inMemory`, `forkFrom`, `list` and `listAll` after their existing arguments. Protected journals require one exact Bot, thread, surface, channel and audience across the header and every entry. A side thread inherits its verified parent's audience. It gets its own journal. A shared memory grant never opens a different journal. Unbound pickers, local search and standalone file export exclude protected content. Registered channel tools cannot use the session manager. Keep privileged extensions, filesystem access, models, logs and tool permissions under host control.
+
+The journal format remains v3. Unlabeled sessions remain local. Missing, malformed or mixed labels fail closed in protected mode. Use fresh private storage inaccessible to older readers. On revocation, abort active work and deny future replay of affected sessions in the host callback. The SDK cannot infer which earlier answers depended on a shared input or withdraw text already sent.
+
 ## Connect an account before a conversation
 
 Create **one** `McpConnection` per account and trusted Streamable HTTP endpoint. Give each account a distinct, stable, model-visible ID (`[a-z][a-z0-9-]{0,31}`). Keep servers, redirect listeners and credential storage in the trusted host, not in a browser renderer or model input. Use HTTPS or loopback HTTP, without URL credentials, secrets or fragments.

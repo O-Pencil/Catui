@@ -1,0 +1,3 @@
+# EB01 Request ownership
+
+Baseline SDK transform returns early without a runner. A start-hook message persists and a prefix append changes the stable instructions. The existing loop transforms a disposable view after committed preparation on each model step. Compose ordered sources there, checking abort and session identity around awaits. Hosts must check dispatch ownership inside their closures and return undefined when idle. Compare request bytes against an empty-source control. A moving tail can cost reuse after the first changed byte. The baseline context-window and runtime-owner suites passed 19 tests before edits.

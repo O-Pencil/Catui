@@ -58,7 +58,8 @@ export class EventRecall {
 	private hintCount = 0;
 	private active: FeedbackEntry[] = [];
 	private eligible: FeedbackEntry[] = [];
-	selection?: { active: ActiveInjectionData; cue: CueInjectionData };
+	private selectedRows?: { active: ActiveInjectionData; cue: CueInjectionData };
+	get selection() { this.checkAccess(); return this.selectedRows; }
 
 	constructor(private root: string, private prompt: string, tokenBudget: number, readonly advisor?: AdaptiveAdvisor) {
 		this.ranking = new AdaptiveRanking(prompt, advisor?.state);
@@ -66,7 +67,19 @@ export class EventRecall {
 		this.remaining = this.reserve = Math.min(1200, Math.max(0, Math.floor(tokenBudget * 4 * 0.05)));
 	}
 
-	async prepare(entries: FeedbackEntry[]) {
+	private allowed?: (row: FeedbackEntry) => boolean;
+
+	private checkAccess(id?: string) {
+		if (!this.allowed) return;
+		const row = id && this.byId.get(id);
+		if (!(row ? this.allowed(row) : this.eligible.every(this.allowed))) throw new Error("Memory access revoked");
+	}
+
+	async prepare(entries: FeedbackEntry[], allowed?: (row: FeedbackEntry) => boolean) {
+		if (allowed || this.allowed) {
+			if (this.allowed || this.eligible.length || this.advisor) throw new Error("Use a fresh event reader for protected memory");
+			this.allowed = allowed;
+		}
 		this.eligible = entries;
 		for (const entry of entries) {
 			this.byId.set(entry.id, entry);
@@ -96,12 +109,14 @@ export class EventRecall {
 	}
 
 	async lookup(id: string) {
+		this.checkAccess();
 		const entry = this.eligible.find(row => row.id === id);
 		if (!entry || !("kind" in entry) || this.stale.has(id)) return;
 		if (entry.triggers?.files?.length && !await freshnessCheck(this.root)(entry.triggers.files)) {
 			this.stale.add(id);
 			return;
 		}
+		this.checkAccess();
 		if (this.stale.has(id)) return;
 		return { entry, text: [`[${entry.kind}]`, ...new Set(describe(entry).filter(Boolean))].join("\n") };
 	}
@@ -118,17 +133,20 @@ export class EventRecall {
 	}
 
 	boost(id: string) {
+		this.checkAccess(id);
 		if (this.stale.has(id)) return -1;
 		if (this.priority?.entry.id === id) return 2 + 0.4 * (this.ranking.weight(this.priority.reason) - 1);
 		return this.ranking.boost(id);
 	}
 
 	signal(id: string): Signal {
+		this.checkAccess(id);
 		if (this.priority?.entry.id === id) return this.priority.reason;
 		return this.signals.get(id) ?? (this.ranking.score(id) >= 0.2 ? "semantic" : "rank");
 	}
 
 	reason(id: string) {
+		this.checkAccess(id);
 		if (this.stale.has(id)) return "source changed, revalidate";
 		if (this.priority?.entry.id === id) return "task " + this.priority.reason;
 		if (this.ranking.score(id) >= 0.55) return "task semantic match";
@@ -164,11 +182,11 @@ export class EventRecall {
 			this.shown.add(target);
 		}
 		this.active = Object.values(active).flat().filter(entry => !this.stale.has(entry.id));
-		this.selection = { active, cue };
+		this.selectedRows = { active, cue };
 		for (const entry of this.active) this.shown.add(entry.id);
 	}
 
-	exposed() { return this.active; }
+	exposed() { this.checkAccess(); return this.active; }
 
 	private match(keys: string[], diagnostic?: string): Hit | undefined {
 		const scores = new Map<string, Hit>();
@@ -241,6 +259,7 @@ export class EventRecall {
 	}
 
 	preflight(reasons: string[], advice?: Advice) {
+		this.checkAccess();
 		if (this.priority) reasons.push("Without " + this.priority.entry.id + " · next ranked match " + (this.priority.alternative ?? "none"));
 		const trial = this.advisor?.experiment.result();
 		if (trial) reasons.push("Trial " + trial.arm + " " + trial.id);
@@ -252,6 +271,7 @@ export class EventRecall {
 	}
 
 	async queue(callId: string, keys: string[], diagnostic?: string) {
+		this.checkAccess();
 		const full = () => this.hints.has(callId) || this.hintCount >= 3 || this.remaining < 160;
 		const next = full() ? undefined : await this.advisor?.next();
 		for (const [call, hint] of this.hints) {
@@ -280,6 +300,7 @@ export class EventRecall {
 
 	/** Context events contain cloned messages. Preserve the original journal and tool status. */
 	context(messages: Message[], expose: (entries: FeedbackEntry[]) => void, reasons: string[]) {
+		this.checkAccess();
 		if (!this.hints.size) return;
 		let changed = false;
 		const result = messages.map(message => {

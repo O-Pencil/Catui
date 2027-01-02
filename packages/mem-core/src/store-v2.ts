@@ -1,11 +1,13 @@
 /**
- * [WHO]: V2_PATHS, loadV2*, saveV2*, appendV2Episode, appendV2Facet
+ * [WHO]: getV2Paths and unbound loadV2* and saveV2* for local tables
  * [FROM]: Depends on node:path, ./store.js, ./types.js, ./types-v2.js
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/store-v2.ts - persistence layer for NanoMem v2 layered memory (episode/facet/semantic/procedural/state/link stores)
  */
 
 import { join } from "node:path";
+import { hasLabels } from "./privacy.js";
+import type { MemoryScope } from "./types.js";
 import { readJson, writeJson } from "./store.js";
 import type {
 	EpisodeFacet,
@@ -47,52 +49,65 @@ export function getV2Paths(memoryDir: string): NanoMemV2Paths {
 	};
 }
 
+/** Unbound table helpers cannot publish labeled rows or replace protected partitions. */
+async function localRows<T extends { scope?: MemoryScope }>(path: string): Promise<T[]> {
+	const rows = await readJson<T[]>(path, []);
+	if (rows.some(row => hasLabels(row.scope))) throw new Error("Use an audience-bound NanoMemEngine");
+	return rows;
+}
+
+async function saveLocal<T extends { scope?: MemoryScope }>(path: string, rows: T[]) {
+	await localRows(path);
+	if (rows.some(row => hasLabels(row.scope))) throw new Error("Use an audience-bound NanoMemEngine");
+	await writeJson(path, rows);
+}
+
 export async function loadV2Episodes(paths: NanoMemV2Paths): Promise<EpisodeMemory[]> {
-	return readJson<EpisodeMemory[]>(paths.episodesPath, []);
+	return localRows<EpisodeMemory>(paths.episodesPath);
 }
 
 export async function saveV2Episodes(paths: NanoMemV2Paths, episodes: EpisodeMemory[]): Promise<void> {
-	await writeJson(paths.episodesPath, episodes);
+	await saveLocal(paths.episodesPath, episodes);
 }
 
 export async function loadV2Facets(paths: NanoMemV2Paths): Promise<EpisodeFacet[]> {
-	return readJson<EpisodeFacet[]>(paths.facetsPath, []);
+	return localRows<EpisodeFacet>(paths.facetsPath);
 }
 
 export async function saveV2Facets(paths: NanoMemV2Paths, facets: EpisodeFacet[]): Promise<void> {
-	await writeJson(paths.facetsPath, facets);
+	await saveLocal(paths.facetsPath, facets);
 }
 
 export async function loadV2Semantic(paths: NanoMemV2Paths): Promise<SemanticMemory[]> {
-	return readJson<SemanticMemory[]>(paths.semanticPath, []);
+	return localRows<SemanticMemory>(paths.semanticPath);
 }
 
 export async function saveV2Semantic(paths: NanoMemV2Paths, semantic: SemanticMemory[]): Promise<void> {
-	await writeJson(paths.semanticPath, semantic);
+	await saveLocal(paths.semanticPath, semantic);
 }
 
 export async function loadV2Procedural(paths: NanoMemV2Paths): Promise<ProceduralMemory[]> {
-	return readJson<ProceduralMemory[]>(paths.proceduralPath, []);
+	return localRows<ProceduralMemory>(paths.proceduralPath);
 }
 
 export async function saveV2Procedural(paths: NanoMemV2Paths, procedural: ProceduralMemory[]): Promise<void> {
-	await writeJson(paths.proceduralPath, procedural);
+	await saveLocal(paths.proceduralPath, procedural);
 }
 
 export async function loadV2State(paths: NanoMemV2Paths): Promise<StateMemory[]> {
-	return readJson<StateMemory[]>(paths.statePath, []);
+	return localRows<StateMemory>(paths.statePath);
 }
 
 export async function saveV2State(paths: NanoMemV2Paths, state: StateMemory[]): Promise<void> {
-	await writeJson(paths.statePath, state);
+	await saveLocal(paths.statePath, state);
 }
 
 export async function loadV2Links(paths: NanoMemV2Paths): Promise<MemoryLink[]> {
-	return readJson<MemoryLink[]>(paths.linksPath, []);
+	return localRows<MemoryLink>(paths.linksPath);
 }
 
 export async function saveV2Links(paths: NanoMemV2Paths, links: MemoryLink[]): Promise<void> {
-	await writeJson(paths.linksPath, links);
+	await saveLocal(paths.linksPath, links);
 }
 
 export async function loadV2Meta(paths: NanoMemV2Paths): Promise<V2Meta> {

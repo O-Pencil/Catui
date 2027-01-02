@@ -16,7 +16,11 @@ export function waitForAbortableOperation<T>(
 	valueOrPromise: T | Promise<T>,
 	signal?: AbortSignal,
 ): Promise<AbortableOperationResult<T>> {
-	if (signal?.aborted) return Promise.resolve({ type: "aborted" });
+	if (signal?.aborted) {
+		// An operation can synchronously trigger abort before returning a rejecting promise.
+		void Promise.resolve(valueOrPromise).catch(() => {});
+		return Promise.resolve({ type: "aborted" });
+	}
 	return new Promise((resolve, reject) => {
 		const cleanup = () => {
 			signal?.removeEventListener("abort", onAbort);
