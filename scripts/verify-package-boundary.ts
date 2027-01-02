@@ -45,7 +45,7 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_MAIN = join(REPO, "dist", "main.js");
 const PUBLIC_PACKAGES: PublicPackageSpec[] = [
 	{ name: "catui-protocol", path: "packages/protocol", hostRange: "^0.1.1" },
-	{ name: "catui-mem", path: "packages/mem-core", hostRange: "^1.1.2", requiredExports: [".", "./extension"] },
+	{ name: "catui-mem", path: "packages/mem-core", hostRange: "^1.1.3", requiredExports: [".", "./extension"] },
 ];
 const INTERNAL_LIBS: InternalLibSpec[] = [
 	{ name: "@catui/ai", path: "core/lib/ai", entry: "dist/index.js" },
