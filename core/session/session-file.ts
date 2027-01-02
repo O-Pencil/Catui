@@ -1,9 +1,11 @@
 /**
- * [WHO]: readJournal, recoverSessionCopy and SessionWriter for strictly validated session files and guarded appends
- * [FROM]: node:fs, node:crypto, proper-lockfile and session-manager file types
+ * [WHO]: readJournal, recoverSessionCopy and SessionWriter for audience-bound, strictly validated session files and guarded appends
+ * [FROM]: Audience binding, node:fs, node:crypto, proper-lockfile and session-manager file types
  * [TO]: SessionManager and the offline recovery CLI
  * [HERE]: core/session/session-file.ts - on-disk JSONL boundary
  */
+import type { AudienceAccess } from "catui-protocol";
+import { checkJournalRecord } from "./audience.js";
 import { randomUUID } from "node:crypto";
 import {
 	appendFileSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync,
@@ -51,7 +53,7 @@ function validate(entry: FileEntry, header: SessionHeader | undefined, seen: Set
 }
 
 /** Read an immutable snapshot. Stop at the first broken link rather than silently splicing branches. */
-export function readJournal(path: string, salvage = false): Journal {
+export function readJournal(path: string, salvage = false, access?: AudienceAccess): Journal {
 	const edition = diskRevision(path);
 	if (!edition) return { entries: [] };
 	const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -82,6 +84,8 @@ export function readJournal(path: string, salvage = false): Journal {
 		let entry: FileEntry;
 		try { entry = JSON.parse(text); }
 		catch { fail(line, "malformed JSON"); break; }
+		// Authorization failure is never salvageable as a shorter transcript.
+		if (entry && typeof entry === "object") checkJournalRecord(entry, access);
 		const reason = validate(entry, entries[0] as SessionHeader | undefined, seen);
 		if (reason) { fail(line, reason); break; }
 		entries.push(entry);
@@ -95,9 +99,9 @@ export function serializeEntries(entries: readonly FileEntry[]): string {
 }
 
 /** Fork only the intact prefix to an exclusive destination. The source never acquires a writer. */
-export function recoverSessionCopy(source: string, destination: string): { count: number; damage?: string } {
+export function recoverSessionCopy(source: string, destination: string, access?: AudienceAccess): { count: number; damage?: string } {
 	if (!destination.endsWith(".jsonl")) throw new Error("Choose a new .jsonl destination.");
-	const { entries, damage } = readJournal(source, true);
+	const { entries, damage } = readJournal(source, true, access);
 	const header = entries[0];
 	if (!isSessionHeader(header)) throw new Error(damage ?? "Cannot recover without a session header.");
 	if (damage && entries.length === 1) throw new Error(damage + " No complete entries to recover.");

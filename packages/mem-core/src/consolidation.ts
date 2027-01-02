@@ -11,7 +11,7 @@ import { reportDiagnostic } from "./diagnostics.js";
 import { PROMPTS } from "./i18n.js";
 import { parseLlmJson } from "./llm-json.js";
 import { extractTags } from "./scoring.js";
-import { deriveNameFromContent, deriveSummaryFromContent } from "./store.js";
+import { deriveNameFromContent, deriveSummaryFromContent, episodeKey } from "./store.js";
 import type { Episode, LlmFn, MemoryEntry } from "./types.js";
 
 function makeId(): string {
@@ -39,6 +39,13 @@ export async function consolidateEpisodes(
 
 	if (options?.signal?.aborted) {
 		throw new Error("AbortError");
+	}
+	if (cfg.access) {
+		const sources = unconsolidated.map(ep => "episode:" + episodeKey(ep));
+		for (const entry of newEntries) {
+			entry.scope = unconsolidated[0].scope;
+			entry.sourceEpisodeIds = sources;
+		}
 	}
 	for (const ep of unconsolidated) ep.consolidated = true;
 	return newEntries;

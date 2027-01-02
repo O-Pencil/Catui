@@ -11,6 +11,8 @@ Host-only rich runtime, UI, and session-control types remain in `core/`.
 `src/index.ts`: Public barrel for `catui-protocol`; re-exports protocol
 domains.
 
+`src/audience.ts`: Origin, Audience, Visibility, Provenance and AudienceAccess shared by journal and memory readers.
+
 `src/tools.ts`: Tool runtime, permission, result, update callback, and
 registration contracts.
 

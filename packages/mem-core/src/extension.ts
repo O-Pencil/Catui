@@ -354,7 +354,12 @@ function buildMemoryRecallInjection(
 	return lines.join("\n");
 }
 
-function getDreamConfig(ctx?: ExtensionContext) {
+function getDreamConfig(ctx?: ExtensionContext & {
+	getSettings?(): { nanomem?: {
+		autoDream?: { enabled?: boolean; minHours?: number; minSessions?: number; scanIntervalMinutes?: number };
+		dream?: { lockStaleMinutes?: number };
+	} } | undefined;
+}) {
 	const settings = ctx?.getSettings?.();
 	const s = settings?.nanomem;
 	return {

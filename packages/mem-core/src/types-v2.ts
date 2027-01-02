@@ -8,11 +8,7 @@
 import type { MemoryScope } from "./types.js";
 import type { MemoryTriggers } from "./event-signals.js";
 
-export interface MemoryScopeV2 extends MemoryScope {
-	project?: string;
-	workspaceId?: string;
-	branch?: string;
-}
+export interface MemoryScopeV2 extends MemoryScope {}
 
 export type MemoryKind = "episode" | "facet" | "semantic" | "procedural" | "state";
 
@@ -214,6 +210,7 @@ export interface StateMemory extends BaseMemoryV2 {
 }
 
 export interface MemoryLink {
+	scope?: MemoryScope;
 	id: string;
 	fromId: string;
 	toId: string;

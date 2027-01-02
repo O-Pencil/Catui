@@ -265,13 +265,13 @@ nanomem insights [--output <path>]  # Generate HTML report
 - `reconsolidate-v2.ts` - Verified promotion and scoped deduplication
 - `procedural-v2.ts` - Draft procedures derived from episode evidence
 - `types-v2.ts` - Layered records with optional verification history and triggers
-- `protocol-shim.d.ts` - Local ambient types for the published extension lifecycle
 - `test/event-memory.test.ts`, `test/memory-correction.test.ts`, `test/recall-feedback.test.ts` - Lifecycle, correction, and attribution regression coverage
 - `engine-recall-select.ts` - Recall entry selection and budget allocation for progressive recall
 - `full-insights-sections.ts` - Claude-style parallel insight section generation for comprehensive reports
 - `config.ts` - Configuration management
 - `types.ts` - All type definitions
-- `store.ts` - JSON persistence layer
+- `audience-store.ts` - MemoryStore binds readable and exact writable partitions and checks graph endpoints
+- `store.ts` - JSON persistence layer and partitioned episode keys
 - `extraction.ts` - Memory extraction (LLM + heuristic)
 - `consolidation.ts` - Episode consolidation
 - `scoring.ts` - Retrieval and ranking algorithms

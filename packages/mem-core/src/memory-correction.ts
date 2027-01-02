@@ -6,6 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { filterPII } from "./privacy.js";
+import { isDeepStrictEqual } from "node:util";
 import type { ExtractedItem, MemoryEntry, MemoryScope } from "./types.js";
 import type { SemanticMemory } from "./types-v2.js";
 
@@ -13,7 +14,9 @@ type RuleTables = { knowledge: MemoryEntry[]; preferences: MemoryEntry[]; semant
 type Rule = MemoryEntry | SemanticMemory;
 
 export function sameOwner(a?: MemoryScope, b?: MemoryScope): boolean {
-	return a?.agentId === b?.agentId && a?.userId === b?.userId;
+	return a?.agentId === b?.agentId && a?.userId === b?.userId
+		&& a?.workspaceId === b?.workspaceId && a?.branch === b?.branch
+		&& isDeepStrictEqual(a?.origin, b?.origin) && isDeepStrictEqual(a?.visibility, b?.visibility);
 }
 
 export function isRetired(entry: SemanticMemory): boolean {

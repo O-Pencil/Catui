@@ -1,6 +1,6 @@
 /**
  * [WHO]: Barrel for catui-protocol, the stable protocol surface for extensions
- * [FROM]: Re-exports the per-protocol modules (tools + lifecycle + commands + hooks + flags today; themes/permissions in later P3 checkpoints)
+ * [FROM]: Re-exports the per-protocol modules (audience + tools + lifecycle + commands + hooks + flags today; themes/permissions in later P3 checkpoints)
  * [TO]: Consumed by third-party extensions, packages/mem-core, packages/soul-core, and the host (adopting these contracts)
  * [HERE]: packages/protocol/src/index.ts - protocol public entry
  *
@@ -9,6 +9,7 @@
  * host-adapter, tool-runtime, a2a-bridge, memory/soul providers — see evolution/PARP.md.
  */
 
+export type * from "./audience.js";
 export * from "./tools.js";
 export * from "./lifecycle.js";
 export * from "./commands.js";

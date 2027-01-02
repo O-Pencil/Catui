@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "catui-protocol";
+import type { ExtensionAPI, ExtensionContext, HookEventName, HookHandler } from "catui-protocol";
 import { getConfig } from "./config.js";
 import { NanoMemEngine } from "./engine.js";
 import { forgetLearning, loadLearning, learningReport } from "./adaptive/learning.js";
@@ -119,10 +119,15 @@ export function memoryPolicy(host: ExtensionAPI) {
 	});
 
 	// Default-deny new commands, tools and hooks in read-only mode.
-	const api: Pick<ExtensionAPI, "registerCommand" | "registerTool" | "on"> = {
+	// Catui consumes return values for context and prompt hooks.
+	type MemoryHooks = {
+		on(event: HookEventName, handler: (...args: Parameters<HookHandler<ExtensionContext>>) => unknown): void;
+	};
+	const hooks = host as MemoryHooks;
+	const api: Pick<ExtensionAPI, "registerCommand" | "registerTool"> & MemoryHooks = {
 		on(event, handler) {
 			if (readOnly && !["before_agent_start", "tool_call", "tool_result", "context"].includes(event)) return;
-			host.on(event, async (eventData, ctx) => {
+			hooks.on(event, async (eventData, ctx) => {
 				if (state.paused) return;
 				return track(Promise.resolve(handler(eventData, ctx)));
 			});

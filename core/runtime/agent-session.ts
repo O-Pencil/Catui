@@ -669,6 +669,7 @@ class AgentSessionBase {
    * Call this when completely done with the session.
    */
   dispose(): void {
+    if (this.agent.state.isStreaming) this.agent.abort();
     this._subAgentBackend?.live.dispose();
     this._shells.dispose();
     this._mcpToolsFactory = undefined;
@@ -690,6 +691,7 @@ class AgentSessionBase {
 
   /** Full agent state */
   get state(): AgentState {
+    this.sessionManager.assertAccess();
     return this.agent.state;
   }
 
@@ -785,6 +787,7 @@ class AgentSessionBase {
 
   /** All messages including custom types like BashExecutionMessage */
   get messages(): AgentMessage[] {
+    this.sessionManager.assertAccess();
     return this.agent.state.messages;
   }
 
@@ -863,6 +866,7 @@ class AgentSessionBase {
    * @throws Error if no model selected or no API key available (when not streaming)
    */
   async prompt(text: string, options?: PromptOptions): Promise<void> {
+    this.sessionManager.assertAccess();
     if (!this.isStreaming) await this._eventHandler.waitForCompletion();
     if (!this._resourcesDiscovered) await this.extendResourcesFromExtensions("startup");
     const _promptStart = performance.now();

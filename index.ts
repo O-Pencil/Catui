@@ -14,6 +14,7 @@ export {
 } from "./core/runtime/catui-agent.js";
 export {
   type CreateAgentSessionOptions,
+  type TurnTailSource,
   type CreateAgentSessionResult,
   createAgentSession,
   createBashTool,

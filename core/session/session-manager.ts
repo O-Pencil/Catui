@@ -1,9 +1,11 @@
 /**
- * [WHO]: SessionManager class, guarded session persistence, branching, forking and append rollback
+ * [WHO]: SessionManager class, audience-bound session persistence, branching, forking and append rollback
  * [FROM]: Session history, bounded listing, journal I/O, agent context and message types
  * [TO]: Consumed by index.ts, main.ts, core/runtime/sdk.ts, core/runtime/agent-session.ts, modes/interactive/interactive-mode.ts, modes/acp/acp-mode.ts, cli/session-picker.ts, modes/interactive/components/session-selector.ts, extensions/optional/export-html/index.ts, extensions/builtin/team/index.ts, extensions/builtin/interview/index.ts, and test files
  * [HERE]: core/session/session-manager.ts - session state persistence to JSONL
  */
+import type { AudienceAccess, Provenance } from "catui-protocol";
+import { checkJournalRecord, journalLabels } from "./audience.js";
 import type { AgentMessage } from "@catui/agent-core";
 import type { ImageContent, Message, TextContent } from "@catui/ai/types";
 import { randomUUID } from "crypto";
@@ -20,7 +22,7 @@ import { countRecentFiles, findMostRecentSession, listSessions } from "./session
 export { buildSessionContext, CURRENT_SESSION_VERSION, getLatestCompactionEntry, migrateSessionEntries } from "./session-history.js";
 export { findMostRecentSession } from "./session-listing.js";
 
-export interface SessionHeader {
+export interface SessionHeader extends Partial<Provenance> {
 	type: "session";
 	version?: number; // v1 sessions don't have this
 	id: string;
@@ -33,7 +35,7 @@ export interface NewSessionOptions {
 	parentSession?: string;
 }
 
-export interface SessionEntryBase {
+export interface SessionEntryBase extends Partial<Provenance> {
 	type: string;
 	id: string;
 	parentId: string | null;
@@ -198,7 +200,7 @@ export type ReadonlySessionManager = Pick<
 >;
 
 /** Exported for compaction.test.ts */
-export function parseSessionEntries(content: string): FileEntry[] {
+export function parseSessionEntries(content: string, access?: AudienceAccess): FileEntry[] {
 	const entries: FileEntry[] = [];
 	for (const line of content.trim().split("\n")) {
 		if (!line.trim()) continue;
@@ -209,6 +211,7 @@ export function parseSessionEntries(content: string): FileEntry[] {
 		}
 	}
 
+	for (const entry of entries) checkJournalRecord(entry, access);
 	return entries;
 }
 
@@ -226,8 +229,8 @@ function getDefaultSessionDir(cwd: string, ctx: AgentDirContext = defaultAgentDi
 }
 
 /** Exported for testing */
-export function loadEntriesFromFile(filePath: string): FileEntry[] {
-	const snapshot = readJournal(filePath, true);
+export function loadEntriesFromFile(filePath: string, access?: AudienceAccess): FileEntry[] {
+	const snapshot = readJournal(filePath, true, access);
 	return snapshot.damage ? [] : snapshot.entries;
 }
 
@@ -259,7 +262,7 @@ export class SessionManager {
 	private leafId: string | null = null;
 	private agentCtx: AgentDirContext;
 
-	private constructor(cwd: string, sessionDir: string, sessionFile: string | undefined, persist: boolean, agentCtx: AgentDirContext = defaultAgentDirContext()) {
+	private constructor(cwd: string, sessionDir: string, sessionFile: string | undefined, persist: boolean, agentCtx: AgentDirContext = defaultAgentDirContext(), private readonly access?: AudienceAccess) {
 		this.cwd = cwd;
 		this.sessionDir = sessionDir;
 		this.persist = persist;
@@ -273,6 +276,11 @@ export class SessionManager {
 		} else {
 			this.newSession();
 		}
+	}
+
+	/** Open and append enforce a single immutable label. Recheck the live grant on every projection. */
+	assertAccess(): void {
+		if (this.access) checkJournalRecord(this.fileEntries[0], this.access);
 	}
 
 	/** Check policy before every subsequent session change, including local forks. */
@@ -293,7 +301,7 @@ export class SessionManager {
 	/** Check the target and guard before another owner interrupts an active turn. */
 	prepareSessionFile(sessionFile: string): () => void {
 		const path = resolve(sessionFile);
-		const journal = readJournal(path);
+		const journal = readJournal(path, false, this.access);
 		const writer = new SessionWriter(path, journal);
 		if (!journal.entries.length) {
 			return () => {
@@ -309,6 +317,7 @@ export class SessionManager {
 		const migrated = migrateToCurrentVersion(journal.entries);
 		return () => {
 			writer.assertCurrent();
+			for (const row of journal.entries) checkJournalRecord(row, this.access);
 			this.releaseSessionFile();
 			this.writer = writer;
 			this.sessionFile = path;
@@ -322,6 +331,7 @@ export class SessionManager {
 	newSession(options?: NewSessionOptions): string | undefined {
 		const timestamp = new Date().toISOString();
 		const header: SessionHeader = {
+			...journalLabels(this.access),
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
 			id: randomUUID(),
@@ -330,6 +340,7 @@ export class SessionManager {
 			parentSession: options?.parentSession,
 		};
 		this.sessionGuard?.(header.id, header);
+		checkJournalRecord(header, this.access);
 		this.releaseSessionFile();
 		this.writer = undefined;
 		this.sessionId = header.id;
@@ -349,6 +360,12 @@ export class SessionManager {
 		this.labelsById.clear();
 		this.leafId = null;
 		for (const entry of this.fileEntries) {
+			if (this.access) {
+				Object.freeze(entry.origin!.audience);
+				Object.freeze(entry.origin);
+				Object.freeze(entry.visibility);
+				Object.freeze(entry);
+			}
 			if (entry.type === "session") continue;
 			this.byId.set(entry.id, entry);
 			this.leafId = entry.id;
@@ -373,14 +390,17 @@ export class SessionManager {
 	}
 
 	getSessionId(): string {
+		this.assertAccess();
 		return this.sessionId;
 	}
 
 	getSessionFile(): string | undefined {
+		this.assertAccess();
 		return this.sessionFile;
 	}
 
 	_persist(entry: SessionEntry): void {
+		checkJournalRecord(entry, this.access);
 		if (!this.persist || !this.sessionFile) return;
 
 		this.writer ??= new SessionWriter(resolve(this.sessionFile));
@@ -399,6 +419,7 @@ export class SessionManager {
 	}
 
 	private _appendEntry(entry: SessionEntry): string {
+		if (this.access) entry = Object.freeze({ ...entry, ...journalLabels(this.access) });
 		const previousLeaf = this.leafId;
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
@@ -496,14 +517,17 @@ export class SessionManager {
 	// =========================================================================
 
 	getLeafId(): string | null {
+		this.assertAccess();
 		return this.leafId;
 	}
 
 	getLeafEntry(): SessionEntry | undefined {
+		this.assertAccess();
 		return this.leafId ? this.byId.get(this.leafId) : undefined;
 	}
 
 	getEntry(id: string): SessionEntry | undefined {
+		this.assertAccess();
 		return this.byId.get(id);
 	}
 
@@ -511,6 +535,7 @@ export class SessionManager {
 	 * Get all direct children of an entry.
 	 */
 	getChildren(parentId: string): SessionEntry[] {
+		this.assertAccess();
 		const children: SessionEntry[] = [];
 		for (const entry of this.byId.values()) {
 			if (entry.parentId === parentId) {
@@ -524,6 +549,7 @@ export class SessionManager {
 	 * Get the label for an entry, if any.
 	 */
 	getLabel(id: string): string | undefined {
+		this.assertAccess();
 		return this.labelsById.get(id);
 	}
 
@@ -533,6 +559,7 @@ export class SessionManager {
 	 * Pass undefined or empty string to clear the label.
 	 */
 	appendLabelChange(targetId: string, label: string | undefined): string {
+		this.assertAccess();
 		if (!this.byId.has(targetId)) {
 			throw new Error(`Entry ${targetId} not found`);
 		}
@@ -545,6 +572,7 @@ export class SessionManager {
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
 	 */
 	getBranch(fromId?: string): SessionEntry[] {
+		this.assertAccess();
 		const startId = fromId ?? this.leafId;
 		return branchPath(startId ? this.byId.get(startId) : undefined, this.byId);
 	}
@@ -554,13 +582,14 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildSessionContext(): SessionContext {
-		return buildSessionContext(this.getEntries(), this.leafId, this.byId);
+		return buildSessionContext(this.getEntries(), this.leafId, this.byId, this.access);
 	}
 
 	/**
 	 * Get session header.
 	 */
 	getHeader(): SessionHeader | null {
+		this.assertAccess();
 		return this.fileEntries.find(e => e.type === "session") ?? null;
 	}
 
@@ -570,6 +599,7 @@ export class SessionManager {
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 */
 	getEntries(): SessionEntry[] {
+		this.assertAccess();
 		return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
 	}
 
@@ -593,6 +623,7 @@ export class SessionManager {
 	 * are not modified or deleted.
 	 */
 	branch(branchFromId: string): void {
+		this.assertAccess();
 		if (!this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
@@ -605,6 +636,7 @@ export class SessionManager {
 	 * Use this when navigating to re-edit the first user message.
 	 */
 	resetLeaf(): void {
+		this.assertAccess();
 		this.leafId = null;
 	}
 
@@ -614,6 +646,7 @@ export class SessionManager {
 	 * context from the abandoned conversation path.
 	 */
 	branchWithSummary(branchFromId: string | null, summary: string, details?: unknown, fromHook?: boolean): string {
+		this.assertAccess();
 		if (branchFromId !== null && !this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
@@ -646,6 +679,7 @@ export class SessionManager {
 		const newSessionFile = join(this.getSessionDir(), `${fileTimestamp}_${newSessionId}.jsonl`);
 
 		const header: SessionHeader = {
+			...journalLabels(this.access),
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
 			id: newSessionId,
@@ -662,10 +696,11 @@ export class SessionManager {
 		const labels = [...this.labelsById].filter(([targetId]) => ids.has(targetId));
 		for (const [targetId, label] of labels) {
 			const id = generateId(ids);
-			entries.push({ type: "label", id, parentId, timestamp: new Date().toISOString(), targetId, label });
+			entries.push({ ...journalLabels(this.access), type: "label", id, parentId, timestamp: new Date().toISOString(), targetId, label });
 			ids.add(id);
 			parentId = id;
 		}
+		for (const row of entries) checkJournalRecord(row, this.access);
 		const writer = this.persist ? new SessionWriter(resolve(newSessionFile)) : undefined;
 		writer?.write(serializeEntries(entries), true);
 		this.releaseSessionFile();
@@ -684,9 +719,9 @@ export class SessionManager {
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.catui/agents/<id>/sessions/<encoded-cwd>/).
 	 * @param ctx Optional agent directory context. If omitted, uses default context.
 	 */
-	static create(cwd: string, sessionDir?: string, ctx: AgentDirContext = defaultAgentDirContext()): SessionManager {
+	static create(cwd: string, sessionDir?: string, ctx: AgentDirContext = defaultAgentDirContext(), access?: AudienceAccess): SessionManager {
 		const dir = sessionDir ?? getDefaultSessionDir(cwd, ctx);
-		return new SessionManager(cwd, dir, undefined, true, ctx);
+		return new SessionManager(cwd, dir, undefined, true, ctx, access);
 	}
 
 	/**
@@ -695,9 +730,9 @@ export class SessionManager {
 	 * @param sessionDir Optional session directory for /new or /branch. If omitted, derives from file's parent.
 	 * @param ctx Optional agent directory context.
 	 */
-	static open(path: string, sessionDir?: string, ctx: AgentDirContext = defaultAgentDirContext()): SessionManager {
+	static open(path: string, sessionDir?: string, ctx: AgentDirContext = defaultAgentDirContext(), access?: AudienceAccess): SessionManager {
 		const dir = sessionDir ?? resolve(path, "..");
-		const manager = new SessionManager(process.cwd(), dir, path, true, ctx);
+		const manager = new SessionManager(process.cwd(), dir, path, true, ctx, access);
 		manager.cwd = manager.getHeader()?.cwd ?? process.cwd();
 		return manager;
 	}
@@ -718,8 +753,8 @@ export class SessionManager {
 	}
 
 	/** Create an in-memory session (no file persistence) */
-	static inMemory(cwd: string = process.cwd(), ctx: AgentDirContext = defaultAgentDirContext()): SessionManager {
-		return new SessionManager(cwd, "", undefined, false, ctx);
+	static inMemory(cwd: string = process.cwd(), ctx: AgentDirContext = defaultAgentDirContext(), access?: AudienceAccess): SessionManager {
+		return new SessionManager(cwd, "", undefined, false, ctx, access);
 	}
 
 	/**
@@ -730,8 +765,8 @@ export class SessionManager {
 	 * @param sessionDir Optional session directory. If omitted, uses default for targetCwd.
 	 * @param ctx Optional agent directory context.
 	 */
-	static forkFrom(sourcePath: string, targetCwd: string, sessionDir?: string, ctx: AgentDirContext = defaultAgentDirContext()): SessionManager {
-		const {entries: sourceEntries} = readJournal(sourcePath);
+	static forkFrom(sourcePath: string, targetCwd: string, sessionDir?: string, ctx: AgentDirContext = defaultAgentDirContext(), access?: AudienceAccess): SessionManager {
+		const {entries: sourceEntries} = readJournal(sourcePath, false, access);
 		if (sourceEntries.length === 0) {
 			throw new Error(`Cannot fork: source session file is empty or invalid: ${sourcePath}`);
 		}
@@ -743,8 +778,9 @@ export class SessionManager {
 
 		if ((sourceHeader.version ?? 1) > CURRENT_SESSION_VERSION) throw new Error("This session requires a newer version of Catui.");
 		migrateToCurrentVersion(sourceEntries);
-		const manager = SessionManager.create(targetCwd, sessionDir, ctx);
+		const manager = SessionManager.create(targetCwd, sessionDir, ctx, access);
 		manager.fileEntries = [{ ...manager.getHeader()!, parentSession: resolve(sourcePath) }, ...sourceEntries.slice(1)];
+		manager.assertAccess();
 		manager.writer = new SessionWriter(resolve(manager.sessionFile!));
 		manager.writer.write(serializeEntries(manager.fileEntries), true);
 		manager.flushed = true;
@@ -759,8 +795,8 @@ export class SessionManager {
 	 * @param onProgress Optional callback for progress updates (loaded, total)
 	 * @param ctx Optional agent directory context.
 	 */
-	static async list(cwd: string, sessionDir?: string, onProgress?: SessionListProgress, ctx: AgentDirContext = defaultAgentDirContext()): Promise<SessionInfo[]> {
-		return listSessions(sessionDir ?? getDefaultSessionDir(cwd, ctx), "project", onProgress);
+	static async list(cwd: string, sessionDir?: string, onProgress?: SessionListProgress, ctx: AgentDirContext = defaultAgentDirContext(), access?: AudienceAccess): Promise<SessionInfo[]> {
+		return listSessions(sessionDir ?? getDefaultSessionDir(cwd, ctx), "project", onProgress, access);
 	}
 
 	/**
@@ -768,8 +804,8 @@ export class SessionManager {
 	 * @param onProgress Optional callback for progress updates (loaded, total)
 	 * @param ctx Optional agent directory context.
 	 */
-	static async listAll(onProgress?: SessionListProgress, ctx: AgentDirContext = defaultAgentDirContext()): Promise<SessionInfo[]> {
-		return listSessions(join(ctx.path, "sessions"), "all", onProgress);
+	static async listAll(onProgress?: SessionListProgress, ctx: AgentDirContext = defaultAgentDirContext(), access?: AudienceAccess): Promise<SessionInfo[]> {
+		return listSessions(join(ctx.path, "sessions"), "all", onProgress, access);
 	}
 
 	/**
@@ -782,14 +818,15 @@ export class SessionManager {
 		sinceMs: number,
 		options?: { sessionDir?: string; excludeBasename?: string; concurrency?: number; ctx?: AgentDirContext },
 	): Promise<number> {
-		return SessionManager.countTouchedSince(cwd, sinceMs, options);
+		this.assertAccess();
+		return SessionManager.countTouchedSince(cwd, sinceMs, { ...options, access: this.access });
 	}
 
-	/** Count files by modification time without reading message content. */
+	/** Count accessible journals by modification time. */
 	static async countTouchedSince(
 		cwd: string,
 		sinceMs: number,
-		options?: { sessionDir?: string; excludeBasename?: string; concurrency?: number; ctx?: AgentDirContext },
+		options?: { access?: AudienceAccess; sessionDir?: string; excludeBasename?: string; concurrency?: number; ctx?: AgentDirContext },
 	): Promise<number> {
 		const dir = options?.sessionDir ?? getDefaultSessionDir(cwd, options?.ctx);
 		return countRecentFiles(dir, sinceMs, options?.concurrency ?? 64, options);

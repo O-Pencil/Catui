@@ -1,13 +1,23 @@
 /**
- * [WHO]: filterPII, filterByScope, evictExpiredEntries, evictExpiredWork
- * [FROM]: Depends on ./scoring.js, ./types.js
+ * [WHO]: canRecall, filterPII, filterByScope, evictExpiredEntries, evictExpiredWork
+ * [FROM]: Depends on catui-protocol AudienceAccess, ./scoring.js, ./types.js
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/privacy.ts - scope isolation, TTL enforcement, PII filtering
  */
 
 
+import type { AudienceAccess } from "catui-protocol";
 import { daysSince } from "./scoring.js";
 import type { MemoryEntry, MemoryScope, WorkEntry } from "./types.js";
+
+export function canRecall(scope: MemoryScope | undefined, access: AudienceAccess): boolean {
+	if (!scope?.origin || !scope.visibility || scope.agentId !== scope.origin.agentId) return false;
+	return scope.agentId === access.origin.agentId && access.canRead({ origin: scope.origin, visibility: scope.visibility });
+}
+
+export function hasLabels(scope?: MemoryScope): boolean {
+	return !!scope && typeof scope === "object" && ("origin" in scope || "visibility" in scope);
+}
 
 const PII_PATTERNS = [
 	/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g, // email

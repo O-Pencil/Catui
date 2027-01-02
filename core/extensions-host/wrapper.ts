@@ -1,5 +1,5 @@
 /**
- * [WHO]: wrapRegisteredTool()
+ * [WHO]: wrapRegisteredTool() requests a tool-specific context
  * [FROM]: Depends on agent-core, extensions/runner, extensions/types
  * [TO]: Consumed by core/extensions-host/index.ts
  * [HERE]: core/extensions-host/wrapper.ts - wraps RegisteredTool into AgentTool
@@ -26,7 +26,7 @@ export function wrapRegisteredTool(registeredTool: RegisteredTool, runner: Exten
 		validateInput: definition.validateInput,
 		maxResultSizeChars: definition.maxResultSizeChars,
 		execute: (toolCallId, params, signal, onUpdate) =>
-			definition.execute(toolCallId, params, signal, onUpdate, runner.createContext()),
+			definition.execute(toolCallId, params, signal, onUpdate, runner.createContext(true)),
 	} as AgentTool;
 }
 

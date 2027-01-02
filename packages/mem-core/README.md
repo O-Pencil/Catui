@@ -22,6 +22,14 @@
 npm install catui-mem
 ```
 
+### Audience-bound engine
+
+The R2 branch accepts `new NanoMemEngine({ memoryDir, access, defaultScope })`. Use a live `AudienceAccess` from the host and bind the applicable project, user, workspace and branch in `defaultScope`. Keep the directory private and serialize all writers. Use a fresh directory separate from older readers and the ordinary local extension. There is no import or backfill.
+
+The engine derives the Bot and default visibility from the bound origin. A protected reader ignores unlabeled records and incomplete labels. Local callers continue using unlabeled records. Named shared facts require a prior host grant and remain read-only to recipients. Writes require exact origin, ownership and visibility. Isolated audiences have no learning or shared access. A query cannot change the bound reader.
+
+Protected recall computes embeddings over authorized candidates in memory and skips the global recall snapshot. Use a fresh event reader per request. Persistent embedding sync returns zero. Directory-wide maintenance, deduplication, archiving and link rebuilding are disabled. Consolidation needs a single project. Unbound V2 table helpers reject labeled rows. The store still writes multiple files separately. The host must supervise errors and avoid concurrent writers.
+
 ### Using the Catui extension
 
 The extension builds a fresh local index on each request. When a tool reveals

@@ -1,10 +1,11 @@
 /**
  * [WHO]: Public session subpath exports for session persistence and entry types
- * [FROM]: Re-exports core/session/session-manager.js
+ * [FROM]: Re-exports core/session/session-manager.js and core/session/audience.js
  * [TO]: Consumed by advanced SDK users importing @catui/agent/session
  * [HERE]: session.ts - package subpath entry for session APIs
  */
 
+export { createAudienceAccess } from "./core/session/audience.js";
 export {
   type BranchSummaryEntry,
   buildSessionContext,
