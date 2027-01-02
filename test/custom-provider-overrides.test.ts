@@ -71,6 +71,20 @@ describe("custom provider overrides", () => {
     assert.equal(limits.maxTokens, 8000);
   });
 
+  it("seeds 1M-context / 64k-output defaults when no limits are reported", async () => {
+    const defaultsPath = join(dir, "defaults-models.json");
+    await saveCustomProtocolProviderConfig(defaultsPath, CUSTOM_ANTHROPIC_PROVIDER, {
+      baseUrl: "https://example.invalid/v1",
+      modelName: "kimi-k2",
+    });
+    const raw = JSON.parse(readFileSync(defaultsPath, "utf-8")) as {
+      providers: Record<string, { models: Array<Record<string, unknown>> }>;
+    };
+    const model = raw.providers[CUSTOM_ANTHROPIC_PROVIDER]?.models?.[0];
+    assert.equal(model?.contextWindow, 1_000_000);
+    assert.equal(model?.maxTokens, 65_536);
+  });
+
   it("rejects empty baseUrl and modelName", async () => {
     await assert.rejects(
       saveCustomProtocolProviderConfig(modelsPath, CUSTOM_OPENAI_PROVIDER, {

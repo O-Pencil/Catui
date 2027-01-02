@@ -7,6 +7,7 @@
 import type { AgentMessage } from "@catui/agent-core";
 import { dirname } from "node:path";
 import type { AssistantMessage, Model } from "@catui/ai/types";
+import { DEFAULT_PROVIDER_MAX_OUTPUT_TOKENS } from "../model/custom-providers.js";
 import type { ContextUsage } from "../extensions-host/index.js";
 import { getLatestCompactionEntry, type SessionEntry } from "../session/session-manager.js";
 import { calculateContextTokens, estimateContextTokens } from "../session/compaction/index.js";
@@ -155,7 +156,7 @@ export function getContextUsage(messages: AgentMessage[], model: Model<any> | un
     // The last provider usage already includes the instructions and tool definitions.
     const measured = estimate.usageTokens > 0;
     const tokens = estimate.tokens + (measured ? 0 : fixed + schemas.toolTokens);
-    const output = Math.min(32000, model.maxTokens, contextWindow);
+    const output = Math.min(DEFAULT_PROVIDER_MAX_OUTPUT_TOKENS, model.maxTokens, contextWindow);
     return { tokens, contextWindow, percent: 100 * tokens / contextWindow, budget: {
       system, project: projectTokens, sources, extensions, tools: schemas.toolTokens,
       visible: schemas.visible.length, deferred: schemas.deferred,

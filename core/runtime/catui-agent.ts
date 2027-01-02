@@ -25,6 +25,7 @@ import {
 import { AuthStorage } from "../platform/config/auth-storage.js";
 import { SessionManager } from "../session/session-manager.js";
 import { ModelRegistry } from "../model-registry.js";
+import { DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW, DEFAULT_CUSTOM_MODEL_MAX_TOKENS } from "../model/custom-providers.js";
 import type { Api, Model } from "@catui/ai/types";
 import type { ThinkingLevel } from "@catui/agent-core";
 
@@ -222,8 +223,8 @@ export class CatuiAgent {
             reasoning: false,
             input: ["text"],
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
+            contextWindow: DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW,
+            maxTokens: DEFAULT_CUSTOM_MODEL_MAX_TOKENS,
           }],
         });
         const registered = registry.find(provider, modelId);

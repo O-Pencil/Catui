@@ -27,6 +27,7 @@ import { clearConfigValueCache, resolveConfigValue, resolveHeaders } from "./pla
 import { discoverModels, getDiscoveryProtocol, type DiscoveryResult, type DiscoveredModel } from "./model/discovery.js";
 import { DiscoveryCache } from "./model/discovery-cache.js";
 import { lookupKnownModel, UNKNOWN_MODEL_DEFAULTS } from "./model/known-models.js";
+import { DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW, DEFAULT_CUSTOM_MODEL_MAX_TOKENS } from "./model/custom-providers.js";
 
 const Ajv = (AjvModule as any).default || AjvModule;
 
@@ -635,8 +636,8 @@ export class ModelRegistry {
 					reasoning: modelDef.reasoning ?? false,
 					input: (modelDef.input ?? ["text"]) as ("text" | "image")[],
 					cost: modelDef.cost ?? defaultCost,
-					contextWindow: modelDef.contextWindow ?? 128000,
-					maxTokens: modelDef.maxTokens ?? 16384,
+					contextWindow: modelDef.contextWindow ?? DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW,
+					maxTokens: modelDef.maxTokens ?? DEFAULT_CUSTOM_MODEL_MAX_TOKENS,
 					headers,
 					agentLoopFramework: normalizeAgentLoopFramework(modelDef.agentLoopFramework),
 					compat: modelDef.compat,
@@ -999,8 +1000,8 @@ export class ModelRegistry {
 			id: trimmed,
 			name: displayName,
 			input: ["text"],
-			contextWindow: 256000,
-			maxTokens: 8192,
+			contextWindow: DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW,
+			maxTokens: DEFAULT_CUSTOM_MODEL_MAX_TOKENS,
 		});
 
 		data.providers[providerKey] = {

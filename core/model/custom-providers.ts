@@ -14,6 +14,12 @@ export const CUSTOM_ANTHROPIC_PROVIDER = "custom-anthropic";
 export const CUSTOM_OPENAI_PROVIDER = "custom-openai";
 /** Nonsecret compatibility credential for SDKs requiring a nonempty key. */
 export const NO_AUTH_API_KEY = "catui-no-auth";
+/** Context window assumed for BYOK / custom models when the endpoint reports none. */
+export const DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW = 1_000_000;
+/** Max output tokens assumed alongside DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW. */
+export const DEFAULT_CUSTOM_MODEL_MAX_TOKENS = 65_536;
+/** Request output ceiling mirroring DEFAULT_MAX_OUTPUT_TOKENS in core/lib/ai/src/providers/simple-options.ts. */
+export const DEFAULT_PROVIDER_MAX_OUTPUT_TOKENS = 131_072;
 const DEFAULT_CUSTOM_MODEL_NAME = "custom-model";
 const CUSTOM_PROVIDER_CONFIG_VERSION = 2;
 
@@ -94,8 +100,8 @@ function createCustomModelDefinition(
 		name: normalizedModelName,
 		api: definition.api,
 		input: definition.defaultInput,
-		contextWindow: overrides?.contextWindow ?? 256000,
-		maxTokens: overrides?.maxTokens ?? 32768,
+		contextWindow: overrides?.contextWindow ?? DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW,
+		maxTokens: overrides?.maxTokens ?? DEFAULT_CUSTOM_MODEL_MAX_TOKENS,
 		...(overrides?.compat ? { compat: overrides.compat } : {}),
 	};
 }
