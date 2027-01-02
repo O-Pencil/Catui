@@ -248,6 +248,8 @@ nanomem insights [--output <path>]  # Generate HTML report
 ## Files Reference
 
 - `index.ts` - Barrel export (public API surface)
+- `embedded.ts` - Host-controlled read-only recall, approved learning and exclusive write markers
+- `test/embedded.test.ts` - Disabled behavior, recall comparisons, isolation and failure checks
 - `engine.ts` - Main engine facade class (~2400 lines), orchestrates subsystems
 - `engine-scoring-v2.ts` - Shared V2 score breakdowns for multilingual task tags and structural proximity
 - `engine-injection-text.ts` - Injection text formatting and conversation preference detection

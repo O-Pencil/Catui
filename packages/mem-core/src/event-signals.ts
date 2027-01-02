@@ -1,5 +1,5 @@
 /**
- * [WHO]: Bounded task and tool keys, workspace references and freshness checks
+ * [WHO]: Credential-safe transcript lines, task and tool keys, workspace references and freshness checks
  * [FROM]: Node path and filesystem metadata, local text scoring
  * [TO]: Event recall and NanoMem's stored trigger fields
  * [HERE]: packages/mem-core/src/event-signals.ts
@@ -23,6 +23,11 @@ const sensitive = /password|secret|token|api_?key|credential|authorization/i;
 export function redactCredentials(text: string): string {
 	return text.replace(/\b(?:sk-|gh[pousr]_|github_pat_|Bearer\s+)[\w._+/=-]{12,}/gi, "[redacted]")
 		.replace(/\b(password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*["']?[^\s,"']+/gi, "$1=[redacted]");
+}
+
+export function transcriptLine(role: string, text: string): string | undefined {
+	if ((role !== "user" && role !== "assistant") || !text.trim()) return;
+	return (role === "user" ? "User: " : "Assistant: ") + redactCredentials(text.trim().replace(/[\r\n\u2028\u2029]+/g, " "));
 }
 
 export function taskTags(prompt: string): string[] {

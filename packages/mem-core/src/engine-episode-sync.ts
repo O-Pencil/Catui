@@ -1,6 +1,6 @@
 /**
  * [WHO]: Maps and syncs episodes without erasing verified outcomes or reviving retired procedures
- * [FROM]: Node structural comparison, V2 store and types, scope ownership, procedural compilation, scoring and structural anchors
+ * [FROM]: Node structural comparison, settled store writes, V2 types, scope ownership, procedural compilation, scoring and structural anchors
  * [TO]: Consumed by engine.ts (saveEpisode, runStartupMaintenance)
  * [HERE]: packages/mem-core/src/engine-episode-sync.ts - episode-to-V2 sync and mapping
  */
@@ -12,7 +12,7 @@ import { compileProcedureFromEpisode } from "./procedural-v2.js";
 import { extractTags } from "./scoring.js";
 import { loadV2Meta, saveV2Meta, type NanoMemV2Paths } from "./store-v2.js";
 import type { MemoryStore } from "./audience-store.js";
-import { episodeKey } from "./store.js";
+import { episodeKey, finishWrites } from "./store.js";
 import type { Episode } from "./types.js";
 import type { EpisodeFacet, EpisodeMemory, FacetKind, MemoryLink, ProceduralMemory } from "./types-v2.js";
 
@@ -217,7 +217,7 @@ export async function syncEpisodeToV2(
 		store.loadV2Facets(v2Paths),
 		store.loadV2Links(v2Paths),
 		store.loadV2Procedural(v2Paths),
-		loadV2Meta(v2Paths),
+		ep.scope?.origin ? undefined : loadV2Meta(v2Paths),
 	]);
 
 	const now = new Date().toISOString();
@@ -251,7 +251,7 @@ export async function syncEpisodeToV2(
 		mapped.episode.derivedProcedureIds = [compiledProcedure.id];
 	}
 
-	await Promise.all([
+	await finishWrites([
 		store.saveV2Episodes(v2Paths, nextEpisodes),
 		store.saveV2Facets(v2Paths, nextFacets),
 		store.saveV2Links(v2Paths, nextLinks),
@@ -259,7 +259,7 @@ export async function syncEpisodeToV2(
 		ep.scope?.origin ? undefined : saveV2Meta(v2Paths, {
 			...meta,
 			version: 2,
-			lastMigrationAt: meta.lastMigrationAt ?? now,
+			lastMigrationAt: meta?.lastMigrationAt ?? now,
 		}),
 	]);
 

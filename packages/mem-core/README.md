@@ -30,6 +30,36 @@ The engine derives the Bot and default visibility from the bound origin. A prote
 
 Protected recall computes embeddings over authorized candidates in memory and skips the global recall snapshot. Use a fresh event reader per request. Persistent embedding sync returns zero. Directory-wide maintenance, deduplication, archiving and link rebuilding are disabled. Consolidation needs a single project. Unbound V2 table helpers reject labeled rows. The store still writes multiple files separately. The host must supervise errors and avoid concurrent writers.
 
+### Embedded memory
+
+Use the package root with extensions disabled. Supply a private absolute directory dedicated to this format, a project and a live, authenticated `AudienceAccess`. The engine derives the Bot and audience from that binding. Keep other writers and legacy readers out of this directory. Leave an unverified host store under its original owner.
+
+```ts
+import { openEmbeddedMemory } from "catui-mem";
+import type { AudienceAccess } from "catui-protocol";
+
+async function start(enabled: boolean, memoryDir: string, project: string,
+  access: AudienceAccess, prompt: string) {
+  const memory = openEmbeddedMemory(enabled && { memoryDir, project, access });
+  return memory?.begin(prompt);
+}
+```
+
+Disabled returns undefined. Register no source in that case. Otherwise use `turn.context` as an async request-tail source. It reads current authorized memories each time, with no archive revival, semantic candidate query, global scoring hints, tool instructions or system prompt changes. There is no tool-event adapter. Call `turn.discard()` on cancellation. Read-only is the default. Its `finish()` releases the turn and `consolidate()` rejects.
+
+For learning supply `mode: "learn"` and an explicit `llm` with the exported `LlmFn` signature. Isolated audiences cannot learn. Require separate approval for every completed exchange before calling the following operation.
+
+```ts
+await turn.finish({
+  approved: true, completed: true,
+  messages: [{ role: "user", text: visibleRequest }, { role: "assistant", text: visibleReply }],
+});
+```
+
+Pass alternating pairs of approved visible text only. The host must exclude derived context, tool logs and hidden reasoning before flattening. The library rejects extra message fields, unexpected roles and request-tail envelopes, and masks credentials. Supplying an approved `workSummary` also requests work extraction and saves that summary as an episode. No raw exchange is used as an episode. Await `memory.consolidate(signal)` separately when wanted. The existing engine threshold still applies.
+
+Every learning operation acquires an exclusive file in the dedicated directory. Overlapping readers reject if a write is active or the revision changes during recall. On success the owner renames `.embedded-writing` to `.embedded-revision`. A failure before any table write releases the marker. An interrupted or failed mutation leaves it in place and blocks further use. Never expire or delete that marker to resume. Stop all owners and restore a verified, consistent backup offline. This detects interrupted participating writers and does not guarantee atomic multi-file persistence against power loss or outside writes.
+
 ### Using the Catui extension
 
 The extension builds a fresh local index on each request. When a tool reveals

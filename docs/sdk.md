@@ -16,6 +16,16 @@ On the R1/R2 branch, pass ordered `TurnTailSource` functions as `turnTail` to `c
 
 Resolve dispatch ownership and permission from authenticated host state. Return undefined when idle. Check the dispatch again after asynchronous work and throw on stale ownership or revocation. Render each request independently, including tool continuations and retries. Clear host inputs on completion, cancellation, switch and disposal. Moving a tail preserves the preceding request bytes but may reduce reuse of later tool steps.
 
+## Observing a serialized dispatch
+
+The [typed host example](in-flight.mts) uses the public session subscription and getters. It adds no SDK export. Pass the active dispatches for one Bot to `readInFlight`, with the observer's turn ID when running. A waiting lane can inspect the authorized predecessor. Keep the returned snapshots internal to the authorized request. They grant no rights.
+
+Wrap the existing prompt promise in `observeDispatch`. Supply a current-worker check and abort the host's loss signal on cancellation, disposal, disconnect or replacement. A fresh dispatch needs a fresh signal and subscription. Let the promise settle across retries and compaction. Only pass approved opaque IDs for turns, resources and handoff references. Supply confirmed touches from the result owner and live holds from the resource owner. An empty list reports no confirmed references. Omit unknown progress. Without coverage, report unavailable and withhold the affected view.
+
+Use `mailboxContext` inside an R1 source after checking current ownership. Read the live mailbox on each request and pass the host-verified predecessor result at dequeue. Its remaining items are opaque work references. Tag delivered items immediately. The SDK's pending count has no mailbox provenance and is excluded. A missing mailbox throws, a private-only update returns undefined, and an arrival during streaming waits for the next model request. No continuation means only the host can show it.
+
+For [embedded memory](../packages/mem-core/README.md#embedded-memory), use the open turn's async `context` as another source. Bind it to the same authenticated dispatch and clear it on settlement.
+
 ## Protected sessions
 
 Import `createAudienceAccess` and `SessionManager` from `catui-agent/session`. Use tenant-qualified IDs and a callback that checks current membership and any grants on which the session depends. For example, these host functions prepare a fresh journal and bind it before SDK restore.

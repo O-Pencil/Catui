@@ -1,12 +1,12 @@
 /**
- * [WHO]: consolidateEpisodes, extractFactsFromEpisodes, extractLessonsFromEpisodes
+ * [WHO]: consolidateEpisodes, extractFactsFromEpisodes, extractLessonsFromEpisodes and strict embedded failures
  * [FROM]: Depends on ./config.js, ./diagnostics.js, ./i18n.js, ./llm-json.js, ./scoring.js, ./store.js, ./types.js
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/consolidation.ts - episodic→semantic consolidation, heart of multi-store memory model
  */
 
 
-import type { NanomemConfig } from "./config.js";
+import { embeddedWrite, type NanomemConfig } from "./config.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { PROMPTS } from "./i18n.js";
 import { parseLlmJson } from "./llm-json.js";
@@ -108,6 +108,7 @@ async function llmConsolidation(
 			};
 		});
 	} catch (err) {
+		if (cfg[embeddedWrite]) throw err;
 		reportDiagnostic({
 			source: "mem-core.consolidate",
 			severity: "warning",

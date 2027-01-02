@@ -1,7 +1,7 @@
 /**
  * [WHO]: NanoMemEngine class - unified facade for scoped memory CRUD, corrections, injection and consolidation
  * [FROM]: Node filesystem, config, audience-store, stores, event signals, memory correction, extraction, update, privacy, scoring and engine-* modules
- * [TO]: Consumed by packages/mem-core/src/index.ts, extension.ts, cli.ts, test/*
+ * [TO]: Consumed by packages/mem-core/src/index.ts, embedded.ts, extension.ts, cli.ts, test/*
  * [HERE]: packages/mem-core/src/engine.ts - facade layer composing all memory subsystems via thin delegation wrappers
  */
 
@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { forgetMemory } from "./forget-memory.js";
 import type { MemoryTriggers } from "./event-signals.js";
 import { guardCorrections, isCurrentSemantic, isRetired, needsCorrectionLookup, prepareCorrections, sameOwner } from "./memory-correction.js";
-import { getConfig, type NanomemConfig } from "./config.js";
+import { embeddedWrite, getConfig, type NanomemConfig } from "./config.js";
 import { consolidateEpisodes } from "./consolidation.js";
 import { consolidateV2Memories } from "./consolidate-v2.js";
 import {
@@ -27,7 +27,7 @@ import { PROMPTS } from "./i18n.js";
 import { linkNewEntry } from "./linking.js";
 import { evictExpiredEntries, evictExpiredWork, filterByScope, filterPII } from "./privacy.js";
 import { daysSince, extractTags, scoreEntry, tagOverlap } from "./scoring.js";
-import { loadMeta, writeJson } from "./store.js";
+import { finishWrites, loadMeta, writeJson } from "./store.js";
 import { MemoryStore } from "./audience-store.js";
 import { deduplicateMemoryEntries, deduplicateWorkEntries } from "./dedup.js";
 import { buildFullInsightsReport } from "./full-insights.js";
@@ -199,7 +199,7 @@ export class NanoMemEngine {
 
 		const hl = this.cfg.halfLife;
 		const ew = this.cfg.evictionWeights;
-		await Promise.all([
+		await finishWrites([
 			this.owned.saveEntries(this.knowledgePath, knowledge, this.cfg.maxEntries.knowledge, (e) => utilityEntry(e, hl, ew)),
 			this.owned.saveEntries(this.lessonsPath, lessons, this.cfg.maxEntries.lessons, (e) => utilityEntry(e, hl, ew)),
 			this.owned.saveEntries(this.eventsPath, events, this.cfg.maxEntries.events, (e) => utilityEntry(e, hl, ew)),
@@ -437,7 +437,7 @@ export class NanoMemEngine {
 
 		const hl = this.cfg.halfLife;
 		const ew = this.cfg.evictionWeights;
-		await Promise.all([
+		await finishWrites([
 			this.owned.saveEntries(this.knowledgePath, knowledge, this.cfg.maxEntries.knowledge, (e) => utilityEntry(e, hl, ew)),
 			this.owned.saveEntries(this.lessonsPath, lessons, this.cfg.maxEntries.lessons, (e) => utilityEntry(e, hl, ew)),
 			this.owned.saveEntries(this.eventsPath, events, this.cfg.maxEntries.events, (e) => utilityEntry(e, hl, ew)),
@@ -455,7 +455,7 @@ export class NanoMemEngine {
 			episode.derivedSemanticIds = [...new Set([...(episode.derivedSemanticIds ?? []), ...derived])];
 			episode.consolidatedAt = episode.consolidatedAt ?? new Date().toISOString();
 		}
-		await Promise.all([
+		await finishWrites([
 			this.owned.saveV2Episodes(this.v2Paths, v2Episodes),
 			this.owned.saveV2Semantic(this.v2Paths, nextSemantic),
 		]);
@@ -545,9 +545,9 @@ export class NanoMemEngine {
 			selection.graphContext = selection.graphContext.filter(node => node.entry.id !== trial.id);
 		}
 		if (this.cfg.access) this.view.recheck([...eligibleRows, ...knowledge, ...lessons, ...historical, ...prefs, ...legacyFacets, ...allWork, ...allEpisodes]);
-		this.publishRecallSnapshot(selection, project, contextTags, options?.onSelection, events);
+		if (!this.cfg.access || options?.onSelection) this.publishRecallSnapshot(selection, project, contextTags, options?.onSelection, events);
 		const p = PROMPTS[this.cfg.locale] ?? PROMPTS.en;
-		return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p);
+		return this.buildProgressiveInjectionText(selection.active, selection.cue, selection.allEntries, selection.graphContext, p, !!this.cfg[embeddedWrite]);
 	}
 
 	// ─── Recall snapshot for eval collection ──────────────────
