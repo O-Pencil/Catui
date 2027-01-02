@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.38] - 2027-01-02
+
+### Added
+- feat(harness): port heuristic-learning phase 0/1 prototype into Catui scripts (#42) - self-contained `scripts/heuristic-learning/` runner and `heuristic-learning-e2e` CLI, codex CLI model channel, pricing/redaction helpers, 15-test suite and plan doc; adds `quickjs-emscripten-core` and `@jitl/quickjs-wasmfile-release-sync` devDependencies.
+- docs(plans): harness-innovation follow-up, cost-estimation design, token-usage baseline sources and live pricing plan entries for H-01/H-02.
+
+### Fixed
+- fix(byok): raise default custom-model limits (#43) - custom/BYOK model defaults now 1,000,000 context / 65,536 output; setup fallback 128,000 / 16,384 when `/models` omits limits; default request output reserve 131,072. Docs and tests updated.
+
 ## [1.2.37] - 2026-12-30
 
 ### Added
