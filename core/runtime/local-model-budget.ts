@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import type { StreamFn } from "@catui/agent-core";
 import type { ToolExposure } from "./tool-exposure.js";
 import type { Model } from "@catui/ai/types";
-import { CUSTOM_OPENAI_PROVIDER, getDeclaredContextWindow, NO_AUTH_API_KEY } from "../model/custom-providers.js";
+import { CUSTOM_OPENAI_PROVIDER, DEFAULT_PROVIDER_MAX_OUTPUT_TOKENS, getDeclaredContextWindow, NO_AUTH_API_KEY } from "../model/custom-providers.js";
 import { inspectOpenAIModels } from "../model/discovery.js";
 import { countFreeTokenFixedTokens } from "../model/freetoken-capacity.js";
 
@@ -60,7 +60,7 @@ export function createLocalModelStream(stream: StreamFn, now = Date.now, exposur
     }
     if (options?.signal?.aborted) return stream(model, context, options);
     // Match the default in @catui/ai's buildBaseOptions, not the model's output ceiling.
-    const output = Math.min(options?.maxTokens || 32000, model.maxTokens);
+    const output = Math.min(options?.maxTokens || DEFAULT_PROVIDER_MAX_OUTPUT_TOKENS, model.maxTokens);
     if (fixedTokens !== undefined && fixedTokens + output > model.contextWindow) {
       throw new Error(
         `Local model request cannot fit: fixed system instructions and tool definitions ` +

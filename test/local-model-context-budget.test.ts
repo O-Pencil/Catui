@@ -149,7 +149,7 @@ test("live capacity replaces only the setup fallback after saving and reloading"
     });
     const model = registry.find("custom-openai", "local");
     assert.ok(model);
-    assert.equal(model.contextWindow, 8192);
+    assert.equal(model.contextWindow, manual ? 8192 : 128000);
     const run = async () => createLocalModelStream(f.raw)(model, context);
     if (manual) await assert.rejects(run, /deployment context is 8192/);
     else await run();
@@ -169,12 +169,14 @@ test("cancelling discovery does not suppress the next prompt's preflight", async
 
 test("output reserve matches provider default without limiting explicit requests", async (t) => {
   const f = await fixture(t);
-  f.model.maxTokens = 40000;
-  f.state.cache.geometry.num_pages = 56000;
+  f.state.context = 1_000_000;
+  f.model.contextWindow = 1_000_000;
+  f.model.maxTokens = 200_000;
+  f.state.cache.geometry.num_pages = 160000;
   const wrapped = createLocalModelStream(f.raw);
   await wrapped(f.model, context);
-  assert.equal(f.captured[0][2]?.maxTokens, 32000);
-  await assert.rejects(async () => wrapped(f.model, context, { maxTokens: 39000 }), /output reserve is 39000/);
+  assert.equal(f.captured[0][2]?.maxTokens, 131072);
+  await assert.rejects(async () => wrapped(f.model, context, { maxTokens: 150000 }), /output reserve is 150000/);
 });
 
 test("tokenizer redirects are treated as an unavailable tokenizer", async (t) => {

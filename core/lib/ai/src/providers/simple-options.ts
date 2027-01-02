@@ -7,10 +7,17 @@
 
 import type { Api, CacheRetention, Model, SimpleStreamOptions, StreamOptions, ThinkingBudgets, ThinkingLevel } from "../types.js";
 
+/**
+ * Ceiling applied when no explicit maxTokens is passed. High enough for 1M-context /
+ * 64k-output models; low enough to clamp mistuned gateway limits (maxTokens == contextWindow).
+ * Mirrored in core/model/custom-providers.ts (DEFAULT_PROVIDER_MAX_OUTPUT_TOKENS).
+ */
+export const DEFAULT_MAX_OUTPUT_TOKENS = 131_072;
+
 export function buildBaseOptions(model: Model<Api>, options?: SimpleStreamOptions, apiKey?: string): StreamOptions {
 	return {
 		temperature: options?.temperature,
-		maxTokens: options?.maxTokens || Math.min(model.maxTokens, 32000),
+		maxTokens: options?.maxTokens || Math.min(model.maxTokens, DEFAULT_MAX_OUTPUT_TOKENS),
 		signal: options?.signal,
 		apiKey: apiKey || options?.apiKey,
 		cacheRetention: options?.cacheRetention,

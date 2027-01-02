@@ -18,6 +18,8 @@ import { getAuthPath, getModelsPath } from "../../../config.js";
 import {
   type CustomProtocolProviderId,
   CUSTOM_OPENAI_PROVIDER,
+  DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW,
+  DEFAULT_CUSTOM_MODEL_MAX_TOKENS,
   getCustomProtocolProviderBaseUrl,
   getCustomProtocolProviderDefinition,
   getCustomProtocolProviderModelLimits,
@@ -417,8 +419,8 @@ export class AuthProviderConfigController {
     const currentApiKey = this.getStoredApiKey(provider) ?? "";
     const hasExistingApiKey = authStorage.has(provider);
     const storedLimits = getCustomProtocolProviderModelLimits(modelsPath, provider);
-    const defaultContextWindow = storedLimits.contextWindow ?? 256000;
-    const defaultMaxTokens = storedLimits.maxTokens ?? 32768;
+    const defaultContextWindow = storedLimits.contextWindow ?? DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW;
+    const defaultMaxTokens = storedLimits.maxTokens ?? DEFAULT_CUSTOM_MODEL_MAX_TOKENS;
 
     if (
       !options.force &&
@@ -522,7 +524,7 @@ export class AuthProviderConfigController {
     const maxTokens = parsePositiveInteger(maxTokensInput, "Max output tokens");
     if (maxTokens === null) {
       this.ctx.surface.showError(
-        "Max output tokens must be a positive integer (e.g. 32768).",
+        "Max output tokens must be a positive integer (e.g. 65536).",
       );
       return false;
     }

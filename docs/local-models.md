@@ -19,8 +19,8 @@ receives the previous endpoint's saved key automatically.
 Review the model and token limits, then choose **Save configuration** or
 **Adjust limits**. Limits explicitly returned by the server take priority;
 saved limits apply only to the same endpoint and model. If the server does not
-report limits, Catui labels its conservative defaults: 8192 context tokens and
-up to 2048 output tokens. Adjust these to your actual deployment; a model's
+report limits, Catui labels its conservative defaults: 128000 context tokens and
+up to 16384 output tokens. Adjust these to your actual deployment; a model's
 advertised maximum may exceed the context length configured on your server.
 
 For a single-model endpoint identifying itself as FreeToken, Catui also reads
@@ -29,7 +29,7 @@ pages × page size. Only ready, valid cache geometry is used. Missing or unsuppo
 optional APIs preserve standard model discovery and manual limits. Setup saves
 declared or manually adjusted limits, never a temporary KV allocation. When the
 server omits context length, a valid allocation replaces the setup fallback.
-A manually entered limit of 8192 remains a ceiling even if capacity grows.
+A manually entered limit (for example 8192) remains a ceiling even if capacity grows.
 Older configurations did not distinguish a default from a manual limit, so
 Catui treats an existing unmarked value as a ceiling. If an older setup saved
 8192 and your deployment supports more, use **Adjust limits** to set the

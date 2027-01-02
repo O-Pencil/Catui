@@ -27,6 +27,9 @@ interface PreviousSetup {
 }
 
 const MANUAL = "Enter model ID manually";
+/** Fallback limits when /models omits them; unknown servers stay conservative. */
+const FALLBACK_CONTEXT_WINDOW = 128_000;
+const FALLBACK_MAX_TOKENS = 16_384;
 
 /** Return a complete draft only after confirmation; cancellation has no side effects. */
 export async function collectOpenAIProviderSetup(
@@ -94,11 +97,11 @@ export async function collectOpenAIProviderSetup(
   }
 
   const sameModel = sameEndpoint && previous.modelName === model.id;
-  let contextWindow = model.contextWindow ?? (sameModel ? previous.limits.contextWindow : undefined) ?? 8192;
-  let maxTokens = model.maxTokens ?? (sameModel ? previous.limits.maxTokens : undefined) ?? 2048;
+  let contextWindow = model.contextWindow ?? (sameModel ? previous.limits.contextWindow : undefined) ?? FALLBACK_CONTEXT_WINDOW;
+  let maxTokens = model.maxTokens ?? (sameModel ? previous.limits.maxTokens : undefined) ?? FALLBACK_MAX_TOKENS;
   if (contextWindow < 2) {
     surface.showError("The reported context window is too small to use. Enter the deployment limits.");
-    contextWindow = 8192;
+    contextWindow = FALLBACK_CONTEXT_WINDOW;
   }
   maxTokens = Math.min(maxTokens, contextWindow - 1);
   const contextSource = model.contextWindow ? "reported by server" : sameModel && previous.limits.contextWindow ? "saved setting" : "conservative default; server did not report a limit";

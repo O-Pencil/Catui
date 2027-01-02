@@ -225,10 +225,10 @@ test("multiple models use endpoint IDs and absent metadata is labeled as default
   const flow = ui([url], ["Model: b", "Save configuration"]);
   const draft = await collectOpenAIProviderSetup(flow.surface, previous);
   assert.equal(draft?.modelName, "b");
-  assert.deepEqual(draft?.overrides, { contextWindow: 8192, maxTokens: 2048 });
+  assert.deepEqual(draft?.overrides, { contextWindow: 128000, maxTokens: 16384 });
   assert.equal(flow.menus[0].filter((item) => item === "Model: b").length, 1);
   assert.ok(flow.statuses.some((message) => message.includes("conservative default")));
-  assert.ok(flow.menuTitles.some((title) => title.includes("Context 8192 (default)")));
+  assert.ok(flow.menuTitles.some((title) => title.includes("Context 128000 (default)")));
 });
 
 test("an authentication challenge prompts for the real key and retries discovery", async (t) => {
@@ -275,7 +275,7 @@ test("saved credentials and limits are reused only for the same endpoint and mod
   const other = ui([url], ["Save configuration"]);
   const changed = await collectOpenAIProviderSetup(other.surface, { ...saved, baseUrl: "http://127.0.0.1:1/v1" });
   assert.equal(changed?.apiKey, NO_AUTH_API_KEY);
-  assert.deepEqual(changed?.overrides, { contextWindow: 8192, maxTokens: 2048 });
+  assert.deepEqual(changed?.overrides, { contextWindow: 128000, maxTokens: 16384 });
   assert.deepEqual(headers, ["Bearer saved-key", undefined]);
 });
 
