@@ -1,40 +1,13 @@
 /**
  * [WHO]: Defines immutable synthetic feed snapshots, labels and input validation
- * [FROM]: Local runtime value guards
+ * [FROM]: Loop feed contract
  * [TO]: Generation, scoring, comparison and offline checks
  * [HERE]: scripts/heuristic-learning/feed-cases.ts
  */
 
-import { isDynamicRecord } from "./values.js";
-
-type Item = Readonly<{ source: string; id: string; rev: number }>;
-export type Snapshot = Readonly<{ seen: readonly Item[]; items: readonly Item[] }>;
+import type { Item, Snapshot } from "../../extensions/builtin/loop/cron/check-runtime.js";
+export { type Snapshot, validSnapshot } from "../../extensions/builtin/loop/cron/check-runtime.js";
 export type FeedCase = Readonly<{ id: string; input: Snapshot; expected: boolean }>;
-
-function validItem(value: unknown): value is Item {
-	return (
-		isDynamicRecord(value) &&
-		Object.keys(value).length === 3 &&
-		typeof value.source === "string" &&
-		value.source.length > 0 &&
-		typeof value.id === "string" &&
-		value.id.length > 0 &&
-		typeof value.rev === "number" &&
-		Number.isSafeInteger(value.rev) &&
-		value.rev >= 0
-	);
-}
-
-export function validSnapshot(value: unknown): value is Snapshot {
-	return (
-		isDynamicRecord(value) &&
-		Object.keys(value).length === 2 &&
-		Array.isArray(value.seen) &&
-		value.seen.every(validItem) &&
-		Array.isArray(value.items) &&
-		value.items.every(validItem)
-	);
-}
 
 function item(source: string, id: string, rev: number): Item {
 	return Object.freeze({ source, id, rev });

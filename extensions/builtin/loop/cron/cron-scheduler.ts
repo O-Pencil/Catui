@@ -1,5 +1,5 @@
 /**
- * [WHO]: createCronScheduler, CronScheduler, isRecurringTaskAged, buildMissedTaskNotification, portable file polling
+ * [WHO]: createCronScheduler, CronScheduler, isRecurringTaskAged, buildMissedTaskNotification, cancellable durable prechecks
  * [FROM]: Depends on chokidar, ./cron-parser, ./cron-tasks, ./cron-tasks-lock
  * [TO]: Consumed by loop/index
  * [HERE]: extensions/builtin/loop/cron/cron-scheduler.ts - non-React scheduler core for scheduled_tasks.json
@@ -12,12 +12,14 @@
  * every second. Without a directory the scheduler stays inactive.
  */
 
+import { randomUUID } from "node:crypto";
 import type { FSWatcher } from "chokidar";
 import { cronToHuman } from "./cron-parser.js";
 import {
 	type CronJitterConfig,
 	type CronTask,
 	DEFAULT_CRON_JITTER_CONFIG,
+	drainCronWrites,
 	findMissedTasks,
 	getCronFilePath,
 	jitteredNextCronRunMs,
@@ -30,6 +32,7 @@ import {
 	removeSessionCronTasks,
 } from "./cron-tasks.js";
 import {
+	ownsSchedulerLock,
 	releaseSchedulerLock,
 	tryAcquireSchedulerLock,
 } from "./cron-tasks-lock.js";
@@ -54,7 +57,15 @@ export function isRecurringTaskAged(
 	return Boolean(t.recurring && !t.permanent && nowMs - t.createdAt >= maxAgeMs);
 }
 
+export type Precheck = (
+	task: CronTask,
+	signal: AbortSignal,
+	beforeSkip?: (validate: () => Promise<boolean>) => void,
+) => Promise<boolean>;
+
 type CronSchedulerOptions = {
+	/** Only false can suppress a durable recurring prompt. */
+	precheck: Precheck & { close?: () => Promise<void> | undefined };
 	/** Called when a task fires (regular or missed-on-startup). */
 	onFire: (prompt: string) => void;
 	/** While true, firing is deferred to the next tick. */
@@ -100,8 +111,10 @@ type CronSchedulerOptions = {
 };
 
 export type CronScheduler = {
-	start: () => void;
-	stop: () => void;
+	start: () => Promise<void>;
+	stop: () => Promise<void>;
+	/** Run one tick and await only the work started by it. */
+	tick: () => Promise<void>;
 	/**
 	 * Epoch ms of the soonest scheduled fire across all loaded tasks, or null
 	 * if nothing is scheduled.
@@ -144,6 +157,7 @@ export function createCronScheduler(
 	options: CronSchedulerOptions,
 ): CronScheduler {
 	const {
+		precheck,
 		onFire,
 		isLoading,
 		assistantMode = false,
@@ -166,23 +180,26 @@ export function createCronScheduler(
 	// Ids we've already enqueued a "missed task" prompt for — prevents
 	// re-asking on every file change before the user answers.
 	const missedAsked = new Set<string>();
-	// Tasks currently enqueued but not yet removed from the file. Prevents
-	// double-fire if the interval ticks again before removeCronTasks lands.
-	const inFlight = new Set<string>();
+	const inFlight = new Map<string, AbortController>();
 
 	let checkTimer: ReturnType<typeof setInterval> | null = null;
 	let lockProbeTimer: ReturnType<typeof setInterval> | null = null;
 	let watcher: FSWatcher | null = null;
-	let stopped = false;
+	let stopped = true;
 	let isOwner = false;
 
 	// Generate a stable session identity for the lock
-	const sessionId = lockIdentity ?? `session-${process.pid}-${Date.now()}`;
+	const sessionId = lockIdentity ?? randomUUID();
 
 	async function load(initial: boolean) {
 		if (!dir) return;
 		const next = await readCronTasks(dir);
 		if (stopped) return;
+		const byId = new Map(next.map((task) => [task.id, task]));
+		for (const old of tasks) {
+			const current = byId.get(old.id);
+			if (!current || !sameTask(old, current)) nextFireAt.delete(old.id);
+		}
 		tasks = next;
 
 		// Only surface missed tasks on initial load. Chokidar-triggered
@@ -214,15 +231,57 @@ export function createCronScheduler(
 		}
 	}
 
-	function check() {
-		if (isKilled?.()) return;
-		if (isLoading() && !assistantMode) return;
+	function sameTask(a: CronTask, b: CronTask) {
+		return a.createdAt === b.createdAt && a.cron === b.cron && a.prompt === b.prompt &&
+			a.recurring === b.recurring && a.permanent === b.permanent;
+	}
+
+	function deliver(task: CronTask) {
+		if (onFireTask) onFireTask(task);
+		else onFire(task.prompt);
+	}
+
+	function deferred() {
+		return stopped || isKilled?.() || (!assistantMode && isLoading());
+	}
+
+	async function fireDueTask(t: CronTask, now: number, cfg: CronJitterConfig, signal: AbortSignal) {
+		if (!dir) return;
+		if (!t.recurring || isRecurringTaskAged(t, now, cfg.recurringMaxAgeMs)) {
+			deliver(t);
+			nextFireAt.set(t.id, Infinity);
+			await removeCronTasks([t.id], dir);
+			return;
+		}
+
+		let validate: (() => Promise<boolean>) | undefined;
+		let wake = true;
+		try {
+			wake = (await precheck(t, signal, (check) => { validate = check; })) !== false;
+		} catch {
+			// An unavailable evaluator must never suppress a prompt.
+		}
+		if (signal.aborted || !isOwner || deferred()) return;
+		await markCronTasksFired([t.id], now, dir, async (current) => {
+			if (!sameTask(t, current)) return false;
+			const [owned, authorized] = await Promise.all([
+				ownsSchedulerLock(dir, sessionId),
+				!wake && validate ? validate().catch(() => false) : true,
+			]);
+			if (!owned || !isOwner || signal.aborted || deferred() || (filter && !filter(current))) return false;
+			if (wake || authorized !== true) deliver(current);
+			nextFireAt.set(t.id, jitteredNextCronRunMs(t.cron, now, t.id, cfg) ?? Infinity);
+			const loaded = tasks.find((task) => task.id === t.id);
+			if (loaded && sameTask(t, loaded)) loaded.lastFiredAt = now;
+			return true;
+		});
+	}
+
+	async function check() {
+		if (deferred()) return;
 		const now = Date.now();
 		const seen = new Set<string>();
-		// File-backed recurring tasks that fired this tick. Batched into one
-		// markCronTasksFired call after the loop so N fires = one write. Session
-		// tasks excluded — they die with the process, no point persisting.
-		const firedFileRecurring: string[] = [];
+		const pending: Promise<void>[] = [];
 		// Read once per tick.
 		const jitterCfg = getJitterConfig?.() ?? DEFAULT_CRON_JITTER_CONFIG;
 
@@ -262,40 +321,24 @@ export function createCronScheduler(
 
 			if (now < next) return;
 
-			if (onFireTask) {
-				onFireTask(t);
-			} else {
-				onFire(t.prompt);
+			if (isSession) {
+				deliver(t);
+				if (t.recurring && !isRecurringTaskAged(t, now, jitterCfg.recurringMaxAgeMs)) {
+					nextFireAt.set(t.id, jitteredNextCronRunMs(t.cron, now, t.id, jitterCfg) ?? Infinity);
+				} else {
+					removeSessionCronTasks([t.id]);
+					nextFireAt.delete(t.id);
+				}
+				return;
 			}
 
-			// Aged-out recurring tasks fall through to the one-shot delete paths
-			// below. Fires one last time, then is removed.
-			const aged = isRecurringTaskAged(t, now, jitterCfg.recurringMaxAgeMs);
-
-			if (t.recurring && !aged) {
-				// Recurring: reschedule from now (not from next) to avoid rapid
-				// catch-up if the session was blocked.
-				const newNext =
-					jitteredNextCronRunMs(t.cron, now, t.id, jitterCfg) ?? Infinity;
-				nextFireAt.set(t.id, newNext);
-				// Persist lastFiredAt=now so next process spawn reconstructs this
-				// same newNext on first-sight. Session tasks skip — process-local.
-				if (!isSession) firedFileRecurring.push(t.id);
-			} else if (isSession) {
-				// One-shot (or aged-out recurring) session task: synchronous memory
-				// removal.
-				removeSessionCronTasks([t.id]);
-				nextFireAt.delete(t.id);
-			} else {
-				// One-shot (or aged-out recurring) file task: delete from disk.
-				// inFlight guards against double-fire during the async
-				// removeCronTasks + chokidar reload.
-				inFlight.add(t.id);
-				void removeCronTasks([t.id], dir)
-					.catch(() => {})
-					.finally(() => inFlight.delete(t.id));
-				nextFireAt.delete(t.id);
-			}
+			const controller = new AbortController();
+			inFlight.set(t.id, controller);
+			pending.push(fireDueTask(t, now, jitterCfg, controller.signal)
+				.catch(() => {})
+				.finally(() => {
+					if (inFlight.get(t.id) === controller) inFlight.delete(t.id);
+				}));
 		}
 
 		// File-backed tasks: only when we own the scheduler lock. The lock
@@ -303,15 +346,6 @@ export function createCronScheduler(
 		// the same on-disk task.
 		if (isOwner) {
 			for (const t of tasks) process(t, false);
-			// Batched lastFiredAt write.
-			if (firedFileRecurring.length > 0) {
-				for (const id of firedFileRecurring) inFlight.add(id);
-				void markCronTasksFired(firedFileRecurring, now, dir)
-					.catch(() => {})
-					.finally(() => {
-						for (const id of firedFileRecurring) inFlight.delete(id);
-					});
-			}
 		}
 		// Session-only tasks: process-private, the lock does not apply — the
 		// other session cannot see them and there is no double-fire risk.
@@ -327,6 +361,7 @@ export function createCronScheduler(
 		for (const id of nextFireAt.keys()) {
 			if (!seen.has(id)) nextFireAt.delete(id);
 		}
+		if (pending.length) await Promise.all(pending);
 	}
 
 	async function enable() {
@@ -371,7 +406,8 @@ export function createCronScheduler(
 			lockProbeTimer?.unref?.();
 		}
 
-		void load(true);
+		await load(true);
+		if (stopped) return;
 
 		if (dir) {
 			const path = getCronFilePath(dir);
@@ -399,18 +435,25 @@ export function createCronScheduler(
 			});
 		}
 
-		checkTimer = setInterval(check, CHECK_INTERVAL_MS);
+		checkTimer = setInterval(() => void check(), CHECK_INTERVAL_MS);
 		// Don't keep the process alive for the scheduler alone.
 		checkTimer?.unref?.();
 	}
 
 	return {
-		start() {
+		tick: check,
+		async start() {
+			if (!dir || !stopped) return;
 			stopped = false;
-			if (dir !== undefined) void enable();
+			await enable();
 		},
-		stop() {
+		async stop() {
 			stopped = true;
+			for (const controller of inFlight.values()) controller.abort();
+			inFlight.clear();
+			nextFireAt.clear();
+			missedAsked.clear();
+			tasks = [];
 			if (checkTimer) {
 				clearInterval(checkTimer);
 				checkTimer = null;
@@ -419,12 +462,16 @@ export function createCronScheduler(
 				clearInterval(lockProbeTimer);
 				lockProbeTimer = null;
 			}
-			void watcher?.close();
+			const closing = watcher?.close();
+			const reaped = precheck.close?.();
 			watcher = null;
 			if (isOwner && lockOpts) {
 				isOwner = false;
-				void releaseSchedulerLock(lockOpts, sessionId);
+				// Never transfer ownership between delivery and its durable stamp.
+				if (dir) await drainCronWrites(dir);
+				await releaseSchedulerLock(lockOpts, sessionId);
 			}
+			await Promise.all([closing, reaped]);
 		},
 		getNextFireTime() {
 			// nextFireAt uses Infinity for "never" (in-flight one-shots, bad cron

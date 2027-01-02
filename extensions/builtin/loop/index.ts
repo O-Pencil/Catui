@@ -1,5 +1,5 @@
 /**
- * [WHO]: loop extension default export and local schedule controls
+ * [WHO]: loop extension default export, local schedule and feed approval controls
  * [FROM]: Node file and path APIs, @catui/tui, extension types, ./cron scheduler and tasks, ./cron-tools, ./loop-skill
  * [TO]: Auto-loaded by builtin-extensions.ts as a default extension
  * [HERE]: extensions/builtin/loop/index.ts - extension entry; /loop command, CronCreate/Delete/List tools, scheduler wiring
@@ -23,12 +23,15 @@ import { Box, Text } from "@catui/tui";
 import type { ExtensionAPI } from "../../../core/extensions-host/types.js";
 import type { Component } from "@catui/tui";
 import { createCronScheduler } from "./cron/cron-scheduler.js";
+import { approveCheck, approvedCheck, revokeCheck } from "./cron/approved-check.js";
 import { createCronCreateTool, createCronDeleteTool, createCronListTool } from "./cron-tools/index.js";
 import { buildLoopPrompt, getLoopUsageMessage } from "./loop-skill.js";
 import { listAllCronTasks, removeCronTasks } from "./cron/cron-tasks.js";
 
 const LOOP_CUSTOM_TYPE = "loop";
 const LOOP_COMMAND_COMPLETIONS = [
+	{ value: "approve", label: "approve", description: "Approve a frozen feed check for a durable task" },
+	{ value: "revoke", label: "revoke", description: "Revoke a scheduled feed check" },
 	{ value: "every", label: "every", description: "Schedule a prompt with natural interval syntax" },
 	{ value: "status", label: "status", description: "Show scheduled tasks" },
 	{ value: "delete", label: "delete", description: "Delete a scheduled task" },
@@ -132,6 +135,7 @@ export default async function loopExtension(api: ExtensionAPI) {
 	// Create cron scheduler (1:1 port of CC cronScheduler.ts)
 	// =========================================================================
 	const scheduler = createCronScheduler({
+		precheck: approvedCheck(api.agentDir),
 		onFire: (prompt: string) => {
 			// Fire: send the prompt as a follow-up user message
 			// Matches CC's REPL behavior where onFire enqueues the prompt
@@ -159,12 +163,10 @@ export default async function loopExtension(api: ExtensionAPI) {
 	// =========================================================================
 	// Session lifecycle
 	// =========================================================================
-	api.on("session_start", () => {
-		scheduler.start();
-	});
+	api.on("session_start", () => scheduler.start());
 
-	api.on("session_shutdown", () => {
-		scheduler.stop();
+	api.on("session_shutdown", async () => {
+		await scheduler.stop();
 		apiByBus.delete(bus);
 	});
 
@@ -189,8 +191,30 @@ export default async function loopExtension(api: ExtensionAPI) {
 			const values = LOOP_COMMAND_COMPLETIONS.filter((item) => !item.value.startsWith("--") && item.value.startsWith(prefix));
 			return values.length > 0 ? values : null;
 		},
-		handler: async (args: string) => {
+		handler: async (args: string, ctx) => {
 			const trimmed = args.trim();
+			const [action, id, runId, extra] = trimmed.split(/\s+/u);
+			if (action === "approve" || action === "revoke") {
+				try {
+					if (ctx.supervised || (action === "approve" && !ctx.hasUI)) {
+						throw new Error("Use a local interactive session to manage scheduled feed checks.");
+					}
+					if (!id || extra || (action === "approve") !== Boolean(runId)) {
+						throw new Error("Use /loop approve <taskId> <runId> or /loop revoke <taskId>.");
+					}
+					if (action === "revoke") {
+						await revokeCheck(api.agentDir, id);
+						notify(api, "Scheduled feed check revoked.");
+					} else {
+						const approved = await approveCheck(api.agentDir, api.cwd, id, runId,
+							(title, message) => ctx.ui.confirm(title, message));
+						notify(api, approved ? "Scheduled feed check approved." : "Scheduled feed check declined.");
+					}
+				} catch (error) {
+					notify(api, error instanceof Error ? error.message : "Feed check command failed.", "error");
+				}
+				return;
+			}
 
 			if (!trimmed) {
 				notify(api, getLoopUsageMessage(), "warning");

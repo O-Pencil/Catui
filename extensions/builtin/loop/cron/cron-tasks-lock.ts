@@ -1,5 +1,5 @@
 /**
- * [WHO]: SchedulerLockOptions, tryAcquireSchedulerLock, releaseSchedulerLock
+ * [WHO]: SchedulerLockOptions, ownsSchedulerLock, tryAcquireSchedulerLock, releaseSchedulerLock
  * [FROM]: Depends on node:fs/promises, node:path
  * [TO]: Consumed by ./cron-scheduler, ./index
  * [HERE]: extensions/builtin/loop/cron/cron-tasks-lock.ts - scheduler lease lock for scheduled_tasks.json
@@ -64,6 +64,11 @@ async function readLock(dir: string): Promise<SchedulerLock | undefined> {
 	} catch {
 		return undefined;
 	}
+}
+
+export async function ownsSchedulerLock(dir: string, sessionId: string): Promise<boolean> {
+	const lock = await readLock(dir);
+	return lock?.sessionId === sessionId && lock.pid === process.pid;
 }
 
 async function tryCreateExclusive(

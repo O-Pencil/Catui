@@ -358,7 +358,7 @@ directory that no longer exists.
 | `idle-think` | builtin | Idle-turn "thinking" hooks — fills silent pauses with background reasoning |
 | `insights` | builtin | Per-session / cross-session insights, dashboards, and HTML report export |
 | `link-world` | builtin | Internet access via agent-reach |
-| `loop` | builtin | `/loop` session-scoped scheduled prompts |
+| `loop` | builtin | `/loop` session and durable schedules with local feed check approval and revocation |
 | `lsp` | builtin | Language-server integration for symbol / definition / refactor tools |
 | `mcp` | builtin | MCP protocol support |
 | `next-step` | builtin | Suggestion-of-next-step nudges after the agent settles |
@@ -698,6 +698,7 @@ P3 headers serve as **context budget gatekeepers**:
 - [Ordinary feedback review](./.dev-docs/architecture-review/ordinary-feedback-review/README.md) - Local format checks and targeted feedback after edits
 - [Automatic conditions review](./.dev-docs/architecture-review/ordinary-conditions-review/README.md) - Output constraints, relevant test discovery and paired trials
 - [Counterexample repair review](./.dev-docs/architecture-review/counterexample-repair-review/README.md) - Public discrepancies, bounded feedback and shared first answers
+- [Heuristic learning review](./.dev-docs/architecture-review/heuristic-learning-review/README.md) - Frozen feed checks, scheduler delivery and offline acceptance
 - [README artwork](./assets/readme/AGENT.md) - Header asset and generation record
 
 - [.CATUI.md](./.CATUI.md) - Product personality charter

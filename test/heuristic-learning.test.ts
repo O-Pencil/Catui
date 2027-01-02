@@ -1,11 +1,18 @@
 /**
- * [WHO]: Exercises heuristic learning and tool-free Codex protocol fixtures offline
+ * [WHO]: Exercises heuristic learning, scheduled approvals and tool-free Codex protocol fixtures offline
  * [FROM]: Node test and assert, experiment modules and real QuickJS children
  * [TO]: Local Node test runner
  * [HERE]: test/heuristic-learning.test.ts
  */
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { approveCheck, approvedCheck, revokeCheck } from "../extensions/builtin/loop/cron/approved-check.js";
+import { createCheckRunner } from "../extensions/builtin/loop/cron/check-runtime.js";
+import { addCronTask, readCronTasks } from "../extensions/builtin/loop/cron/cron-tasks.js";
 import { test } from "node:test";
 import { probe, requestText } from "../scripts/heuristic-learning/codex-cli.js";
 import { invalidInputs, publicCases } from "../scripts/heuristic-learning/feed-cases.js";
@@ -13,7 +20,7 @@ import { codex, type Measurement, parseSource } from "../scripts/heuristic-learn
 import { acceptInput, decode, judge } from "../scripts/heuristic-learning/judge.js";
 import { manualSource } from "../scripts/heuristic-learning/manual.js";
 import { estimateUsageCost } from "../scripts/heuristic-learning/pricing.js";
-import { containsSecret, redactText, runBatch, Stop } from "../scripts/heuristic-learning/runner.js";
+import { containsSecret, digest, frozenId, redactText, runBatch, saveSource, Stop, versions } from "../scripts/heuristic-learning/runner.js";
 
 const signal = new AbortController().signal;
 const stops = (reason: string) => (error: unknown) => error instanceof Stop && error.message === reason;
@@ -74,6 +81,8 @@ test("runBatch preserves input order and resets the QuickJS runtime for each ite
 test("QuickJS interrupts loops and bounds output", async () => {
 	assert.deepEqual(await run("for (;;) {}"), ["timeout"]);
 	assert.deepEqual(await run("return {wakeAgent:'x'.repeat(1025)}"), ["output_limit"]);
+	assert.deepEqual(await run("return {wakeAgent:false,toJSON(){delete this.toJSON;return this}}"), ["invalid_output"]);
+	assert.deepEqual(await run("return {get wakeAgent(){return false}}"), ["invalid_output"]);
 });
 
 test("QuickJS exposes no host services, dynamic code, clock or randomness", async () => {
@@ -88,6 +97,96 @@ test("aborting a running batch stops the child", async () => {
 	const pending = runBatch(manualSource, inputs, controller.signal);
 	controller.abort();
 	await assert.rejects(pending, stops("cancelled"));
+});
+
+test("approved skips bind the exact agent, task, snapshot, run, source and versions", async t => {
+	const dir = mkdtempSync(join(tmpdir(), "feed-approval-"));
+	const check = approvedCheck(dir);
+	t.after(() => { check.close(); rmSync(dir, { recursive: true, force: true }); });
+	const id = await addCronTask("* * * * *", "check", true, true, dir);
+	const [task] = await readCronTasks(dir);
+	const folder = join(dir, "cron", "checks", id);
+	const snapshot = join(folder, "snapshot.json");
+	let now = task.createdAt + 30_000;
+	t.mock.method(Date, "now", () => now);
+	const publish = (value: unknown) => {
+		writeFileSync(snapshot, JSON.stringify(value));
+		const published = new Date(now - 1000);
+		utimesSync(snapshot, published, published);
+	};
+	async function enroll(source: string, passed = 12) {
+		const runId = frozenId(randomUUID(), source);
+		const run = join(dir, ".catui-build", "heuristic-learning", runId);
+		mkdirSync(run, { recursive: true });
+		saveSource(run, "candidate", source);
+		writeFileSync(join(run, "report.json"), JSON.stringify({
+			runId, mode: "offline", reason: "passed", passed, total: 12, sourceDigest: digest(source), ...versions,
+		}));
+		return approveCheck(dir, dir, id, runId, async () => true);
+	}
+	assert.equal(await check(task, signal), true);
+	await assert.rejects(enroll(manualSource, 9), /passing frozen run/);
+	assert.ok(await enroll(manualSource));
+	assert.equal(await check(task, signal), true);
+	publish({ seen: [], items: [null] });
+	assert.equal(await check(task, signal), true);
+	publish(inputs[1]);
+	assert.equal(await check(task, signal), true);
+	publish(inputs[0]);
+	assert.equal(await check(task, signal), false);
+	assert.equal(await check({ ...task, lastFiredAt: now }, signal), true);
+	now += 120_000;
+	assert.equal(await check(task, signal), true);
+	publish(inputs[0]);
+	assert.equal(await check({ ...task, prompt: "different" }, signal), true);
+	assert.equal(await check({ ...task, createdAt: task.createdAt - 1 }, signal), true);
+	assert.equal(await check({ ...task, cron: "*/5 * * * *" }, signal), true);
+	const other = join(dir, "other");
+	cpSync(folder, join(other, "cron", "checks", id), { recursive: true, preserveTimestamps: true });
+	const crossAgent = approvedCheck(other);
+	try { assert.equal(await crossAgent(task, signal), true); } finally { crossAgent.close(); }
+	const otherId = await addCronTask("* * * * *", "check", true, true, dir);
+	cpSync(folder, join(dir, "cron", "checks", otherId), { recursive: true, preserveTimestamps: true });
+	assert.equal(await check({ ...task, id: otherId }, signal), true);
+	for (const file of ["approval.json", "candidate.js", "manifest.json"]) {
+		const target = join(folder, file);
+		const original = readFileSync(target, "utf8");
+		writeFileSync(target, file === "candidate.js" ? original + " " : original.replace(versions.runner, "obsolete"));
+		assert.equal(await check(task, signal), true);
+		writeFileSync(target, original);
+	}
+	let validate!: () => Promise<boolean>;
+	assert.equal(await check(task, signal, fn => { validate = fn; }), false);
+	publish(inputs[1]);
+	assert.equal(await validate(), false);
+	publish(inputs[0]);
+	await revokeCheck(dir, id);
+	assert.equal(await check(task, signal), true);
+	await enroll(manualSource);
+	assert.equal(await validate(), false);
+	// Simulate a candidate that passed the public suite but fails on a new input.
+	for (const body of ["while(true){}", "throw 1", "return {wakeAgent:false,extra:1}", "return {wakeAgent:0}"]) {
+		await enroll("function decide(snapshot){" + body + "}");
+		assert.equal(await check(task, signal), true);
+	}
+});
+
+test("a reused process isolates batches and recovers after cancelling a running input", async () => {
+	const worker = createCheckRunner();
+	const mutate = "function decide(snapshot){return {wakeAgent:!!Object.count || !(Object.count=1)}}";
+	try {
+		for (let round = 0; round < 2; round++) {
+			assert.deepEqual((await worker.run(mutate, inputs, signal)).map(decode), [false, false]);
+		}
+		const controller = new AbortController();
+		const pending = worker.run("function decide(snapshot){while(true){}}", inputs, controller.signal);
+		await new Promise(resolve => setImmediate(resolve));
+		controller.abort();
+		await assert.rejects(pending, stops("cancelled"));
+		assert.deepEqual((await worker.run(manualSource, inputs, signal)).map(decode), [false, true]);
+	} finally {
+		worker.close();
+	}
 });
 
 test("pricing uses total input for the long window boundary and charges cached input once", () => {

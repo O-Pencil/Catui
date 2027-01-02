@@ -103,13 +103,16 @@ grub/grub-feature-list.ts: feature-list.json IO, initializer skeleton, legacy ch
 grub/grub-persistence.ts: Cross-session .grub/<id>/state.json persistence, legacy repair migration, active task discovery, stale harness pruning
 grub/grub-types.ts: Grub types, GrubStatus/GrubDecisionStatus/GrubDecision/GrubTaskState/GrubTaskSnapshot/FeatureList/PersistedGrubState
 grub/README.md: Grub extension documentation - autonomous "keep digging until done" runner without default git commits
-loop/index.ts: /loop registration, message renderer, schedule controls, legacy migration and scheduler lifecycle
+loop/index.ts: /loop registration, message renderer, local approval and revocation, legacy migration and scheduler lifecycle
 loop/loop-skill.ts: Usage text and model-facing scheduling instructions
 loop/README.md: Loop extension usage
 loop/cron/index.ts: Scheduler and storage exports
-loop/cron/cron-scheduler.ts: Session and durable task checks with file polling and lock ownership, inactive without a directory
-loop/cron/cron-tasks.ts: Session task storage, durable JSON, jitter and missed schedules
-loop/cron/cron-tasks-lock.ts: Acquire, recover and release the scheduler lock
+loop/cron/cron-scheduler.ts: Session and durable task checks with cancellable prechecks, file polling and lock ownership
+loop/cron/cron-tasks.ts: Session storage, serialized durable mutations, grouped occurrence stamps, jitter and missed schedules
+loop/cron/cron-tasks-lock.ts: Acquire, verify, recover and release the scheduler lock
+loop/cron/approved-check.ts: Bind approved runs to durable tasks and validate grants and snapshots before suppression
+loop/cron/check-runtime.ts: Shared feed guards, version and digest rules, decision parsing and worker lifecycle
+loop/cron/quickjs-child.mjs: Node child hosting one isolated QuickJS runtime per input
 loop/cron/cron-parser.ts: Cron expressions, next run and human-readable intervals
 loop/cron-tools/index.ts: Cron tool exports
 loop/cron-tools/prompt.ts: Tool names, feature switches and descriptions

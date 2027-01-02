@@ -170,14 +170,17 @@ The complete file-level member list for defaults lives in `extensions/builtin/AG
 
 #### loop/ — Recurring Prompt Scheduler
 
-`index.ts`: /loop command, schedule controls, cron tool registration, legacy migration and scheduler lifecycle
+`index.ts`: /loop command, local feed approval and revocation, cron tools, legacy migration and scheduler lifecycle
 
 `loop-skill.ts`: Builds usage text and model-facing instructions for /loop arguments
 
 `cron/`: Unified cron scheduler (modeled on CC) — durable task store at `<agentDir>/cron/scheduled_tasks.json` with one-shot migration from the legacy `<project>/.claude/scheduled_tasks.json` layout
-  `cron-tasks.ts`: CronTask type + add/read/write/remove + getCronFilePath() under `<agentDir>/cron/scheduled_tasks.json`
+  `cron-tasks.ts`: CronTask type, serialized file mutations and grouped occurrence stamps
   `cron-tasks-lock.ts`: Scheduler lease lock at `<agentDir>/cron/scheduled_tasks.lock` (O_EXCL atomic create, PID liveness probe, stale recovery)
-  `cron-scheduler.ts`: Directory-backed scheduler with a chokidar watcher, 1s tick loop, jitter and missed-task detection
+  `cron-scheduler.ts`: Directory-backed scheduler with a chokidar watcher, 1s tick, cancellable prechecks, jitter and missed-task detection
+  `approved-check.ts`: Local grants, frozen artifacts, fresh feed snapshots and final skip validation
+  `check-runtime.ts`: Feed contract, digest and version rules, strict output parsing and worker lifecycle
+  `quickjs-child.mjs`: Native Node child with a fresh QuickJS runtime per input
   `cron-parser.ts`: 5-field cron expression parser and next-fire-time computation
   `index.ts`: barrel for the cron sub-package
 

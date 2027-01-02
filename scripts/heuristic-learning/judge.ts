@@ -5,21 +5,11 @@
  * [HERE]: scripts/heuristic-learning/judge.ts
  */
 
-import { type FeedCase, publicCases, type Snapshot, validSnapshot } from "./feed-cases.js";
+import { type FeedCase, publicCases, type Snapshot } from "./feed-cases.js";
 import { runBatch, Stop } from "./runner.js";
 
-export function acceptInput(value: unknown) {
-	return validSnapshot(value) ? { input: value } : ({ kind: "invalid_input", wakeAgent: true } as const);
-}
-
-const errors = new Set(["timeout", "invalid_source", "invalid_output", "runtime_error", "output_limit"]);
-
-export function decode(output: string) {
-	if (errors.has(output)) return output;
-	if (output === '{"wakeAgent":true}') return true;
-	if (output === '{"wakeAgent":false}') return false;
-	return "invalid_output";
-}
+import { acceptInput, decode } from "../../extensions/builtin/loop/cron/check-runtime.js";
+export { acceptInput, decode };
 
 function compare(test: FeedCase, output: string) {
 	const actual = decode(output);

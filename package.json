@@ -47,6 +47,7 @@
   "files": [
     "dist/**/*.js",
     "dist/extensions/builtin/grub/verification/runner.mjs",
+    "dist/extensions/builtin/loop/cron/quickjs-child.mjs",
     "dist/**/*.d.ts",
     "dist/**/*.json",
     "dist/**/*.md",
@@ -171,6 +172,7 @@
     "@anthropic-ai/sdk": "^0.73.0",
     "@aws-sdk/client-bedrock-runtime": "^3.983.0",
     "@google/genai": "^1.40.0",
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
     "@mariozechner/clipboard": "^0.3.2",
     "@mariozechner/jiti": "^2.6.2",
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -199,6 +201,7 @@
     "proper-lockfile": "^4.1.2",
     "proxy-agent": "^6.5.0",
     "qrcode": "^1.5.4",
+    "quickjs-emscripten-core": "^0.32.0",
     "undici": "^7.19.1",
     "vscode-jsonrpc": "^8.2.1",
     "vscode-languageserver-protocol": "^3.18.0",
@@ -212,13 +215,11 @@
     "koffi": "^2.9.0"
   },
   "devDependencies": {
-    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
     "@types/hosted-git-info": "^3.0.5",
     "@types/node": "^22.15.0",
     "@types/proper-lockfile": "^4.1.4",
     "cross-env": "^10.1.0",
     "esbuild": "^0.27.3",
-    "quickjs-emscripten-core": "^0.32.0",
     "tsx": "^4.7.0",
     "typescript": "^5.3.3"
   },
