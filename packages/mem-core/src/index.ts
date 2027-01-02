@@ -1,7 +1,7 @@
 /**
- * [WHO]: NanoMemEngine, canRecall, getConfig, PROMPTS, PromptSet, renderInsightsHtml, renderFullInsightsHtml, all types
- * [FROM]: Re-exports from ./config.js, ./engine.js, ./i18n.js, ./insights-html.js, ./full-insights-html.js, ./types.js
- * [TO]: Consumed by packages/mem-core/src/extension.ts
+ * [WHO]: NanoMemEngine, openEmbeddedMemory, canRecall, configuration, rendering and memory types
+ * [FROM]: Engine, embedded lifecycle, configuration, privacy, rendering and storage modules
+ * [TO]: Package consumers and the optional extension adapter
  * [HERE]: packages/mem-core/src/index.ts - barrel export, public API surface for nanomem package
  */
 
@@ -9,6 +9,7 @@
 export type { EmbeddingConfig, NanomemConfig, ProgressiveRecallConfig } from "./config.js";
 export { getConfig } from "./config.js";
 export { NanoMemEngine } from "./engine.js";
+export { openEmbeddedMemory } from "./embedded.js";
 export { createHashedEmbeddingFn } from "./hash-embedding.js";
 export type { PromptSet } from "./i18n.js";
 export { PROMPTS } from "./i18n.js";

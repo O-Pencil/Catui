@@ -1,5 +1,5 @@
 /**
- * [WHO]: JSON persistence, entry migration, project-aware eviction and episodeKey
+ * [WHO]: JSON persistence, strict episode reads, settled write groups, entry migration, project-aware eviction and episodeKey
  * [FROM]: Node crypto, filesystem, path and legacy memory types
  * [TO]: MemoryStore, episode mapping and local metadata readers
  * [HERE]: packages/mem-core/src/store.ts - legacy memory tables and episode files
@@ -29,6 +29,12 @@ export async function readJson<T>(path: string, fallback: T): Promise<T> {
 export async function writeJson(path: string, data: unknown): Promise<void> {
 	await ensureDir(dirname(path));
 	await writeFile(path, JSON.stringify(data, null, 2), "utf-8");
+}
+
+/** Do not report a failed multi-table operation while sibling writes are still running. */
+export async function finishWrites(writes: (Promise<void> | undefined)[]): Promise<void> {
+	const results = await Promise.allSettled(writes);
+	for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
 // ─── Migration helpers ──────────────────────────────────────
@@ -116,13 +122,22 @@ export async function saveEntries(
 	await persist(path, persisted);
 }
 
-export async function loadEpisodes(episodesDir: string): Promise<Episode[]> {
-	if (!existsSync(episodesDir)) return [];
-	const files = await readdir(episodesDir);
+export async function loadEpisodes(episodesDir: string, strict = false): Promise<Episode[]> {
+	if (!strict && !existsSync(episodesDir)) return [];
+	const files = await readdir(episodesDir).catch(error => {
+		if (error.code === "ENOENT") return [];
+		throw error;
+	});
 	const results: Episode[] = [];
 	for (const f of files) {
 		if (!f.endsWith(".json")) continue;
-		const ep = await readJson<Episode | null>(join(episodesDir, f), null);
+		const path = join(episodesDir, f);
+		const ep: Episode | null = strict ? JSON.parse(await readFile(path, "utf8")) : await readJson(path, null);
+		if (strict && (!ep || typeof ep.sessionId !== "string" || typeof ep.project !== "string"
+			|| typeof ep.summary !== "string" || typeof ep.date !== "string" || typeof ep.consolidated !== "boolean"
+			|| ![ep.tags, ep.errors, ep.filesModified, ep.keyObservations].every(Array.isArray))) {
+			throw new Error("Invalid memory episode");
+		}
 		if (ep) results.push(ep);
 	}
 	return results;

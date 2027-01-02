@@ -1,12 +1,12 @@
 /**
- * [WHO]: extractMemories, extractWork, extractState
+ * [WHO]: extractMemories, extractWork, extractState with strict embedded failures
  * [FROM]: Depends on ./config.js, ./diagnostics.js, ./i18n.js, ./llm-json.js, ./store.js, ./types.js
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/extraction.ts - dual-path extraction (LLM when available, regex heuristics fallback)
  */
 
 
-import type { NanomemConfig } from "./config.js";
+import { embeddedWrite, type NanomemConfig } from "./config.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { PROMPTS } from "./i18n.js";
 import { parseLlmJson } from "./llm-json.js";
@@ -52,6 +52,11 @@ async function extractWithLLM(conversation: string, cfg: NanomemConfig, llmFn: L
 		if (!Array.isArray(items)) throw new Error("LLM extraction response must be a JSON array");
 		// Normalize: ensure name/summary/detail are populated (backward compat with old LLM responses)
 		return items.map((item) => {
+			if (cfg[embeddedWrite] && (!["preference", "fact", "lesson", "decision", "retract", "pattern", "struggle", "event"].includes(item.type)
+				|| ![item.summary, item.detail, item.content].some(text => typeof text === "string" && text.trim())
+				|| [item.name, item.summary, item.detail, item.content].some(text => text !== undefined && typeof text !== "string"))) {
+				throw new Error("Invalid extracted memory");
+			}
 			const detail = item.detail || item.content || "";
 			return {
 				...item,
@@ -61,6 +66,7 @@ async function extractWithLLM(conversation: string, cfg: NanomemConfig, llmFn: L
 			};
 		});
 	} catch (err) {
+		if (cfg[embeddedWrite]) throw err;
 		reportDiagnostic({
 			source: "mem-core.extract",
 			severity: "warning",
@@ -272,9 +278,13 @@ export async function extractWork(
 			conversation,
 			'{"goal":"","summary":""}',
 		);
+		if (cfg[embeddedWrite] && (typeof result.goal !== "string" || typeof result.summary !== "string")) {
+			throw new Error("Invalid extracted work");
+		}
 		if (!result.goal && !result.summary) return null;
 		return result;
 	} catch (err) {
+		if (cfg[embeddedWrite]) throw err;
 		reportDiagnostic({
 			source: "mem-core.extract",
 			severity: "warning",

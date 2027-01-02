@@ -1,5 +1,5 @@
 /**
- * [WHO]: Provides buildProgressiveInjectionText, CONVERSATION_PREFERENCE_PATTERNS, isConversationPreference, selectConversationPreferences, rankConversationPreference, mergeUniqueEntries
+ * [WHO]: Progressive injection or plain embedded recall, conversation preference selection and merging
  * [FROM]: Depends on ./i18n.js for PromptSet; ./linking.js for getGraphContextSummaries, GraphNeighbor; ./scoring.js for daysSince; ./types.js, ./types-v2.js for memory types
  * [TO]: Consumed by engine.ts (getMemoryInjection)
  * [HERE]: packages/mem-core/src/engine-injection-text.ts - injection text formatting and conversation preference detection
@@ -169,6 +169,7 @@ export function buildProgressiveInjectionText(
 	allEntries: MemoryEntry[],
 	graphContext: GraphNeighbor[],
 	p: PromptSet,
+	embedded = false,
 ): string {
 	const sections: string[] = [];
 	const proceduralSectionTitle = "Procedures";
@@ -222,17 +223,23 @@ export function buildProgressiveInjectionText(
 	for (const e of active.preferences) pushActiveEntry(e);
 	for (const e of active.facets) activeLines.push(formatActiveFacet(e));
 	for (const e of active.events) keyEventLines.push(formatActiveEvent(e));
+	// A saved outcome is indexed as both an episode and a search facet. Render the
+	// matching evidence once when the host has no separate facet retrieval tool.
+	const episodes = embedded ? new Map([...active.episodeMemories, ...cue.episodeMemories].map(e => [e.id, e.summary])) : undefined;
+	const duplicateOutcome = (facet: EpisodeFacet) =>
+		facet.facetType === "outcome" && episodes?.get(facet.episodeId) === facet.summary && !!facet.summary;
+	const title = (ep: EpisodeMemory) => embedded && ep.title && ep.summary.startsWith(ep.title) ? "Episode" : ep.title || "Episode";
 	const episodicLines = active.episodeMemories.map((entry) => {
 		const goal = entry.userGoal ? ` | Goal: ${entry.userGoal}` : "";
 		const outcome = entry.outcome ? ` | Outcome: ${entry.outcome}` : "";
-		return `- [ID: ${entry.id}] **${entry.title || "Episode"}**: ${entry.summary}${goal}${outcome}`;
+		return `- [ID: ${entry.id}] **${title(entry)}**: ${entry.summary}${goal}${outcome}`;
 	});
-	const episodicFacetLines = active.episodeFacets.map((entry) => {
-		const detail = entry.anchorText ? `\n  ${entry.anchorText}` : "";
+	const episodicFacetLines = active.episodeFacets.filter(entry => !duplicateOutcome(entry)).map((entry) => {
+		const detail = entry.anchorText && !(embedded && entry.anchorText === entry.searchText) ? `\n  ${entry.anchorText}` : "";
 		return `- [ID: ${entry.id}] [${entry.facetType}] **${entry.searchText}**${detail}`;
 	});
 	const semanticLines = active.semanticMemories.map((entry) => {
-		const detail = entry.detail ? `\n  ${entry.detail}` : "";
+		const detail = entry.detail && !(embedded && entry.detail === entry.summary) ? `\n  ${entry.detail}` : "";
 		return `- [ID: ${entry.id}] [${entry.semanticType}] **${entry.name}**: ${entry.summary}${detail}`;
 	});
 	const proceduralLines = active.procedural.map((entry) => {
@@ -298,9 +305,10 @@ export function buildProgressiveInjectionText(
 	for (const e of cue.preferences) cueLines.push(formatCueEntry(e));
 	for (const e of cue.facets) cueLines.push(formatCueFacet(e));
 	for (const episode of cue.episodeMemories) {
-		cueLines.push(`- [ID: ${episode.id}] [episode] **${episode.title || "Episode"}**: ${episode.summary}`);
+		cueLines.push(`- [ID: ${episode.id}] [episode] **${title(episode)}**: ${episode.summary}`);
 	}
 	for (const facet of cue.episodeFacets) {
+		if (duplicateOutcome(facet)) continue;
 		cueLines.push(`- [ID: ${facet.id}] [episode-${facet.facetType}] **${facet.searchText}**: ${facet.summary || facet.anchorText || ""}`);
 	}
 	for (const semantic of cue.semanticMemories) {
@@ -322,10 +330,12 @@ export function buildProgressiveInjectionText(
 	}
 
 	if (cueLines.length) {
-		sections.push(`### ${p.sectionMemoryCues}\n*${p.memoryCueHint}*\n${cueLines.join("\n")}`);
+		const hint = embedded ? "" : `*${p.memoryCueHint}*\n`;
+		sections.push(`### ${p.sectionMemoryCues}\n${hint}${cueLines.join("\n")}`);
 	}
 
 	if (!sections.length) return "";
+	if (embedded) return sections.join("\n\n");
 	const soulStyle = process.env.NANOSOUL_MEMORY_STYLE;
 	const behaviorBlock = soulStyle
 		? `${p.memoryBehavior}\n\n${soulStyle}`

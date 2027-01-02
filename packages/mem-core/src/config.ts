@@ -1,5 +1,5 @@
 /**
- * [WHO]: Bound memory scope, ProgressiveRecallConfig, NanomemConfig, getConfig, BudgetConfig, ScoreWeights
+ * [WHO]: Bound memory scope, ProgressiveRecallConfig, NanomemConfig and environment-independent embedded defaults
  * [FROM]: Depends on catui-protocol, Node path and comparison utilities, ./types.js
  * [TO]: Consumed by packages/mem-core/src/index.ts
  * [HERE]: packages/mem-core/src/config.ts - configuration management for memory system
@@ -34,7 +34,11 @@ export interface EmbeddingConfig {
 	autoSync: boolean;
 }
 
+/** Internal capability supplied only by the embedded directory owner. */
+export const embeddedWrite = Symbol("beforeEmbeddedWrite");
+
 export interface NanomemConfig {
+	readonly [embeddedWrite]?: () => void;
 	/** Live host capability. Never stored with memory rows. */
 	readonly access?: AudienceAccess;
 	memoryDir: string;
@@ -125,12 +129,15 @@ function bindScope(scope?: MemoryScope, access?: AudienceAccess): MemoryScope | 
 }
 
 export function getConfig(overrides?: Partial<NanomemConfig>): NanomemConfig {
-	const tokenBudget = Number(process.env.NANOMEM_TOKEN_BUDGET) || 6000;
-	const memoryDir = overrides?.memoryDir || process.env.NANOMEM_MEMORY_DIR || join(homedir(), ".nanomem", "memory");
-	const locale = (process.env.NANOMEM_LOCALE as "en" | "zh") || overrides?.locale || "en";
-	const embeddingsEnabled = process.env.NANOMEM_EMBEDDINGS_ENABLED;
-	const embeddingsDim = Number(process.env.NANOMEM_EMBEDDINGS_DIM) || DEFAULT_EMBEDDINGS.dim;
-	const embeddingsModel = process.env.NANOMEM_EMBEDDINGS_MODEL || DEFAULT_EMBEDDINGS.model;
+	const embedded = overrides?.[embeddedWrite];
+	if (embedded && (!overrides.access || !overrides.memoryDir)) throw new Error("Missing embedded binding");
+	const env: NodeJS.ProcessEnv = embedded ? {} : process.env;
+	const tokenBudget = Number(env.NANOMEM_TOKEN_BUDGET) || 6000;
+	const memoryDir = overrides?.memoryDir || env.NANOMEM_MEMORY_DIR || join(homedir(), ".nanomem", "memory");
+	const locale = (env.NANOMEM_LOCALE as "en" | "zh") || overrides?.locale || "en";
+	const embeddingsEnabled = env.NANOMEM_EMBEDDINGS_ENABLED;
+	const embeddingsDim = Number(env.NANOMEM_EMBEDDINGS_DIM) || DEFAULT_EMBEDDINGS.dim;
+	const embeddingsModel = env.NANOMEM_EMBEDDINGS_MODEL || DEFAULT_EMBEDDINGS.model;
 	const config: NanomemConfig = {
 		memoryDir,
 		tokenBudget: overrides?.tokenBudget ?? tokenBudget,
@@ -145,16 +152,15 @@ export function getConfig(overrides?: Partial<NanomemConfig>): NanomemConfig {
 		strengthGrowthFactor: overrides?.strengthGrowthFactor ?? 1.5,
 		progressiveRecall: overrides?.progressiveRecall ?? { ...DEFAULT_PROGRESSIVE_RECALL },
 		forgetting: overrides?.forgetting ?? { ...DEFAULT_FORGETTING },
-		embeddings:
-			overrides?.embeddings ??
-			{
-				enabled: embeddingsEnabled ? embeddingsEnabled.toLowerCase() !== "false" : DEFAULT_EMBEDDINGS.enabled,
-				model: embeddingsModel,
-				dim: embeddingsDim,
-				autoSync: DEFAULT_EMBEDDINGS.autoSync,
-			},
+		embeddings: overrides?.embeddings ?? {
+			enabled: !embedded && (embeddingsEnabled ? embeddingsEnabled.toLowerCase() !== "false" : DEFAULT_EMBEDDINGS.enabled),
+			model: embeddingsModel,
+			dim: embeddingsDim,
+			autoSync: !embedded && DEFAULT_EMBEDDINGS.autoSync,
+		},
 		structuralWeight: overrides?.access ? 0 : overrides?.structuralWeight ?? DEFAULT_STRUCTURAL_WEIGHT,
 	};
+	if (embedded) Object.defineProperty(config, embeddedWrite, { value: embedded });
 	if (overrides?.access) Object.defineProperty(config, "access", { value: overrides.access });
 	return config;
 }

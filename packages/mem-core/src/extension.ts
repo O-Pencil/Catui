@@ -1,6 +1,6 @@
 /**
  * [WHO]: NanoMem lifecycle, task and action recall, outcome attribution, memory diagnostics and tools
- * [FROM]: Adaptive advisor, event recall and feedback, memory policy, Node, @sinclair/typebox, catui-protocol
+ * [FROM]: Adaptive advisor, event signals and transcript lines, recall and feedback, memory policy, Node, @sinclair/typebox, catui-protocol
  * [TO]: Loaded by the Catui extension host through catui-mem/extension
  * [HERE]: packages/mem-core/src/extension.ts - thin adapter bridging Catui events to host-agnostic NanoMemEngine
  */
@@ -17,7 +17,7 @@ import { AdaptiveAdvisor } from "./adaptive/advisor.js";
 import { semanticToRuntimeEntry } from "./engine-v2-mapping.js";
 import { sameOwner } from "./memory-correction.js";
 import { evictExpiredEntries } from "./privacy.js";
-import { TriggerLog, toolKeys, workspaceFile, redactCredentials } from "./event-signals.js";
+import { TriggerLog, toolKeys, workspaceFile, redactCredentials, transcriptLine } from "./event-signals.js";
 import { createRecallFeedback, verificationName } from "./engine-reinforce.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { readDreamLockMtimeMs, rollbackDreamLock, tryAcquireDreamLock } from "./dream-lock.js";
@@ -232,9 +232,8 @@ function buildTranscript(
 	const slice = messages.slice(-maxMessages);
 	for (const msg of slice) {
 		const text = msg.role === "user" ? getMessageText(msg) : getAssistantMessageText(msg);
-		if (!text.trim()) continue;
-		const prefix = msg.role === "user" ? "User: " : "Assistant: ";
-		const line = prefix + redactCredentials(text.trim().replace(/[\r\n]+/g, " "));
+		const line = transcriptLine(msg.role, text);
+		if (!line) continue;
 		if (total + line.length > maxChars) break;
 		lines.push(line);
 		total += line.length;

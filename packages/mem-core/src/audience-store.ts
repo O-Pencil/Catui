@@ -1,11 +1,11 @@
 /**
- * [WHO]: MemoryStore binds readable and writable partitions to one engine
+ * [WHO]: MemoryStore binds readable and writable partitions to one engine and validates embedded tables
  * [FROM]: Host audience capability, memory scope, legacy and V2 JSON stores
  * [TO]: NanoMemEngine, episode sync and exact deletion
  * [HERE]: packages/mem-core/src/audience-store.ts - filter before projection, preserve foreign rows on replacement
  */
 import { readFile } from "node:fs/promises";
-import type { NanomemConfig } from "./config.js";
+import { embeddedWrite, type NanomemConfig } from "./config.js";
 import { sameOwner } from "./memory-correction.js";
 import { canRecall, hasLabels } from "./privacy.js";
 import * as disk from "./store.js";
@@ -21,7 +21,7 @@ async function readRows<T extends Row>(path: string): Promise<T[]> {
 		throw error;
 	});
 	const rows = JSON.parse(raw);
-	if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== "object")) throw new Error("Invalid memory table");
+	if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) throw new Error("Invalid memory table");
 	return rows;
 }
 
@@ -60,8 +60,11 @@ export class MemoryStore {
 		return !this.writing || (access.origin.audience.kind !== "isolated" && sameOwner(s, bound));
 	};
 
-	private async load<T extends Row>(path: string): Promise<T[]> {
+	private async load<T extends Row>(path: string, valid: (row: T) => boolean): Promise<T[]> {
 		const rows = this.cfg.access ? await readRows<T>(path) : await disk.readJson<T[]>(path, []);
+		if (this.cfg[embeddedWrite] && rows.some(row => !row.id || typeof row.id !== "string" || !valid(row))) {
+			throw new Error("Invalid memory table row");
+		}
 		return this.select(rows);
 	}
 
@@ -79,11 +82,13 @@ export class MemoryStore {
 		this.assertWrite();
 		if (!this.writing || !next.every(this.accepts)) throw new Error("Memory partition mismatch");
 		const untouched = original.filter(row => !this.accepts(row));
+		this.cfg[embeddedWrite]?.();
 		await disk.writeJson(path, untouched.concat(next));
 	}
 
 	async loadEntries(path: string) {
-		let rows = (await this.load<MemoryEntry>(path)).filter(disk.isMemoryEntryLike).map(disk.migrateEntry);
+		const entries = await this.load<MemoryEntry>(path, disk.isMemoryEntryLike);
+		let rows = entries.filter(disk.isMemoryEntryLike).map(disk.migrateEntry);
 		if (this.cfg.access && !this.writing) {
 			if (rows.some(row => row.sourceEpisodeIds?.length)) {
 				const episodes = await this.loadV2Episodes(getV2Paths(this.cfg.memoryDir));
@@ -107,31 +112,47 @@ export class MemoryStore {
 	}
 
 	async loadWork(path: string) {
-		const rows = await this.load<WorkEntry>(path);
+		const rows = await this.load<WorkEntry>(path, row => typeof row.goal === "string" && typeof row.summary === "string"
+			&& typeof row.created === "string" && typeof row.project === "string" && Array.isArray(row.tags));
 		if (this.cfg.access && !this.writing) for (const row of rows) row.relatedIds = [];
 		return rows;
 	}
 
 	async loadEpisodes(path: string) {
-		return this.select(await disk.loadEpisodes(path));
+		return this.select(await disk.loadEpisodes(path, !!this.cfg[embeddedWrite]));
 	}
 
 	async persistEpisode(path: string, episode: Episode) {
 		this.assertWrite(episode.project);
 		if (!this.accepts(episode)) throw new Error("Invalid episode owner");
+		this.cfg[embeddedWrite]?.();
 		await disk.saveEpisode(path, episode);
 	}
 
-	loadV2Episodes(p: NanoMemV2Paths) { return this.load<EpisodeMemory>(p.episodesPath); }
-	loadV2Facets(p: NanoMemV2Paths) { return this.load<EpisodeFacet>(p.facetsPath); }
-	loadV2Semantic(p: NanoMemV2Paths) { return this.load<SemanticMemory>(p.semanticPath); }
-	loadV2Procedural(p: NanoMemV2Paths) { return this.load<ProceduralMemory>(p.proceduralPath); }
+	loadV2Episodes(p: NanoMemV2Paths) {
+		return this.load<EpisodeMemory>(p.episodesPath, row => row.kind === "episode" && typeof row.summary === "string"
+			&& [row.tags, row.facetIds, row.derivedSemanticIds, row.derivedProcedureIds].every(Array.isArray));
+	}
+	loadV2Facets(p: NanoMemV2Paths) {
+		return this.load<EpisodeFacet>(p.facetsPath, row => row.kind === "facet" && typeof row.episodeId === "string"
+			&& typeof row.searchText === "string" && Array.isArray(row.tags));
+	}
+	loadV2Semantic(p: NanoMemV2Paths) {
+		return this.load<SemanticMemory>(p.semanticPath, row => row.kind === "semantic" && typeof row.name === "string"
+			&& typeof row.summary === "string" && Array.isArray(row.tags));
+	}
+	loadV2Procedural(p: NanoMemV2Paths) {
+		return this.load<ProceduralMemory>(p.proceduralPath, row => row.kind === "procedural" && typeof row.summary === "string"
+			&& typeof row.searchText === "string" && Array.isArray(row.tags) && Array.isArray(row.steps));
+	}
 	saveV2Episodes(p: NanoMemV2Paths, rows: EpisodeMemory[]) { return this.replace(p.episodesPath, rows); }
 	saveV2Facets(p: NanoMemV2Paths, rows: EpisodeFacet[]) { return this.replace(p.facetsPath, rows); }
 	saveV2Semantic(p: NanoMemV2Paths, rows: SemanticMemory[]) { return this.replace(p.semanticPath, rows); }
 	saveV2Procedural(p: NanoMemV2Paths, rows: ProceduralMemory[]) { return this.replace(p.proceduralPath, rows); }
 
-	loadV2Links(p: NanoMemV2Paths) { return this.load<MemoryLink>(p.linksPath); }
+	loadV2Links(p: NanoMemV2Paths) {
+		return this.load<MemoryLink>(p.linksPath, row => typeof row.fromId === "string" && typeof row.toId === "string");
+	}
 
 	/** Resolve references only within the same authorized partition. Never return a dangling private ID. */
 	async snapshot(p: NanoMemV2Paths, includeLinks = true) {
