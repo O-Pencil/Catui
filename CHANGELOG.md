@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.40] - 2027-01-02
+
+### Added
+- feat(runtime): add read-only in-flight projection and opt-in embedded memory (#46)
+
+
 ## [1.2.39] - 2027-01-02
 
 ### Added
