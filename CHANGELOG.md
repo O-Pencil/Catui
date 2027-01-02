@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.39] - 2027-01-02
+
+### Added
+- feat(runtime): add host turn-tail context and audience-scoped memory (plan 020 R1, R2) (#45)
+
+### Documentation
+- docs(plans): add Catui reserves plan for Catnip plan 020
+
+
 ## [1.2.38] - 2027-01-02
 
 ### Added
