@@ -117,3 +117,4 @@ apps/mobile/android/.idea/
 *.apk
 # Global *.html rule (see *.html above) must not hide the mobile app entry file
 !apps/mobile/index.html
+.catui-build/
