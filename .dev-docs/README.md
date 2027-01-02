@@ -27,12 +27,16 @@ A few historical subdirectories that have not yet been refilled — `sal/`, `dia
 │   ├── bash-{stdin-pipe,pre-execution-approval-decision}/   ← bash-tool ADRs
 │   └── interactive-ui-review/  ← P5 UI-split review notes
 ├── plans/                     ← forward-looking proposals waiting for an iteration
+│   ├── enduring-bot/          ← Catui SDK and memory prerequisites for Catnip plan 020
 │   └── harness/               ← harness-innovation follow-up: ledger + dated rounds
 └── vibe-coding/
     └── verification-plan.json  ← CI verification source of truth
 ```
 
-The review directories and their internal `findings/` were **historical artifacts**, kept for traceability. Day-to-day development follows `feature-workflow.md`. The `architecture-review/REFACTOR-LEDGER.md` is the index for what each refactor phase did and what trade-offs were accepted. `plans/` is forward-looking: dated proposals that are not implemented yet, with their status in `plans/<topic>/README.md`; start at [`plans/harness/README.md`](plans/harness/README.md).
+The review directories and their internal `findings/` were **historical artifacts**, kept for traceability. Day-to-day development follows `feature-workflow.md`. The `architecture-review/REFACTOR-LEDGER.md` is the index for what each refactor phase did and what trade-offs were accepted. Dated proposals and their status ledgers live under `plans/`.
+
+- [Harness innovation](plans/harness/README.md)
+- [Enduring Bot prerequisites for Catnip plan 020](plans/enduring-bot/README.md)
 
 ---
 
