@@ -1,5 +1,5 @@
 /**
- * [WHO]: CronTask, add/get/removeSessionCronTasks, getCronFilePath, scheduled-task storage primitives
+ * [WHO]: CronTask, add/get/removeSessionCronTasks, getCronFilePath, serialized durable task updates
  * [FROM]: Depends on node:crypto, node:fs, node:fs/promises, node:path, ./cron-parser
  * [TO]: Consumed by ./cron-scheduler, ./index, ../index and ../cron-tools
  * [HERE]: extensions/builtin/loop/cron/cron-tasks.ts - scheduled-prompt storage under <agentDir>/cron/scheduled_tasks.json
@@ -21,8 +21,8 @@
 
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { computeNextCronRun, parseCronExpression } from "./cron-parser.js";
 
 // ============================================================================
@@ -63,7 +63,7 @@ export type CronTask = {
 	/** Epoch ms when the task was created. Anchor for missed-task detection. */
 	createdAt: number;
 	/**
-	 * Epoch ms of the most recent fire. Written back by the scheduler after
+	 * Epoch ms of the most recent delivery or approved skip. Written after
 	 * each recurring fire so next-fire computation survives process restarts.
 	 * The scheduler anchors first-sight from `lastFiredAt ?? createdAt` — a
 	 * never-fired task uses createdAt (correct for pinned crons like
@@ -114,9 +114,7 @@ export function getCronFilePath(dir: string): string {
 export async function readCronTasks(dir: string): Promise<CronTask[]> {
 	let raw: string;
 	try {
-		raw = await import("node:fs/promises").then((fs) =>
-			fs.readFile(getCronFilePath(dir), { encoding: "utf-8" }),
-		);
+		raw = await readFile(getCronFilePath(dir), "utf8");
 	} catch {
 		return [];
 	}
@@ -175,12 +173,35 @@ export function hasCronTasksSync(dir: string): boolean {
 	}
 }
 
+// Order the whole read-modify-write transaction, including local approval changes.
+const writes = new Map<string, Promise<void>>();
+
+export async function drainCronWrites(dir: string) {
+	await writes.get(resolve(getCronFilePath(dir)))?.catch(() => {});
+}
+
+export function serializeCronWrite(dir: string, update: () => Promise<void>): Promise<void> {
+	const key = resolve(getCronFilePath(dir));
+	// An intervening write seals the previous group, preserving mutation order.
+	collecting.delete(key);
+	const previous = writes.get(key) ?? Promise.resolve();
+	const pending = previous.then(update, update);
+	writes.set(key, pending);
+	return pending.finally(() => {
+		if (writes.get(key) === pending) writes.delete(key);
+	});
+}
+
 /**
  * Overwrite the cron file with the given tasks. Creates the `cron/` subdir
  * under `dir` if missing. Empty task list writes an empty file (rather than
  * deleting) so the file watcher sees a change event on last-task-removed.
  */
-export async function writeCronTasks(tasks: CronTask[], dir: string): Promise<void> {
+export function writeCronTasks(tasks: CronTask[], dir: string): Promise<void> {
+	return serializeCronWrite(dir, () => publishTasks(tasks, dir));
+}
+
+async function publishTasks(tasks: CronTask[], dir: string): Promise<void> {
 	await mkdir(join(dir, "cron"), { recursive: true });
 	// Strip the runtime-only `durable` flag — everything on disk is durable
 	// by definition, and keeping the flag out means readCronTasks() naturally
@@ -188,11 +209,15 @@ export async function writeCronTasks(tasks: CronTask[], dir: string): Promise<vo
 	const body: CronFile = {
 		tasks: tasks.map(({ durable: _durable, ...rest }) => rest),
 	};
-	await writeFile(
-		getCronFilePath(dir),
-		JSON.stringify(body, null, 2) + "\n",
-		"utf-8",
-	);
+	const file = getCronFilePath(dir);
+	const temp = file + "." + randomUUID();
+	try {
+		await writeFile(temp, JSON.stringify(body, null, 2) + "\n", "utf8");
+		await rename(temp, file);
+	} catch (error) {
+		await rm(temp, { force: true });
+		throw error;
+	}
 }
 
 /**
@@ -227,9 +252,11 @@ export async function addCronTask(
 		return id;
 	}
 	if (!dir) throw new Error("dir required for durable tasks");
-	const tasks = await readCronTasks(dir);
-	tasks.push(task);
-	await writeCronTasks(tasks, dir);
+	await serializeCronWrite(dir, async () => {
+		const tasks = await readCronTasks(dir);
+		tasks.push(task);
+		await publishTasks(tasks, dir);
+	});
 	return id;
 }
 
@@ -251,35 +278,52 @@ export async function removeCronTasks(ids: string[], dir?: string): Promise<void
 	if (removedFromSession === ids.length) return;
 	if (!dir) return;
 	const idSet = new Set(ids);
-	const tasks = await readCronTasks(dir);
-	const remaining = tasks.filter((t) => !idSet.has(t.id));
-	if (remaining.length === tasks.length) return;
-	await writeCronTasks(remaining, dir);
+	await serializeCronWrite(dir, async () => {
+		const tasks = await readCronTasks(dir);
+		const remaining = tasks.filter((t) => !idSet.has(t.id));
+		if (remaining.length !== tasks.length) await publishTasks(remaining, dir);
+	});
 }
 
-/**
- * Stamp `lastFiredAt` on the given recurring tasks and write back. Batched
- * so N fires in one scheduler tick = one read-modify-write, not N. Only
- * touches file-backed tasks — session tasks die with the process, no point
- * persisting their fire time.
- */
+type Stamp = {
+	firedAt: number;
+	consume?: (current: CronTask) => Promise<boolean>;
+};
+
+const collecting = new Map<string, { stamps: Map<string, Stamp>; done: Promise<void> }>();
+
+/** Merge ready completions until their write starts. Never wait for a slower check. */
 export async function markCronTasksFired(
 	ids: string[],
 	firedAt: number,
 	dir?: string,
+	consume?: Stamp["consume"],
 ): Promise<void> {
 	if (ids.length === 0 || !dir) return;
-	const idSet = new Set(ids);
-	const tasks = await readCronTasks(dir);
-	let changed = false;
-	for (const t of tasks) {
-		if (idSet.has(t.id)) {
-			t.lastFiredAt = firedAt;
-			changed = true;
-		}
+	const key = resolve(getCronFilePath(dir));
+	const group = collecting.get(key);
+	const stamp = { firedAt, consume };
+	if (group && ids.every((id) => !group.stamps.has(id))) {
+		for (const id of ids) group.stamps.set(id, stamp);
+		return group.done;
 	}
-	if (!changed) return;
-	await writeCronTasks(tasks, dir);
+	const stamps = new Map(ids.map((id) => [id, stamp]));
+	const done = serializeCronWrite(dir, async () => {
+		const tasks = await readCronTasks(dir);
+		if (collecting.get(key)?.stamps === stamps) collecting.delete(key);
+		let changed = false;
+		await Promise.all(tasks.map(async (task) => {
+			const entry = stamps.get(task.id);
+			if (!entry || (task.lastFiredAt ?? -Infinity) >= entry.firedAt) return;
+			// A failed delivery must not discard successful siblings in this write.
+			if (entry.consume && !(await entry.consume(task).catch(() => false))) return;
+			task.lastFiredAt = entry.firedAt;
+			changed = true;
+		}));
+		if (changed) await publishTasks(tasks, dir);
+	});
+	collecting.set(key, { stamps, done });
+	return done;
 }
 
 /**

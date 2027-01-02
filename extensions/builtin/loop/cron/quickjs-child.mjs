@@ -1,13 +1,13 @@
 /**
  * [WHO]: Executes one candidate in a fresh QuickJS runtime per input
- * [FROM]: QuickJS WASM release variant and the snapshot type
+ * [FROM]: QuickJS WASM release variant and JSON input
  * [TO]: Batch runner over JSON on stdin and stdout
- * [HERE]: scripts/heuristic-learning/quickjs-child.ts
+ * [HERE]: extensions/builtin/loop/cron/quickjs-child.mjs
  */
 
+import { createInterface } from "node:readline";
 import releaseSyncVariant from "@jitl/quickjs-wasmfile-release-sync";
-import { DefaultIntrinsics, newQuickJSWASMModuleFromVariant, type QuickJSWASMModule } from "quickjs-emscripten-core";
-import type { Snapshot } from "./feed-cases.js";
+import { DefaultIntrinsics, newQuickJSWASMModuleFromVariant } from "quickjs-emscripten-core";
 
 const outputLimit = 1024;
 const bootstrap = `
@@ -25,23 +25,23 @@ for (const fn of [function(){}, function*(){}, async function(){}, async functio
 }
 delete globalThis.Function;
 (() => {
-  const {parse, stringify} = JSON;
+  const {parse} = JSON;
   const {ownKeys} = Reflect;
-  const {getOwnPropertyDescriptor, getPrototypeOf, prototype} = Object;
+  const {getOwnPropertyDescriptor, getPrototypeOf, hasOwn, prototype} = Object;
   return (decide, input) => {
     const answer = decide(parse(input));
-    const json = stringify(answer);
-    if (json && json.length > ${outputLimit}) return "output_limit";
     if (!answer || typeof answer !== "object" || getPrototypeOf(answer) !== prototype ||
         ownKeys(answer).length !== 1) return "invalid_output";
     const field = getOwnPropertyDescriptor(answer, "wakeAgent");
-    if (!field || !field.enumerable || typeof field.value !== "boolean") return "invalid_output";
+    if (!field || !hasOwn(field, "value") || !field.enumerable) return "invalid_output";
+    if (typeof field.value === "string" && field.value.length > ${outputLimit}) return "output_limit";
+    if (typeof field.value !== "boolean") return "invalid_output";
     return field.value ? '{"wakeAgent":true}' : '{"wakeAgent":false}';
   };
 })()
 `;
 
-function execute(wasm: QuickJSWASMModule, source: string, input: Snapshot): string {
+function execute(wasm, source, input) {
 	const runtime = wasm.newRuntime();
 	try {
 		runtime.setMemoryLimit(16 * 1024 * 1024);
@@ -51,7 +51,7 @@ function execute(wasm: QuickJSWASMModule, source: string, input: Snapshot): stri
 			intrinsics: { ...DefaultIntrinsics, Date: false, Proxy: false, TypedArrays: false },
 		});
 		try {
-			const options = { type: "global", strict: true } as const;
+			const options = { type: "global", strict: true };
 			const invoke = context.unwrapResult(context.evalCode(bootstrap, "setup.js", options));
 			try {
 				const deadline = performance.now() + 100;
@@ -88,15 +88,15 @@ function execute(wasm: QuickJSWASMModule, source: string, input: Snapshot): stri
 }
 
 async function main() {
-	let data = "";
-	process.stdin.setEncoding("utf8");
-	for await (const chunk of process.stdin) data += chunk;
-	const { source, inputs }: { source: string; inputs: Snapshot[] } = JSON.parse(data);
-	if (!inputs.length) throw new Error("empty_batch");
 	const wasm = await newQuickJSWASMModuleFromVariant(releaseSyncVariant);
-	process.stdout.write(JSON.stringify(inputs.map((input) => execute(wasm, source, input))));
+	const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+	for await (const line of lines) {
+		const { source, inputs } = JSON.parse(line);
+		if (!inputs.length) throw new Error("empty_batch");
+		process.stdout.write(JSON.stringify(inputs.map((input) => execute(wasm, source, input))) + "\n");
+	}
 }
 
 await main().catch(() => {
-	process.exitCode = 1;
+	process.exit(1);
 });

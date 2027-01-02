@@ -4,13 +4,13 @@
 
 > **阶段 0/1 原型迁移。** Catnip 的初版提案保留为实验设计。离线验收与真模型验收分别记录。工时、回本门槛和实际空跑比例仍为估计。
 >
-> **执行顺序**　每阶段按退出条件决定是否继续。遇到 STOP 条件就停，保留失败结论。阶段 2 需要另行批准。
+> **执行顺序**　每阶段按退出条件决定是否继续。遇到 STOP 条件就停，保留失败结论。阶段 2 已获准在临时 agent 目录开展离线试点。
 >
 > **漂移检查**　运行 `git diff --stat 43b7cfe2..HEAD -- scripts extensions/builtin/loop package.json` 和 `git status --short`。若调度、隔离、审批或用量口径有变，先核对下文的函数与本机 CLI 版本。
 
 ## Status
 
-- **State**　阶段 0/1 开发者实验，真模型验证待执行
+- **State**　阶段 2 离线调度验收通过。新运行器未重跑真模型，推广待定。
 - **Priority**　P2，先验证收益
 - **Effort**　S，阶段 0 约 12–18 人时。完成小范围验证累计约 20–30 人时
 - **Risk**　中。离线原型只用合成数据，接入真实调度后漏报和代码执行风险高
@@ -46,7 +46,7 @@ Catui 的扩展可以注册工具、接收事件、投递消息。阶段 0/1 只
 
 ### 5. 例行任务、工作流和运行后回写
 
-Catui 的 `extensions/builtin/loop/index.ts` 负责定时投递，`cron/cron-scheduler.ts` 负责触发与记录。当前链路没有本实验的授权和判题。只在未来试点中使用明确的 `wakeAgent: false` 跳过一次投递，不把脚本输出写入提示词。
+Catui 的 `extensions/builtin/loop/index.ts` 负责定时投递，`cron/cron-scheduler.ts` 负责触发与记录。持久化重复任务在投递前复核授权，只有合法的 `wakeAgent: false` 跳过一次投递，不把脚本输出写入提示词。
 
 ## Commands you will need
 
@@ -57,12 +57,12 @@ Catui 的 `extensions/builtin/loop/index.ts` 负责定时投递，`cron/cron-sch
 3. 在获准联网的 PowerShell 中执行 `Remove-Item -LiteralPath Env:CODEX_SANDBOX_NETWORK_DISABLED -ErrorAction SilentlyContinue`，再运行 `node --import tsx scripts/heuristic-learning-e2e.ts --mode=learn --provider=codex`。仅在退出码为 0 且 reason 为 passed 时保存本次 runId。
 4. `node --import tsx scripts/heuristic-learning-e2e.ts --mode=replay --run=<run-id>`，用上一步的运行编号替换占位符。断开模型连接，在新进程加载指定版本。预期复现结果，模型请求为零。
 5. 阶段 1 在同样获准联网的环境用 `node --import tsx scripts/heuristic-learning-e2e.ts --mode=compare --run=<run-id>` 跑对照。沿用 learn 编号。仅逐例问模型的一组允许发请求。
-6. 阶段 2 拟用 `node --import tsx scripts/heuristic-learning-routine-e2e.ts --run=<run-id>` 核对投递、取消和撤销。该入口尚未实现。
-7. 离线测试用 `node --test --import tsx test/heuristic-learning.test.ts`。静态检查分别运行 `npx tsc --noEmit -p tsconfig.scripts.json`、`node --import tsx scripts/verify-quality.ts`、`node --import tsx scripts/verify-structure.ts`。预期退出码均为 0。
+6. 阶段 2 用 `node --import tsx scripts/heuristic-learning-routine-e2e.ts --run=<run-id>` 核对跳过、投递、重启和撤销。加 `--samples=21` 测冷启动与连续触发。
+7. 离线测试用 `node --test --import tsx test/heuristic-learning.test.ts test/cron-e2e.test.ts test/loop-lifecycle.test.ts`。静态检查运行 `npm run verify:all`。预期退出码均为 0。
 
 ## Scope
 
-最小验证方案（MVP）只含阶段 0 和 1。阶段 2 是有条件的后续试点。
+最小验证方案（MVP）只含阶段 0 和 1。阶段 2 的调度试点结果见文末。
 
 **In scope**
 
@@ -117,8 +117,8 @@ Catui 的 `extensions/builtin/loop/index.ts` 负责定时投递，`cron/cron-sch
 - `scripts/heuristic-learning-e2e.ts` 负责入口、执行模式、预算、退出码和报告。用 E2E 驱动真实进程。
 - `scripts/heuristic-learning/feed-cases.ts` 和 `scripts/heuristic-learning/judge.ts` 定义合成样本、隔离保留集、严格判题、生成受限差异。
 - `scripts/heuristic-learning/generate.ts` 封装无工具生成、反馈、去重、取消和逐轮用量。通过本地 Codex 适配器请求文本。
-- `scripts/heuristic-learning/runner.ts` 和 `scripts/heuristic-learning/quickjs-child.ts` 分管进程限额、版本校验和虚拟机执行。离线入口不初始化模型客户端。
-- 阶段 1 使用 `scripts/heuristic-learning/compare.ts` 和 `scripts/heuristic-learning/manual.ts`。阶段 2 拟加 `scripts/heuristic-learning-routine-e2e.ts` 和 `scripts/heuristic-learning/approved-check.ts`，只在试验中接调度器。
+- `scripts/heuristic-learning/runner.ts` 负责封存和版本校验，复用 `extensions/builtin/loop/cron/` 的 `check-runtime.ts` 和 `quickjs-child.mjs`。离线入口不初始化模型客户端。
+- 阶段 1 使用 `scripts/heuristic-learning/compare.ts` 和 `scripts/heuristic-learning/manual.ts`。阶段 2 由 `scripts/heuristic-learning-routine-e2e.ts` 验证真实调度器，授权归 `extensions/builtin/loop/cron/approved-check.ts`。
 
 ## Test plan
 
@@ -135,9 +135,9 @@ Catui 的 `extensions/builtin/loop/index.ts` 负责定时投递，`cron/cron-sch
 
 ## Done criteria
 
-- [ ] 报告能分别回答首版是否正确、失败反馈是否有用、冻结版能否离线重跑。
+- [x] 固定离线报告能分别回答首版是否正确、失败反馈是否有用、冻结版能否离线重跑。
 - [ ] 同一批保留样本有逐例对照、错误分类、回本次数和手写成本。未知项明确标出。
-- [ ] 每阶段都有继续或停止的理由。若进入调度试点，撤销、取消和失败回退均有可复查结果。
+- [x] 每阶段都有继续或停止的理由。若进入调度试点，撤销、取消和失败回退均有可复查结果。
 
 ## Maintenance notes
 
@@ -160,7 +160,7 @@ Catui 的 `extensions/builtin/loop/index.ts` 负责定时投递，`cron/cron-sch
 
 - 阶段 0/1 属于开发者评测，归 `scripts/`，测试仅依赖脚本导出。所有类型留在所属模块。现有生产模块、公共协议、扩展注册、模型配置与包清单均不变。限定文件范围内以本节和模块清单记录评审与职责。
 - 原型入口与七个模块保留原始提示词、样本、判题、错误码、预算和报告字段。源码字符串内部的空白也保留。Node ESM 使用本地导入。值守卫放在 `values.ts`。独立的 `redaction.ts` 保留原日志库未注册动态密钥时的纯文本、嵌套 JSON 和密钥检测规则，不加载日志系统。
-- `runner.ts` 通过 Node 与 tsx 在空环境中启动子进程，保持标准输入输出协议、5 秒批限时、取消与输出限额。两个 QuickJS 包沿用工作区的 0.32.0。产物写入忽略目录 `.catui-build/heuristic-learning/<run-id>/`。子进程文件摘要参与封存，迁移后需在 Catui 重新生成，不能沿用旧编号。
+- 阶段 0/1 的 `runner.ts` 曾通过 Node 与 tsx 在空环境中启动子进程，保持标准输入输出协议、5 秒批限时、取消与输出限额。两个 QuickJS 包沿用工作区的 0.32.0。产物写入忽略目录 `.catui-build/heuristic-learning/<run-id>/`。子进程文件摘要参与封存，迁移后需在 Catui 重新生成，不能沿用旧编号。
 - 在本机 Codex CLI 0.177.3 的三份帮助中核对过 stdio 与 exec JSON 模式。选择 `app-server --stdio`，可显式控制临时线程、关闭工具和读取 `thread/tokenUsage/updated`，与 Catnip 的通知语义相同。`codex-cli.ts` 使用 Node 子进程代替 Effect 和后端客户端。固定 `gpt-6.3-astra` 与 `medium`，使用本机登录态。禁网变量为 1 时立即停止。临时工作目录、只读沙箱、禁止审批、关闭工具并拒绝服务端请求。单次限时 120 秒，取消即终止。
 - 每次只发一个文本 turn，不重发。只用该线程最后的 `tokenUsage.total`。缺失或无效记 `usage_missing`。`pricing.ts` 只保留该模型的一次请求估价，缓存计入总输入。总输入自 272001 token 起切长窗。每百万非缓存输入、缓存输入、输出分别为短窗 8 / 0.4 / 40 美元、长窗 16 / 0.8 / 60 美元。无缓存写入项。learn 最多 3 次、0.25 美元，compare 最多 40 次、1 美元，按原逻辑事后计量，单次可能越过预算。
 - 离线验收只说明固定纠错、判题、隔离故障与封存可复现。真实账号、模型可用性、事件和成本仍需设备端验证。出现工具调用、计量缺失或漏报即停止推广。
@@ -171,8 +171,11 @@ Catui 1.2.37、Node 20.20.0 上两次运行 `offline` 均返回 `passed`，公�
 
 `test/heuristic-learning.test.ts` 使用真实 QuickJS 子进程和模拟 Codex 通知。确认线程配置冲突或模型改道时停止。此次未执行 learn、replay 或 compare。以上结果仅满足阶段 0 的固定样本部分，尚不能判断真实模型的修复效果、保留集准确率或回本次数。后续对照须使用通过的 learn 编号。
 
-### 阶段 2 的 Catui 接缝
+### 阶段 2 实测记录
 
-`extensions/builtin/loop/cron/cron-scheduler.ts` 在正常触发时优先调用 `onFireTask(task)`，否则调用 `onFire(prompt)`。试点在 `extensions/builtin/loop/index.ts` 的 `createCronScheduler` 参数处接完整任务，复用现有 `sendUserMessage(prompt, { deliverAs: "followUp" })` 路径。授权和撤销可经本地 `ctx.ui.confirm` 明示。只对核准的重复任务尝试跳过，保留现有错过任务与一次性任务处理。
+2027-01-02，Catui 1.2.38，Windows 11，Node 20.20.0。按[专项评审](../../architecture-review/heuristic-learning-review/README.md)接入默认 loop 扩展。任务文件格式不变。采集方每次触发前发布新快照，消费成功方维护已读记录。只对本地确认的持久化重复任务尝试跳过。撤销、文件变化或执行异常均恢复原提示词投递。
 
-该回调同步返回，调度器随后更新触发记录。异步预检必须单独验证任务去重、会话归属、撤销和取消竞态，投递前复核，不能把触发记录当作已投递凭据。生产试点若需共享运行器，先另行评审其目录归属，避免扩展反向导入开发脚本。此处只记录设计。
+- 新运行器 `quickjs-v2` 的离线编号为 `af02186c-4f6e-40ec-88c0-15469e71695a-8d53c69e41c7f6f61daea9e465e38a61114f565d2628f78cd57ee01ee0d00aaa`。固定错误版 9/12，失败样例回填后 12/12。禁网新进程正反序 replay 均为 12/12，模型请求 0。
+- 源码与构建产物分别跑 21 次核准触发和 1 次撤销后触发。无变化投递 0 次，升版 1 次，撤销后 1 次。两次运行各启动 1 个 QuickJS 子进程，网络请求和 Codex 启动尝试均为 0。重启后没有重复消费。报告为冻结目录下的 `routine.json` 和 `routine-dist.json`。
+- 相同 21 次触发，逐次启动原生 Node 与常驻子进程的单次预检冷启动分别为 188.96、83.21 毫秒，热态中位数分别为 188.78、1.48 毫秒。后者的 tick 同步部分为 0.085 毫秒，含最终复核和回写的中位数为 3.41 毫秒。[验收记录](../../architecture-review/heuristic-learning-review/closure.md)列出测量方法和单独的安全预算。
+- 本机历史 `quickjs-v1` 的 learn 首稿 12/12，compare 两组均 40/40。旧编号不能授权新运行器。本轮没有调用真模型，也没有真实采集频率与维护成本证据，暂不作推广判断。

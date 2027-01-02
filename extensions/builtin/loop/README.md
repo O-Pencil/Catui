@@ -46,6 +46,53 @@ For the autonomous "keep digging until done" runner, see the sibling
 
 `<ref>` can be either the auto-generated id or the `--name` slug.
 
+## Approved feed checks
+
+For a durable recurring task, a locally approved function can skip a prompt when
+the feed has no updates. Create a frozen run in the current checkout with
+`node --import tsx scripts/heuristic-learning-e2e.ts --mode=offline`. Review the
+candidate and report in `.catui-build/heuristic-learning/<runId>/`. Use the full
+run ID and the eight-character task ID.
+
+```text
+/loop approve <taskId> <runId>
+/loop revoke <taskId>
+```
+
+Approval requires local UI confirmation. Check the agent, task, prompt, run,
+feed version and source digest before accepting. Declining removes any existing
+grant. Revocation leaves the task scheduled. Both commands run locally without
+sending a prompt. Only approve runs from trusted storage. The report and grant
+are local files, and anyone with write access to agent state can change it.
+
+The collector publishes `<agentDir>/cron/checks/<taskId>/snapshot.json` atomically
+before each occurrence. Publish after creation or the last consumed occurrence.
+A snapshot expires if another scheduled occurrence has passed since its first
+due time. Keep the collector and scheduler clocks aligned. The consumer updates
+`seen` after successful processing. Loop only reads the snapshot.
+
+```json
+{"seen":[{"source":"news","id":"7","rev":1}],"items":[{"source":"news","id":"7","rev":2}]}
+```
+
+Each record uses nonempty case-sensitive strings and a nonnegative safe integer
+revision. This example wakes the agent. Approval copies `candidate.js` and
+`manifest.json` beside the snapshot and writes `approval.json` last. Loop checks
+the task, files and runtime version on every occurrence and again before a
+skip. Only an exact `{wakeAgent:false}` consumes an occurrence without delivery.
+Missing or stale data, faults, revocation and changed versions deliver the
+original prompt. A stopped scheduler consumes no pending decision. Session
+tasks, one-shots, final expiry and missed notifications bypass the evaluator.
+
+Each session starts a child on first use. The child reuses the WASM module and
+creates a fresh QuickJS runtime per input. The execution budget is 100 ms,
+16 MiB of heap and 512 KiB of stack, with a 1 KiB output limit and a 5 second
+process watchdog per batch. Shutdown and cancellation terminate the child.
+Regenerate and approve a new run after a runtime change.
+
+The [phase 2 review](../../../.dev-docs/architecture-review/heuristic-learning-review/README.md)
+describes offline verification and the remaining pilot scope.
+
 ## Flags
 
 - `--name <slug>` — give the loop a friendly handle so you can `pause hydrate`

@@ -1,3 +1,9 @@
+/**
+ * [WHO]: Verifies cron scheduling, durable and session storage, locks and prechecks
+ * [FROM]: Node test, filesystem and loop cron modules
+ * [TO]: Offline regression suite
+ * [HERE]: test/cron-e2e.test.ts
+ */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +12,7 @@ import test from "node:test";
 
 import { parseCronExpression, computeNextCronRun, cronToHuman, intervalToCron } from "../extensions/builtin/loop/cron/cron-parser.js";
 import {
-  addCronTask, readCronTasks, removeCronTasks,
+  addCronTask, readCronTasks, removeCronTasks, writeCronTasks,
   listAllCronTasks, nextCronRunMs, jitteredNextCronRunMs,
   oneShotJitteredNextCronRunMs, findMissedTasks, DEFAULT_CRON_JITTER_CONFIG,
   markCronTasksFired, getCronFilePath, hasCronTasksSync,
@@ -113,6 +119,7 @@ test("addCronTask: session task not in file", async () => {
     assert.ok(all.length >= beforeCount + 1, `Expected at least ${beforeCount + 1} tasks, got ${all.length}`);
     const sessionTask = all.find(t => t.prompt === "session-task-test" && t.durable === false);
     assert.ok(sessionTask, "Session task should appear in listAllCronTasks with durable=false");
+    await removeCronTasks([sessionTask.id]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -166,7 +173,7 @@ test("hasCronTasksSync: true when tasks exist", async () => {
 
 test("getCronFilePath: ends with cron/scheduled_tasks.json", () => {
   const path = getCronFilePath("/some/dir");
-  assert.ok(path.endsWith("cron/scheduled_tasks.json"));
+  assert.ok(path.endsWith(join("cron", "scheduled_tasks.json")));
 });
 
 test("findMissedTasks: finds overdue one-shots", () => {
@@ -227,6 +234,7 @@ test("createCronScheduler: returns start/stop/getNextFireTime", () => {
   const dir = mkdtempSync(join(tmpdir(), "cron-test-"));
   try {
     const scheduler = createCronScheduler({
+      precheck: async () => true,
       onFire: () => {},
       isLoading: () => false,
       dir,
@@ -240,33 +248,174 @@ test("createCronScheduler: returns start/stop/getNextFireTime", () => {
   }
 });
 
-test("scheduler end-to-end: fires task after delay", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "cron-test-"));
+test("parallel add, delete and lastFiredAt updates retain each change", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cron-writes-"));
   try {
-    // Create a task that fires every minute
-    await addCronTask("* * * * *", "e2e fire test", true, true, dir);
-
-    const fired: string[] = [];
-    const scheduler = createCronScheduler({
-      onFire: (prompt) => fired.push(prompt),
-      isLoading: () => false,
-      dir,
-    });
-
-    scheduler.start();
-    // Wait up to 3 seconds for the task to fire (scheduler ticks every 1s)
-    for (let i = 0; i < 30; i++) {
-      if (fired.length > 0) break;
-      await new Promise(r => setTimeout(r, 100));
-    }
-    scheduler.stop();
-
-    // The task might not fire within 3s depending on timing, but the scheduler
-    // should at least have a next fire time
-    const nextFire = scheduler.getNextFireTime();
-    // Either the task fired or there's a scheduled next fire
-    assert.ok(fired.length > 0 || nextFire !== null, "Task should fire or have a scheduled time");
+    const [a, b, c] = await Promise.all(["a", "b", "c"].map(p => addCronTask("* * * * *", p, true, true, dir)));
+    const [d] = await Promise.all([
+      addCronTask("* * * * *", "d", true, true, dir),
+      markCronTasksFired([a], 20, dir), removeCronTasks([b], dir), markCronTasksFired([c], 30, dir),
+    ]);
+    assert.deepEqual((await readCronTasks(dir)).map(t => [t.id, t.lastFiredAt]), [[a, 20], [c, 30], [d, undefined]]);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("slow precheck never blocks another fire, duplicates or consumes after stop", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "cron-test-"));
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const slow = await addCronTask("* * * * *", "slow", true, true, dir);
+  const fast = await addCronTask("* * * * *", "fast", true, true, dir);
+  const fired: string[] = [];
+  const checked: string[] = [];
+  let resolvePending!: (wake: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { resolvePending = resolve; });
+  let resolveDelivery!: () => void;
+  const delivered = new Promise<void>(resolve => { resolveDelivery = resolve; });
+  let active: AbortSignal | undefined;
+  const scheduler = createCronScheduler({
+    dir, isLoading: () => false,
+    getJitterConfig: () => ({ ...DEFAULT_CRON_JITTER_CONFIG, recurringFrac: 0 }),
+    precheck: async (task, signal) => {
+      checked.push(task.id);
+      if (task.id === fast) throw new Error("unavailable");
+      active = signal;
+      return pending;
+    },
+    onFire: prompt => { fired.push(prompt); resolveDelivery(); },
+  });
+  try {
+    await scheduler.start();
+    await scheduler.tick();
+    now += 60_000;
+    const work = scheduler.tick();
+    await scheduler.tick();
+    await delivered;
+    assert.deepEqual(checked, [slow, fast]);
+    assert.deepEqual(fired, ["fast"]);
+    await scheduler.stop();
+    assert.ok(active?.aborted);
+    resolvePending(true);
+    await work;
+    assert.deepEqual(fired, ["fast"]);
+    assert.deepEqual((await readCronTasks(dir)).map(t => t.lastFiredAt), [undefined, now]);
+    assert.equal(scheduler.getNextFireTime(), null);
+  } finally {
+    await scheduler.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("busy, deleted, edited and lost-owner tasks cannot consume a pending decision", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "cron-task-"));
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const id = await addCronTask("* * * * *", "busy", true, true, dir);
+  const removed = await addCronTask("* * * * *", "removed", true, true, dir);
+  const changed = await addCronTask("* * * * *", "changed", true, true, dir);
+  let busy = false;
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const fired: string[] = [];
+  const scheduler = createCronScheduler({
+    dir, lockIdentity: "owner", isLoading: () => busy,
+    getJitterConfig: () => ({ ...DEFAULT_CRON_JITTER_CONFIG, recurringFrac: 0 }),
+    precheck: async () => { await gate; return true; },
+    onFire: prompt => fired.push(prompt),
+  });
+  try {
+    await scheduler.start();
+    await scheduler.tick();
+    now += 60_000;
+    const work = scheduler.tick();
+    busy = true;
+    await removeCronTasks([removed], dir);
+    await writeCronTasks((await readCronTasks(dir)).map(t => t.id === changed ? { ...t, prompt: "edited" } : t), dir);
+    resume();
+    await work;
+    assert.deepEqual(fired, []);
+    busy = false;
+    await scheduler.tick();
+    assert.deepEqual(fired, ["busy"]);
+    assert.equal((await readCronTasks(dir)).find(t => t.id === id)?.lastFiredAt, now);
+    await releaseSchedulerLock({ dir }, "owner");
+    now += 60_000;
+    await scheduler.tick();
+    assert.deepEqual(fired, ["busy"]);
+  } finally {
+    await scheduler.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an invalidated skip wakes once, a failed delivery leaves successful siblings persisted", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "cron-revoke-"));
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const ids = await Promise.all(["revoked", "broken", "skip"].map(p => addCronTask("* * * * *", p, true, true, dir)));
+  const fired: string[] = [];
+  const scheduler = createCronScheduler({
+    dir, isLoading: () => false,
+    getJitterConfig: () => ({ ...DEFAULT_CRON_JITTER_CONFIG, recurringFrac: 0 }),
+    precheck: async (task, _, beforeSkip) => {
+      if (task.id === ids[0]) beforeSkip!(async () => { throw new Error("revoked"); });
+      return task.id === ids[1];
+    },
+    onFire: prompt => {
+      if (prompt === "broken") throw new Error("delivery failed");
+      fired.push(prompt);
+    },
+  });
+  try {
+    await scheduler.start();
+    await scheduler.tick();
+    now += 60_000;
+    await scheduler.tick();
+    assert.deepEqual(fired, ["revoked"]);
+    assert.deepEqual((await readCronTasks(dir)).map(t => t.lastFiredAt), [now, undefined, now]);
+  } finally {
+    await scheduler.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("only durable recurring tasks precheck and a skip survives restart", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "cron-skip-"));
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const recurring = await addCronTask("* * * * *", "check", true, true, dir);
+  await addCronTask("* * * * *", "once", false, true, dir);
+  await writeCronTasks([...(await readCronTasks(dir)), {
+    id: "aaaaaaaa", cron: "* * * * *", createdAt: now - DEFAULT_CRON_JITTER_CONFIG.recurringMaxAgeMs,
+    lastFiredAt: now, prompt: "expired", recurring: true,
+  }], dir);
+  const session = await addCronTask("* * * * *", "session", true, false);
+  const fired: string[] = [];
+  const checks: string[] = [];
+  const scheduler = createCronScheduler({
+    dir, isLoading: () => false,
+    getJitterConfig: () => ({ ...DEFAULT_CRON_JITTER_CONFIG, recurringFrac: 0, oneShotMaxMs: 0, oneShotFloorMs: 0 }),
+    precheck: async task => { checks.push(task.id); return false; },
+    onFire: prompt => fired.push(prompt),
+  });
+  try {
+    await scheduler.start();
+    await scheduler.tick();
+    now += 60_000;
+    await scheduler.tick();
+    assert.deepEqual(checks, [recurring]);
+    assert.deepEqual(fired, ["once", "expired", "session"]);
+    assert.deepEqual((await readCronTasks(dir)).map(t => t.lastFiredAt), [now]);
+    await scheduler.stop();
+    await scheduler.start();
+    await scheduler.tick();
+    assert.deepEqual(checks, [recurring]);
+    assert.equal(scheduler.getNextFireTime(), now + 60_000);
+  } finally {
+    await scheduler.stop();
+    await removeCronTasks([session]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
